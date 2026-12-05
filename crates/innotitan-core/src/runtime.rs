@@ -63,6 +63,11 @@ impl Runtime {
         &self.client
     }
 
+    /// 内核数据目录。
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
     pub fn renderer(&self) -> &Renderer {
         &self.renderer
     }

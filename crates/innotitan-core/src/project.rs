@@ -111,34 +111,7 @@ impl Project {
 
     /// 所有项目文件的相对路径，`/` 分隔，按字母排序。
     pub fn list_files(&self) -> Vec<String> {
-        let mut files = Vec::new();
-        let mut stack = vec![self.root.clone()];
-        while let Some(dir) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                let Some(name) = name.to_str() else { continue };
-                if name.starts_with('.') {
-                    continue;
-                }
-                let Ok(kind) = entry.file_type() else { continue };
-                let path = entry.path();
-                if kind.is_dir() {
-                    stack.push(path);
-                } else if kind.is_file()
-                    && let Ok(relative) = path.strip_prefix(&self.root)
-                {
-                    let parts: Vec<_> =
-                        relative.components().filter_map(|c| c.as_os_str().to_str()).collect();
-                    files.push(parts.join("/"));
-                }
-                if files.len() >= MAX_FILES {
-                    break;
-                }
-            }
-        }
-        files.sort();
-        files
+        walk(&self.root).into_iter().map(|(path, _)| path).collect()
     }
 
     /// 读取文本文件；不存在、不是 UTF-8 或路径无效时返回 None。
@@ -148,19 +121,7 @@ impl Project {
     }
 
     pub fn write_file(&self, path: &str, content: &str) -> Result<(), ProjectError> {
-        let path = normalize_path(path)?;
-        let full = self.root.join(&path);
-        if let Some(parent) = full.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        // 先写临时文件再改名，避免写到一半被读到。
-        let tmp = full.with_file_name(format!(
-            ".{}.innotitan-tmp",
-            full.file_name().and_then(|n| n.to_str()).unwrap_or("file")
-        ));
-        std::fs::write(&tmp, content)?;
-        std::fs::rename(&tmp, &full)?;
-        Ok(())
+        write_file(&self.root, path, content).map(|_| ())
     }
 
     pub fn create_file(&self, path: &str, content: &str) -> Result<String, ProjectError> {
@@ -171,6 +132,86 @@ impl Project {
         self.write_file(&normalized, content)?;
         Ok(normalized)
     }
+}
+
+/// 项目里一个文件的大小和修改时间，用来发现变化。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileMeta {
+    pub path: String,
+    pub size: u64,
+    /// Unix 毫秒。
+    pub modified_at: u64,
+}
+
+/// 列出项目文件和它们的大小、修改时间，按路径排序。规则同 [`Project::list_files`]。
+pub fn scan(root: &Path) -> Vec<FileMeta> {
+    walk(root)
+        .into_iter()
+        .map(|(path, full)| {
+            let meta = std::fs::metadata(&full).ok();
+            let modified_at = meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis() as u64);
+            FileMeta { path, size: meta.map_or(0, |m| m.len()), modified_at }
+        })
+        .collect()
+}
+
+/// 文件内容的版本号：SHA-256 的前 16 位十六进制。客户端写回时带上，内容被别人改过就拒绝。
+pub fn revision(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+/// 原子写入项目文件（先写临时文件再改名），返回规范化后的路径。
+pub fn write_file(root: &Path, path: &str, content: &str) -> Result<String, ProjectError> {
+    let path = normalize_path(path)?;
+    let full = root.join(&path);
+    if let Some(parent) = full.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    // 先写临时文件再改名，避免写到一半被读到。
+    let tmp = full.with_file_name(format!(
+        ".{}.innotitan-tmp",
+        full.file_name().and_then(|n| n.to_str()).unwrap_or("file")
+    ));
+    std::fs::write(&tmp, content)?;
+    std::fs::rename(&tmp, &full)?;
+    Ok(path)
+}
+
+/// 项目文件：(相对路径, 完整路径)，跳过隐藏文件和目录，最多 [`MAX_FILES`] 个，按路径排序。
+fn walk(root: &Path) -> Vec<(String, PathBuf)> {
+    let mut files = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(kind) = entry.file_type() else { continue };
+            let path = entry.path();
+            if kind.is_dir() {
+                stack.push(path);
+            } else if kind.is_file()
+                && let Ok(relative) = path.strip_prefix(root)
+            {
+                let parts: Vec<_> =
+                    relative.components().filter_map(|c| c.as_os_str().to_str()).collect();
+                files.push((parts.join("/"), path));
+            }
+            if files.len() >= MAX_FILES {
+                break;
+            }
+        }
+    }
+    files.sort();
+    files
 }
 
 /// 规范成项目内的相对路径：去掉 `./` 和多余的 `/`，拒绝绝对路径、`..` 和隐藏路径。

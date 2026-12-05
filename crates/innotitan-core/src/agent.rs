@@ -275,6 +275,12 @@ fn mutates_project(name: &str) -> bool {
     matches!(name, "apply_edit" | "replace_file" | "create_file" | "set_render_target")
 }
 
+/// 中断时可以直接丢下的工具：不写项目、不写建模规格。
+fn interruptible(name: &str) -> bool {
+    tools::vision::NAMES.contains(&name)
+        || matches!(name, "inspect_geometry" | "list_model_parts" | "measure_model_parts")
+}
+
 async fn sleep_or_cancel(delay: Duration, cancel: &CancellationToken) -> bool {
     tokio::select! {
         _ = cancel.cancelled() => false,
@@ -833,6 +839,12 @@ impl Agent {
                 Some(ToolOutput { failed: text.starts_with("{\"error\""), text, images: Vec::new() })
             }
             _ if tools::vision::NAMES.contains(&name) && !caps.images => Some(unavailable()),
+            // 只读、只等渲染的工具可以中途放弃（渲染可能要几分钟）；改文件和规格的工具跑完，
+            // 免得写到一半。
+            _ if interruptible(name) => tokio::select! {
+                output = self.toolbox.execute(name, arguments) => Some(output),
+                _ = cancel.cancelled() => None,
+            },
             _ => Some(self.toolbox.execute(name, arguments).await),
         }
     }
