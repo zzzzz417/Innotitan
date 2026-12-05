@@ -43,7 +43,7 @@ async fn run(toolbox: &mut Toolbox, name: &str, args: Value) -> Value {
 #[ignore = "需要本机 OpenSCAD"]
 async fn multipart_and_specification_tools_with_real_openscad() {
     let dir = tempfile::tempdir().unwrap();
-    let project = Project::open(&dir.path().join("project")).unwrap();
+    let project = Project::open(dir.path().join("project")).unwrap();
     let renderer = Arc::new(Renderer::new(Arc::new(NativeOpenScad::new(openscad()))));
     let mut toolbox = Toolbox::new(project, renderer);
     toolbox.set_modeling_store(ModelingStore::new(dir.path().join("modeling")));
