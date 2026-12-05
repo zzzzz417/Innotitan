@@ -3,7 +3,11 @@ import type { ServerInfo } from "./ServerInfo";
 import type { TierInfo } from "./TierInfo";
 import type { UserInfo } from "./UserInfo";
 
-export type InitializeResult = { serverInfo: ServerInfo, apiBase: string, 
+export type InitializeResult = { serverInfo: ServerInfo, 
+/**
+ * 服务端的协议版本。
+ */
+protocolVersion: number, apiBase: string, 
 /**
  * 匿名时为 null。
  */

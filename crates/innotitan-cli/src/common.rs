@@ -91,8 +91,13 @@ pub fn client(config: &mut Config) -> Result<ResponsesClient> {
 }
 
 /// 建运行时：客户端、本机渲染器、档位列表、会话存储。
-pub async fn runtime(mut config: Config) -> Result<Runtime> {
-    let renderer = Renderer::system(config.openscad_path.as_deref());
+pub async fn runtime(config: Config) -> Result<Runtime> {
+    runtime_with(config, None).await
+}
+
+/// 同 [`runtime`]，`renderer` 给出时用它代替本机 OpenSCAD（app-server 的客户端渲染）。
+pub async fn runtime_with(mut config: Config, renderer: Option<Renderer>) -> Result<Runtime> {
+    let renderer = renderer.unwrap_or_else(|| Renderer::system(config.openscad_path.as_deref()));
     let client = client(&mut config)?;
     Ok(Runtime::connect(client, renderer, &config.home).await?)
 }

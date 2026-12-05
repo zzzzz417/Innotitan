@@ -2,4 +2,9 @@
 import type { ClientCapabilities } from "./ClientCapabilities";
 import type { ClientInfo } from "./ClientInfo";
 
-export type InitializeParams = { clientInfo?: ClientInfo, capabilities?: ClientCapabilities, };
+export type InitializeParams = { 
+/**
+ * 客户端按哪个协议版本写的（[`PROTOCOL_VERSION`]）。给了而且和服务端不一致时 `initialize`
+ * 报 `PROTOCOL_MISMATCH`；不给不检查。
+ */
+protocolVersion?: number, clientInfo?: ClientInfo, capabilities?: ClientCapabilities, };

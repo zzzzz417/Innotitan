@@ -81,6 +81,22 @@ innotitan app-server                               # JSON-RPC 服务，供桌面
 `turn/start` 可带 `images: [{filename, mediaType, data, width?, height?}]`（base64，最多 4 张）。档位不支持看图时
 请求直接报参数错误。图随对话保存，`thread/resume` 返回的轮次里带 `images`。
 
+声明 `"render": true` 后，渲染和截图都交给客户端（桌面端的 OpenSCAD WASM）：服务端发
+`render/run {projectRoot, files, overrides, target, view}`，客户端回 `{output, stderr}`（OFF 或 SVG 文本和
+OpenSCAD 的标准错误，诊断由内核解析）；`render/snapshot` 多一个 `camera`，回 `{png, stderr}`（PNG 的 base64）。
+超时 180 秒；这一轮被中断或超时时，服务端发通知 `$/cancelRequest {id}`。
+
+其他方法：
+
+- `initialize` 可带 `protocolVersion`（现在是 1），和服务端不一致时报 `-32005`，结果里有服务端的 `protocolVersion`。
+- 账号：`account/read`；`account/login/start` 返回 `browserUrl`，客户端用浏览器打开，之后推
+  `account/login/progress`、`account/login/completed`，成功时再推 `account/updated`；`account/login/cancel`、
+  `account/logout`。凭据和 `innotitan login` 共用 `~/.innotitan/auth.json`，多个进程同时刷新时用文件锁串行。
+- 项目文件：`project/files/list`、`project/files/read`（带 `revision`）、`project/files/write`（带
+  `expectedRevision` 时对不上报 `-32006`）。模型或客户端改了文件后推 `project/filesChanged`。
+- `modeling/report {threadId}`：最近一次规格验收报告的 HTML。
+- 同一个项目目录同时只能有一个对话在跑，否则 `turn/start` 报 `-32004`；项目里有一轮在跑时写文件也报 `-32004`。
+
 ```bash
 printf '%s\n' \
   '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
@@ -150,7 +166,7 @@ OpenSCAD 藏在 `RenderBackend` 接口后面（`core/render/`），现在用系�
 | `core/tiers.rs` | 档位列表和预算 | `aiTierCatalog.ts` |
 | `core/config.rs`、`auth.rs` | 配置文件、凭据、令牌刷新 | `authStore.ts`、`apiClient.ts`、`apps/electron/src/auth.ts` |
 | `protocol/rpc.rs` | app-server 的 JSON-RPC 消息和方法参数 | — |
-| `cli/app_server.rs` | app-server：请求分发、并行对话、通知写出、向客户端提问 | — |
+| `cli/app_server.rs` | app-server：请求分发、并行对话、通知写出、向客户端提问、账号、项目文件、客户端渲染 | — |
 | `cli/ask.rs` | `exec` 在终端里回答 `ask_user` | — |
 
 ```bash

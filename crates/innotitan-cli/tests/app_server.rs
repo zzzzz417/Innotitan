@@ -56,11 +56,21 @@ struct Server {
 
 impl Server {
     fn start(home: &Path, base: &str, openscad: &Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_innotitan"))
+        Self::spawn(home, base, openscad, Some("token-1"))
+    }
+
+    /// `token` 为 None 时用 home 里的 auth.json。
+    fn spawn(home: &Path, base: &str, openscad: &Path, token: Option<&str>) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_innotitan"));
+        match token {
+            Some(token) => command.env("INNOTITAN_ACCESS_TOKEN", token),
+            None => command.env_remove("INNOTITAN_ACCESS_TOKEN"),
+        };
+        let mut child = command
             .arg("app-server")
             .env("INNOTITAN_HOME", home)
             .env("INNOTITAN_API_BASE", base)
-            .env("INNOTITAN_ACCESS_TOKEN", "token-1")
+            .env_remove("INNOTITAN_REFRESH_TOKEN")
             .env("OPENSCAD_BIN", openscad)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -414,4 +424,302 @@ async fn step_export_and_reference_images_go_through_the_client() {
     assert!(turns[0].get("images").is_none());
     assert_eq!(turns[1]["images"][0], json!({"filename": "ref.png", "mediaType": "image/png", "data": png, "width": 2, "height": 3}));
     server.shutdown().await;
+}
+
+/// 协议版本不一致时 initialize 报错；同一个项目里一个对话在跑时，另一个对话开不了新的一轮。
+#[tokio::test]
+async fn protocol_version_and_one_turn_per_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("project");
+    let other_project = dir.path().join("other");
+    let openscad = fake_openscad(dir.path());
+    let (base, _) = start_backend(vec![tiers(), ask_call("call_1"), answer("m0", "你好。"), answer("m1", "好。")]).await;
+
+    let mut server = Server::start(&home, &base, &openscad);
+    let id = server.send("initialize", json!({"protocolVersion": 999})).await;
+    let rejected = server.read().await;
+    assert_eq!((rejected["id"].as_u64(), rejected["error"]["code"].as_i64()), (Some(id), Some(-32005)), "{rejected}");
+    let init = server.call("initialize", json!({"protocolVersion": 1, "capabilities": {"askUser": true}})).await;
+    assert_eq!(init["protocolVersion"], 1);
+
+    let first = server.call("thread/start", json!({"projectRoot": project})).await["thread"]["threadId"].clone();
+    let second = server.call("thread/start", json!({"projectRoot": project})).await["thread"]["threadId"].clone();
+    let elsewhere = server.call("thread/start", json!({"projectRoot": other_project})).await["thread"]["threadId"].clone();
+
+    // 第一个对话停在提问上。
+    server.call("turn/start", json!({"threadId": first, "text": "做个盒子"})).await;
+    let (request, _) = server.until_request().await;
+
+    let id = server.send("turn/start", json!({"threadId": second, "text": "也做一个"})).await;
+    let busy = server.read().await;
+    assert_eq!((busy["id"].as_u64(), busy["error"]["code"].as_i64()), (Some(id), Some(-32004)), "{busy}");
+    assert!(busy["error"]["message"].as_str().unwrap().contains(first.as_str().unwrap()), "{busy}");
+    // 别的项目不受影响，照常跑完。
+    server.call("turn/start", json!({"threadId": elsewhere, "text": "你好"})).await;
+    let notes = server.until_turn_ends().await;
+    assert_eq!(notes.last().unwrap()["method"], "turn/completed", "{notes:?}");
+    assert_eq!(notes.last().unwrap()["params"]["threadId"], elsewhere);
+
+    server.reply(&request["id"], json!({"answers": [{"kind": "option", "index": 0}]})).await;
+    let notes = server.until_turn_ends().await;
+    assert_eq!(notes.last().unwrap()["method"], "turn/completed", "{notes:?}");
+    server.shutdown().await;
+}
+
+fn ok(data: Value) -> Reply {
+    Reply::Json(json!({"code": 200, "message": "ok", "data": data}))
+}
+
+/// 登录、退出走内核：凭据写进 auth.json，结果用通知推给客户端；进行中的登录可以取消。
+#[tokio::test]
+async fn account_login_and_logout_through_the_kernel() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let openscad = fake_openscad(dir.path());
+    let far = 4_000_000_000_000u64;
+    let (base, recorded) = start_backend(vec![
+        tiers(),
+        ok(json!({"requestId": "req1", "browserUrl": "https://sso.example.com/login?x=1", "expiresAt": far})),
+        ok(json!({"phase": "approved", "ticket": "tk"})),
+        ok(json!({"accessToken": "a1", "refreshToken": "r1", "accessTokenExpireAt": far, "user": {"userId": "7", "username": "zz"}})),
+        ok(json!({})),
+        ok(json!({})),
+        ok(json!({"requestId": "req2", "browserUrl": "https://sso.example.com/login?x=2", "expiresAt": far})),
+        ok(json!({"phase": "pending"})),
+        ok(json!({})),
+    ])
+    .await;
+
+    let mut server = Server::spawn(&home, &base, &openscad, None);
+    let init = server.call("initialize", json!({})).await;
+    assert_eq!(init["user"], Value::Null);
+    let account = server.call("account/read", json!({})).await;
+    assert_eq!(account, json!({"loggedIn": false, "user": null, "pendingLoginId": null}));
+
+    let started = server.call("account/login/start", json!({})).await;
+    assert_eq!(started["loginId"], "req1");
+    assert_eq!(started["browserUrl"], "https://sso.example.com/login?x=1");
+    let progress = server.read().await;
+    assert_eq!(progress["method"], "account/login/progress");
+    assert_eq!(progress["params"], json!({"loginId": "req1", "phase": "approved"}));
+    let completed = server.read().await;
+    assert_eq!(completed["method"], "account/login/completed");
+    assert_eq!(completed["params"]["success"], true, "{completed}");
+    assert_eq!(completed["params"]["user"]["userId"], "7");
+    let updated = server.read().await;
+    assert_eq!(updated["method"], "account/updated");
+    assert_eq!(updated["params"]["loggedIn"], true);
+
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(home.join("auth.json")).unwrap()).unwrap();
+    assert_eq!(file["origin"], base.as_str());
+    assert_eq!(file["tokenSource"], "desktop");
+    assert_eq!(file["session"]["accessToken"], "a1");
+
+    // 退出：通知和响应的先后不定。
+    let id = server.send("account/logout", json!({})).await;
+    let mut messages = [server.read().await, server.read().await];
+    messages.sort_by_key(|m| m.get("id").is_some());
+    assert_eq!(messages[0]["method"], "account/updated");
+    assert_eq!(messages[0]["params"], json!({"loggedIn": false, "user": null}));
+    assert_eq!(messages[1]["id"], id);
+    assert_eq!(messages[1]["result"], json!({"wasLoggedIn": true, "backendNotified": true}));
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(home.join("auth.json")).unwrap()).unwrap();
+    assert_eq!(file["session"]["accessToken"], "");
+
+    // 第二次登录停在 pending，取消。
+    let started = server.call("account/login/start", json!({})).await;
+    assert_eq!(started["loginId"], "req2");
+    let progress = server.read().await;
+    assert_eq!(progress["params"]["phase"], "pending");
+    assert_eq!(server.call("account/read", json!({})).await["pendingLoginId"], "req2");
+    let id = server.send("account/login/cancel", json!({"loginId": "req2"})).await;
+    let mut messages = [server.read().await, server.read().await];
+    messages.sort_by_key(|m| m.get("id").is_some());
+    assert_eq!(messages[0]["method"], "account/login/completed");
+    assert_eq!(messages[0]["params"]["success"], false);
+    assert_eq!(messages[0]["params"]["error"], "登录已取消");
+    assert_eq!((messages[1]["id"].as_u64(), &messages[1]["result"]), (Some(id), &json!({"cancelled": true})));
+    server.shutdown().await;
+
+    let requests = recorded.lock().unwrap().clone();
+    let paths: Vec<&str> = requests.iter().map(|r| r.path.as_str()).collect();
+    assert!(paths.contains(&"/api/sso/desktop/sessions/req1/ack"), "{paths:?}");
+    assert!(paths.contains(&"/api/sso/desktop/sessions/req2/cancel"), "{paths:?}");
+    let logout = requests.iter().find(|r| r.path == "/api/sso/logout").unwrap();
+    assert_eq!(logout.header("authorization"), Some("Bearer a1"));
+}
+
+fn tool_call(call_id: &str, name: &str, arguments: Value) -> Reply {
+    let id = format!("fc_{call_id}");
+    let item = json!({"type":"function_call","id":id,"call_id":call_id,"name":name,"arguments":arguments.to_string()});
+    Reply::Sse(vec![
+        json!({"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":id,"call_id":call_id,"name":name}}),
+        json!({"type":"response.output_item.done","output_index":0,"item":item}),
+        json!({"type":"response.completed","response":{"usage":{"input_tokens":10,"output_tokens":2}}}),
+    ])
+}
+
+/// 客户端按对话读写项目文件，带版本号防覆盖；模型和客户端改了文件都推 project/filesChanged。
+#[tokio::test]
+async fn project_files_are_read_and_written_by_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("project");
+    let openscad = fake_openscad(dir.path());
+    let (base, _) = start_backend(vec![
+        tiers(),
+        tool_call("call_1", "replace_file", json!({"new_content": "cube([2, 2, 2]);\n"})),
+        answer("m1", "改好了。"),
+    ])
+    .await;
+
+    let mut server = Server::start(&home, &base, &openscad);
+    server.call("initialize", json!({})).await;
+    let thread = server.call("thread/start", json!({"projectRoot": project})).await["thread"]["threadId"].clone();
+
+    let listed = server.call("project/files/list", json!({"threadId": thread})).await;
+    assert_eq!(listed["renderTarget"], "main.scad");
+    assert_eq!(listed["files"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["files"][0]["path"], "main.scad");
+
+    let read = server.call("project/files/read", json!({"threadId": thread, "path": "main.scad"})).await;
+    let revision = read["revision"].as_str().unwrap().to_string();
+    assert_eq!(revision.len(), 16);
+
+    // 带上读到的版本写：成功，推变更通知（通知和响应的先后不定）。
+    let id = server
+        .send("project/files/write", json!({"threadId": thread, "path": "./main.scad", "content": "cube(1);\n", "expectedRevision": revision}))
+        .await;
+    let mut messages = [server.read().await, server.read().await];
+    messages.sort_by_key(|m| m.get("id").is_some());
+    assert_eq!(messages[0]["method"], "project/filesChanged");
+    assert_eq!(messages[0]["params"]["changed"], json!(["main.scad"]));
+    assert_eq!(messages[1]["id"], id);
+    assert_eq!(messages[1]["result"]["path"], "main.scad");
+    let written = messages[1]["result"]["revision"].clone();
+    assert_ne!(written, json!(revision));
+
+    // 旧版本再写：冲突，data 里是当前版本。
+    let id = server
+        .send("project/files/write", json!({"threadId": thread, "path": "main.scad", "content": "x", "expectedRevision": revision}))
+        .await;
+    let conflict = server.read().await;
+    assert_eq!((conflict["id"].as_u64(), conflict["error"]["code"].as_i64()), (Some(id), Some(-32006)), "{conflict}");
+    assert_eq!(conflict["error"]["data"]["revision"], written);
+
+    let id = server.send("project/files/read", json!({"threadId": thread, "path": "lid.scad"})).await;
+    let missing = server.read().await;
+    assert_eq!((missing["id"].as_u64(), missing["error"]["code"].as_i64()), (Some(id), Some(-32007)), "{missing}");
+    let id = server.send("project/files/read", json!({"threadId": thread, "path": "../secret"})).await;
+    let invalid = server.read().await;
+    assert_eq!((invalid["id"].as_u64(), invalid["error"]["code"].as_i64()), (Some(id), Some(-32602)), "{invalid}");
+
+    // 模型改文件：工具调用完成后推通知。
+    server.call("turn/start", json!({"threadId": thread, "text": "改成 2 毫米"})).await;
+    let notes = server.until_turn_ends().await;
+    assert_eq!(notes.last().unwrap()["method"], "turn/completed", "{notes:?}");
+    let changed: Vec<&Value> = notes.iter().filter(|n| n["method"] == "project/filesChanged").collect();
+    assert_eq!(changed.len(), 1, "{notes:?}");
+    assert_eq!(changed[0]["params"]["changed"], json!(["main.scad"]));
+    assert_eq!(changed[0]["params"]["removed"], json!([]));
+    let read = server.call("project/files/read", json!({"threadId": thread, "path": "main.scad"})).await;
+    assert_eq!(read["content"], "cube([2, 2, 2]);\n");
+    // 还没验收过：没有报告。
+    assert_eq!(server.call("modeling/report", json!({"threadId": thread})).await, json!({"html": null}));
+    server.shutdown().await;
+}
+
+/// 声明了 capabilities.render：渲染和截图走客户端，不碰本机 OpenSCAD；中断时客户端收到 $/cancelRequest。
+#[tokio::test]
+async fn rendering_goes_through_the_client() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("project");
+    // 本机 OpenSCAD 一跑就失败：确认没有用它。
+    let openscad = dir.path().join("broken-openscad");
+    std::fs::write(&openscad, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&openscad, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (base, recorded) = start_backend(vec![
+        tiers(),
+        tool_call("call_1", "replace_file", json!({"new_content": "cube([2, 2, 2]);\n"})),
+        answer("m1", "改好了。"),
+        tool_call("call_2", "get_preview_screenshot", json!({})),
+        answer("m2", "看到了。"),
+        tool_call("call_3", "get_preview_screenshot", json!({"view": "top"})),
+    ])
+    .await;
+
+    let mut server = Server::start(&home, &base, &openscad);
+    let init = server.call("initialize", json!({"capabilities": {"render": true}})).await;
+    assert_eq!(init["renderer"], "客户端渲染");
+    let thread = server.call("thread/start", json!({"projectRoot": project, "tier": "high"})).await["thread"]["threadId"].clone();
+    let mesh = "OFF\n3 1 0\n0 0 0\n2 0 0\n0 2 2\n3 0 1 2\n";
+
+    // 第一轮：改文件后检查编译，渲染请求发给客户端。
+    server.call("turn/start", json!({"threadId": thread, "text": "改成 2 毫米"})).await;
+    let mut renders = 0;
+    let notes = loop {
+        let message = server.read().await;
+        if message["method"] == "render/run" {
+            let params = &message["params"];
+            assert_eq!(params["target"], "main.scad");
+            assert_eq!(params["view"], "3d");
+            assert!(params["projectRoot"].as_str().unwrap().ends_with("project"));
+            renders += 1;
+            server.reply(&message["id"], json!({"output": mesh, "stderr": "", "durationMs": 5})).await;
+            continue;
+        }
+        if message["method"] == "turn/completed" || message["method"] == "turn/failed" {
+            break message;
+        }
+    };
+    assert_eq!(notes["method"], "turn/completed", "{notes}");
+    assert!(renders >= 1);
+
+    // 第二轮：截图。渲染结果有缓存，只发 render/snapshot；网格放在 overrides 里。
+    server.call("turn/start", json!({"threadId": thread, "text": "截个图"})).await;
+    let (request, _) = server.until_request().await;
+    assert_eq!(request["method"], "render/snapshot", "{request}");
+    let params = &request["params"];
+    assert_eq!(params["view"], "3d");
+    assert_eq!(params["files"], json!([]));
+    assert!(params["overrides"].as_object().unwrap().values().any(|v| v == mesh), "{params}");
+    assert!(params["camera"]["width"].as_u64().unwrap() > 0);
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAYAAAC56t6BAAAAEElEQVR4nGP4z8DAwMDAAAAOAAHYVx5gAAAAAElFTkSuQmCC";
+    server.reply(&request["id"], json!({"png": png, "stderr": ""})).await;
+    let notes = server.until_turn_ends().await;
+    assert_eq!(notes.last().unwrap()["method"], "turn/completed", "{notes:?}");
+    let shot = notes
+        .iter()
+        .find(|n| n["method"] == "item/completed" && n["params"]["item"]["id"] == "tool-call_2")
+        .unwrap();
+    assert_eq!(shot["params"]["item"]["status"], "completed", "{shot}");
+
+    // 第三轮：截图时中断，客户端收到取消通知。
+    server.call("turn/start", json!({"threadId": thread, "text": "再看看顶视图"})).await;
+    let (request, _) = server.until_request().await;
+    assert_eq!(request["method"], "render/snapshot");
+    let id = server.send("turn/interrupt", json!({"threadId": thread})).await;
+    let mut cancelled = false;
+    loop {
+        let message = server.read().await;
+        if message["id"] == id {
+            continue;
+        }
+        if message["method"] == "$/cancelRequest" {
+            assert_eq!(message["params"]["id"], request["id"]);
+            cancelled = true;
+        }
+        if message["method"] == "turn/interrupted" {
+            break;
+        }
+    }
+    assert!(cancelled);
+    server.shutdown().await;
+
+    let requests = recorded.lock().unwrap().clone();
+    let responses: Vec<_> = requests.iter().filter(|r| r.path.starts_with("/api/ai/models/responses")).collect();
+    let input = responses[3].body["input"].as_array().unwrap();
+    assert!(input.iter().any(|i| i.to_string().contains("input_image")), "截图要交给模型");
 }

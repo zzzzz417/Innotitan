@@ -13,8 +13,19 @@
 //! | `thread/setTier` | [`ThreadSetTierParams`] | [`ThreadResult`] |
 //! | `turn/start` | [`TurnStartParams`] | [`TurnStartResult`] |
 //! | `turn/interrupt` | [`TurnInterruptParams`] | [`TurnInterruptResult`] |
+//! | `account/read` | 无 | [`AccountReadResult`] |
+//! | `account/login/start` | 无 | [`AccountLoginStartResult`] |
+//! | `account/login/cancel` | [`AccountLoginCancelParams`] | [`AccountLoginCancelResult`] |
+//! | `account/logout` | 无 | [`AccountLogoutResult`] |
+//! | `project/files/list` | [`ProjectFilesListParams`] | [`ProjectFilesListResult`] |
+//! | `project/files/read` | [`ProjectFileReadParams`] | [`ProjectFileReadResult`] |
+//! | `project/files/write` | [`ProjectFileWriteParams`] | [`ProjectFileWriteResult`] |
+//! | `modeling/report` | [`ModelingReportParams`] | [`ModelingReportResult`] |
 //!
-//! 一个对话同时只能有一轮在跑；不同对话可以并行。
+//! 一个对话同时只能有一轮在跑；同一个项目目录里也只能有一个对话在跑（它们改的是同一批文件），
+//! 否则 `turn/start` 报 `PROJECT_BUSY`。不同项目的对话可以并行。
+//!
+//! `initialize` 带上 `protocolVersion`，版本不一致时报 `PROTOCOL_MISMATCH`，客户端据此提示升级。
 //!
 //! 服务端也会向客户端发请求（ID 是 `srv-` 开头的字符串），客户端回响应：
 //!
@@ -22,10 +33,27 @@
 //! |---|---|---|
 //! | `item/tool/requestUserInput` | [`RequestUserInputParams`] | [`RequestUserInputResult`] |
 //! | `item/tool/validateStepExport` | [`ValidateStepExportParams`] | [`ValidateStepExportResult`] |
+//! | `render/run` | [`RenderRunParams`] | [`RenderRunResult`] |
+//! | `render/snapshot` | [`RenderSnapshotParams`] | [`RenderSnapshotResult`] |
+//!
+//! 服务端不再等某个请求时（这一轮被中断、超时）发通知 `$/cancelRequest`（[`CancelRequestParams`]），
+//! 客户端可以停掉手上的活；之后的响应会被忽略。
 //!
 //! 只有 `initialize` 时声明了 `capabilities.askUser` 才会发 `item/tool/requestUserInput`；
 //! 这时这一轮停在 `ask_user` 工具调用上等回答。回错误等于用户跳过所有问题；要停下这一轮用
 //! `turn/interrupt`。这一轮被中断时请求作废，客户端在对应条目的 `item/completed` 到来时关掉提问界面。
+//!
+//! 登录由内核做（凭据在 `~/.innotitan/auth.json`，和 `innotitan login` 共用）：`account/login/start`
+//! 返回浏览器网址，客户端打开它；之后服务端推 `account/login/progress`，最后推
+//! `account/login/completed`，成功时再推 `account/updated`。退出登录也推 `account/updated`。
+//! 同一时间只有一次登录，再次 start 会取消上一次。
+//!
+//! 项目文件按对话访问（`threadId` 决定项目目录）。读返回 `revision`，写时带上 `expectedRevision`，
+//! 文件在这之间被改过就报 `FILE_CONFLICT`。项目里有一轮在跑时写会报 `PROJECT_BUSY`。模型改了文件、
+//! 或客户端写了文件后，服务端推 `project/filesChanged`；目录外部（别的编辑器）的修改不推。
+//!
+//! 声明了 `capabilities.render` 时，所有 OpenSCAD 渲染和截图都交给客户端（桌面端用它自带的
+//! OpenSCAD WASM），服务端不找本机的 OpenSCAD。渲染器在第一次 `initialize` 时定下来。
 //!
 //! 同样，声明了 `capabilities.stepExport` 才会发 `item/tool/validateStepExport`：客户端对当前
 //! 项目做一次可编辑 STEP 重建（Web 端的 `validateStepForAi`），回结果；回错误时模型看到
@@ -38,6 +66,9 @@ use ts_rs::TS;
 use crate::{AskAnswer, AskQuestion, Item, TurnStatus, Usage};
 
 pub const JSONRPC_VERSION: &str = "2.0";
+
+/// app-server 协议版本。不兼容的改动（改名、删字段、改语义）时加一；只加可选字段或新方法不变。
+pub const PROTOCOL_VERSION: u32 = 1;
 
 /// 请求 ID：数字或字符串，响应原样带回。
 pub type RequestId = Value;
@@ -100,6 +131,14 @@ pub mod error_code {
     pub const THREAD_NOT_FOUND: i64 = -32002;
     /// 这个对话已经有一轮在跑。
     pub const TURN_IN_PROGRESS: i64 = -32003;
+    /// 同一个项目目录里另一个对话正在跑一轮。
+    pub const PROJECT_BUSY: i64 = -32004;
+    /// 客户端要的协议版本和服务端的不一致。
+    pub const PROTOCOL_MISMATCH: i64 = -32005;
+    /// 写文件时 `expectedRevision` 和文件当前内容对不上；`data.revision` 是当前版本（文件不存在时为 null）。
+    pub const FILE_CONFLICT: i64 = -32006;
+    /// 项目文件不存在或不是文本。
+    pub const FILE_NOT_FOUND: i64 = -32007;
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -146,6 +185,16 @@ impl Notification {
     }
 }
 
+impl Notification {
+    pub fn new(method: &str, params: impl Serialize) -> Self {
+        Self {
+            jsonrpc: JSONRPC_VERSION,
+            method: method.to_string(),
+            params: serde_json::to_value(params).unwrap_or(Value::Null),
+        }
+    }
+}
+
 // ---- 方法参数和结果 ----
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
@@ -161,6 +210,11 @@ pub struct ClientInfo {
 #[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct InitializeParams {
+    /// 客户端按哪个协议版本写的（[`PROTOCOL_VERSION`]）。给了而且和服务端不一致时 `initialize`
+    /// 报 `PROTOCOL_MISMATCH`；不给不检查。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub protocol_version: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub client_info: Option<ClientInfo>,
@@ -180,6 +234,9 @@ pub struct ClientCapabilities {
     /// 能回答 `item/tool/validateStepExport`：模型会得到 `validate_step_export` 工具。
     #[serde(default)]
     pub step_export: bool,
+    /// 能回答 `render/run` 和 `render/snapshot`：渲染交给客户端。
+    #[serde(default)]
+    pub render: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -223,6 +280,8 @@ pub struct TiersListResult {
 #[serde(rename_all = "camelCase")]
 pub struct InitializeResult {
     pub server_info: ServerInfo,
+    /// 服务端的协议版本。
+    pub protocol_version: u32,
     pub api_base: String,
     /// 匿名时为 null。
     pub user: Option<UserInfo>,
@@ -397,6 +456,185 @@ pub struct TurnInterruptResult {
     pub interrupted: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountReadResult {
+    /// 有可用的凭据（令牌可能来自环境变量，这时没有用户信息）。
+    pub logged_in: bool,
+    pub user: Option<UserInfo>,
+    /// 正在进行的登录。
+    pub pending_login_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountLoginStartResult {
+    pub login_id: String,
+    /// 客户端用系统浏览器打开。
+    pub browser_url: String,
+    /// 登录请求的过期时间，Unix 毫秒。
+    pub expires_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountLoginCancelParams {
+    pub login_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountLoginCancelResult {
+    /// 这次登录还在进行并已取消；随后推 `account/login/completed`（`success: false`）。
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountLogoutResult {
+    /// 原来是登录状态。
+    pub was_logged_in: bool,
+    /// 后端注销成功；失败时本地凭据照样清掉。
+    pub backend_notified: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectFilesListParams {
+    pub thread_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectFileInfo {
+    /// 项目内相对路径，`/` 分隔。
+    pub path: String,
+    pub size: u64,
+    /// Unix 毫秒。
+    pub modified_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectFilesListResult {
+    pub project_root: String,
+    pub render_target: Option<String>,
+    /// 按路径排序；隐藏文件不列。
+    pub files: Vec<ProjectFileInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectFileReadParams {
+    pub thread_id: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectFileReadResult {
+    pub path: String,
+    pub content: String,
+    pub revision: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectFileWriteParams {
+    pub thread_id: String,
+    pub path: String,
+    pub content: String,
+    /// 上次读到的版本；不给就直接覆盖。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub expected_revision: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectFileWriteResult {
+    /// 规范化后的路径。
+    pub path: String,
+    pub revision: String,
+}
+
+/// `modeling/report`：导出最近一次规格验收报告（Web 端"生产检查 → 模型报告"）。
+/// 这个对话有一轮在跑时报 `TURN_IN_PROGRESS`。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelingReportParams {
+    pub thread_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelingReportResult {
+    /// 完整的 HTML 文档；还没有验收过时为 null。报告和当前源码或规格对不上时，HTML 里标着已过期。
+    pub html: Option<String>,
+}
+
+pub const PROJECT_FILES_CHANGED: &str = "project/filesChanged";
+
+/// `project/filesChanged`：项目里的文件变了（模型的编辑或客户端写入）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectFilesChangedNotification {
+    pub project_root: String,
+    /// 新建或内容变了的文件。
+    pub changed: Vec<String>,
+    pub removed: Vec<String>,
+}
+
+pub const ACCOUNT_LOGIN_PROGRESS: &str = "account/login/progress";
+pub const ACCOUNT_LOGIN_COMPLETED: &str = "account/login/completed";
+pub const ACCOUNT_UPDATED: &str = "account/updated";
+
+/// `account/login/progress`：登录状态变了。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountLoginProgressNotification {
+    pub login_id: String,
+    /// 后端的阶段：`pending`、`authenticating`、`exchanging`、`approved`……
+    pub phase: String,
+}
+
+/// `account/login/completed`：登录结束。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountLoginCompletedNotification {
+    pub login_id: String,
+    pub success: bool,
+    /// 失败原因；取消时也有。
+    pub error: Option<String>,
+    pub user: Option<UserInfo>,
+}
+
+/// `account/updated`：登录或退出后账号变了。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountUpdatedNotification {
+    pub logged_in: bool,
+    pub user: Option<UserInfo>,
+}
+
 pub const REQUEST_USER_INPUT: &str = "item/tool/requestUserInput";
 
 /// `item/tool/requestUserInput`：模型调用了 `ask_user`，请客户端向用户提问。
@@ -460,6 +698,91 @@ pub struct ValidateStepExportResult {
     pub message: String,
 }
 
+pub const RENDER_RUN: &str = "render/run";
+pub const RENDER_SNAPSHOT: &str = "render/snapshot";
+pub const CANCEL_REQUEST: &str = "$/cancelRequest";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub enum RenderView {
+    #[serde(rename = "3d")]
+    ThreeD,
+    #[serde(rename = "2d")]
+    TwoD,
+}
+
+/// `render/run`：用 OpenSCAD 渲染一次。`include`/`use` 按项目相对路径解析；`overrides` 里的文件
+/// 代替磁盘上的同名文件（可能是磁盘上没有的新文件，也可能是隐藏文件）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderRunParams {
+    /// 项目根目录；`files` 从这里读。
+    pub project_root: String,
+    /// 要交给 OpenSCAD 的项目文件（相对路径，`/` 分隔）。
+    pub files: Vec<String>,
+    pub overrides: std::collections::BTreeMap<String, String>,
+    /// 入口文件。
+    pub target: String,
+    /// `3d` 导出 OFF，`2d` 导出 SVG。
+    pub view: RenderView,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderRunResult {
+    /// OFF（3D）或 SVG（2D）文本；失败时为空。
+    pub output: String,
+    /// OpenSCAD 的标准错误，服务端从中解析诊断。
+    pub stderr: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub duration_ms: Option<u64>,
+}
+
+/// 截图相机。方位角 0 = 正面（从 -Y 看），90 = 右侧（从 +X 看）；仰角 0 = 平视，90 = 俯视。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderCamera {
+    pub azimuth: f64,
+    pub elevation: f64,
+    pub orthographic: bool,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// `render/snapshot`：把场景渲染成 PNG。3D 时 `overrides` 里是网格和导入它的场景文件。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderSnapshotParams {
+    #[serde(flatten)]
+    pub job: RenderRunParams,
+    pub camera: RenderCamera,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderSnapshotResult {
+    /// PNG 的 base64，不带 `data:` 前缀；失败时为空。
+    pub png: String,
+    pub stderr: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub duration_ms: Option<u64>,
+}
+
+/// `$/cancelRequest`：服务端不再等这个请求。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelRequestParams {
+    pub id: String,
+}
+
 /// 方法名 → 参数类型、结果类型；用于生成 TS 的请求映射。
 pub const METHODS: &[(&str, &str, &str)] = &[
     ("initialize", "InitializeParams", "InitializeResult"),
@@ -470,12 +793,31 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("thread/setTier", "ThreadSetTierParams", "ThreadResult"),
     ("turn/start", "TurnStartParams", "TurnStartResult"),
     ("turn/interrupt", "TurnInterruptParams", "TurnInterruptResult"),
+    ("account/read", "Record<string, never>", "AccountReadResult"),
+    ("account/login/start", "Record<string, never>", "AccountLoginStartResult"),
+    ("account/login/cancel", "AccountLoginCancelParams", "AccountLoginCancelResult"),
+    ("account/logout", "Record<string, never>", "AccountLogoutResult"),
+    ("project/files/list", "ProjectFilesListParams", "ProjectFilesListResult"),
+    ("project/files/read", "ProjectFileReadParams", "ProjectFileReadResult"),
+    ("project/files/write", "ProjectFileWriteParams", "ProjectFileWriteResult"),
+    ("modeling/report", "ModelingReportParams", "ModelingReportResult"),
+];
+
+/// 不属于某一轮的通知：方法名 → 参数类型。
+pub const NOTIFICATIONS: &[(&str, &str)] = &[
+    (ACCOUNT_LOGIN_PROGRESS, "AccountLoginProgressNotification"),
+    (ACCOUNT_LOGIN_COMPLETED, "AccountLoginCompletedNotification"),
+    (ACCOUNT_UPDATED, "AccountUpdatedNotification"),
+    (PROJECT_FILES_CHANGED, "ProjectFilesChangedNotification"),
+    (CANCEL_REQUEST, "CancelRequestParams"),
 ];
 
 /// 服务端发给客户端的请求。
 pub const SERVER_METHODS: &[(&str, &str, &str)] = &[
     (REQUEST_USER_INPUT, "RequestUserInputParams", "RequestUserInputResult"),
     (VALIDATE_STEP_EXPORT, "ValidateStepExportParams", "ValidateStepExportResult"),
+    (RENDER_RUN, "RenderRunParams", "RenderRunResult"),
+    (RENDER_SNAPSHOT, "RenderSnapshotParams", "RenderSnapshotResult"),
 ];
 
 /// `bindings/index.ts`：导出所有类型，加上请求映射和通知类型。
@@ -488,6 +830,13 @@ pub fn typescript_index() -> String {
         "TurnView", "TurnStartParams", "TurnStartResult", "TurnInterruptParams", "TurnInterruptResult",
         "ToolImage", "ClientCapabilities", "AskQuestion", "AskOption", "AskAnswer", "RequestUserInputParams",
         "RequestUserInputResult", "UserImage", "ValidateStepExportParams", "ValidateStepExportResult",
+        "AccountReadResult", "AccountLoginStartResult", "AccountLoginCancelParams", "AccountLoginCancelResult",
+        "AccountLogoutResult", "AccountLoginProgressNotification", "AccountLoginCompletedNotification",
+        "AccountUpdatedNotification", "ProjectFilesListParams", "ProjectFileInfo", "ProjectFilesListResult",
+        "ProjectFileReadParams", "ProjectFileReadResult", "ProjectFileWriteParams", "ProjectFileWriteResult",
+        "ProjectFilesChangedNotification", "RenderView", "RenderRunParams", "RenderRunResult", "RenderCamera",
+        "RenderSnapshotParams", "RenderSnapshotResult", "CancelRequestParams", "ModelingReportParams",
+        "ModelingReportResult",
     ];
     types.sort_unstable();
     let mut out = String::from("// 由 `cargo test -p innotitan-protocol` 生成，不要手改。\n\n");
@@ -507,10 +856,15 @@ pub fn typescript_index() -> String {
     out.push_str("};\n\n");
     out.push_str(
         "/** 一轮对话中的通知：方法名同 Event，参数多一个 threadId。 */\n\
-         export type ServerNotification = {\n  \
+         export type ThreadNotification = {\n  \
          [M in Event[\"method\"]]: { method: M; params: Extract<Event, { method: M }>[\"params\"] & { threadId: string } };\n\
-         }[Event[\"method\"]];\n",
+         }[Event[\"method\"]];\n\n",
     );
+    out.push_str("/** 服务端推的所有通知。 */\nexport type ServerNotification =\n  | ThreadNotification");
+    for (method, params) in NOTIFICATIONS {
+        out.push_str(&format!("\n  | {{ method: \"{method}\"; params: {params} }}"));
+    }
+    out.push_str(";\n");
     out
 }
 

@@ -11,4 +11,8 @@ askUser: boolean,
 /**
  * 能回答 `item/tool/validateStepExport`：模型会得到 `validate_step_export` 工具。
  */
-stepExport: boolean, };
+stepExport: boolean, 
+/**
+ * 能回答 `render/run` 和 `render/snapshot`：渲染交给客户端。
+ */
+render: boolean, };
