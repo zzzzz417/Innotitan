@@ -18,6 +18,9 @@
 //!
 //! 令牌按登录方式走不同的刷新接口：Web 登录 `/api/sso/token/refresh`，
 //! 桌面登录 `/api/sso/desktop/token/refresh`。
+//!
+//! 桌面端和 `innotitan exec` 可能同时用这份文件。刷新令牌每次刷新都会轮换，所以写文件前都拿
+//! [`AuthLock`]，刷新前先重读文件：别的进程已经刷新过就直接用它的新令牌。
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -145,6 +148,54 @@ impl AuthFile {
     }
 }
 
+/// 跨进程的凭据文件锁，放在旁边的 `auth.json.lock`（`auth.json` 是原子替换的，锁它本身锁不住）。
+/// 进程退出时系统自动释放，不会留下死锁。
+pub struct AuthLock {
+    _file: std::fs::File,
+}
+
+/// 等锁的上限：持锁方最多花一个刷新请求的时间。
+const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
+
+impl AuthLock {
+    fn open(path: &Path) -> Result<std::fs::File, String> {
+        let lock = path.with_extension("json.lock");
+        if let Some(parent) = lock.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建 {} 失败：{e}", parent.display()))?;
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options.open(&lock).map_err(|e| format!("打开 {} 失败：{e}", lock.display()))
+    }
+
+    /// 阻塞等锁，给同步的登录、退出用。
+    pub fn acquire_blocking(path: &Path) -> Result<Self, String> {
+        let file = Self::open(path)?;
+        file.lock().map_err(|e| format!("锁定 {} 失败：{e}", path.display()))?;
+        Ok(Self { _file: file })
+    }
+
+    /// 异步等锁，不占着运行时的线程。
+    pub async fn acquire(path: &Path) -> Result<Self, String> {
+        let file = Self::open(path)?;
+        let deadline = tokio::time::Instant::now() + LOCK_TIMEOUT;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Self { _file: file }),
+                Err(std::fs::TryLockError::WouldBlock) if tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    return Err(format!("等 {} 的锁超时：另一个 innotitan 进程一直占着", path.display()));
+                }
+                Err(std::fs::TryLockError::Error(e)) => return Err(format!("锁定 {} 失败：{e}", path.display())),
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
@@ -169,6 +220,14 @@ pub fn normalize_origin(url: &str) -> String {
             format!("{}://{}{}", scheme.to_lowercase(), host.to_lowercase(), path)
         }
         None => trimmed.to_string(),
+    }
+}
+
+/// 文件里记的后端是不是当前后端；没记的算是。
+fn same_origin(origin: Option<&str>, api_base: &str) -> bool {
+    match origin.map(str::trim).filter(|o| !o.is_empty()) {
+        Some(origin) => normalize_origin(origin) == normalize_origin(api_base),
+        None => true,
     }
 }
 
@@ -199,12 +258,14 @@ struct TokenResponse {
 
 struct State {
     session: Option<Session>,
+    source: TokenSource,
 }
 
 /// 运行时的凭据。同一时间只有一个刷新请求（刷新令牌会轮换，并发刷新会让其中一个失效）。
 pub struct Auth {
     state: Mutex<State>,
-    source: TokenSource,
+    /// 构造时的令牌来源，同步读用；登录后换成 [`Auth::set_session`] 给的。
+    initial_source: TokenSource,
     /// 刷新后写回的文件；凭据来自命令行或环境变量时为 None。
     file: Option<PathBuf>,
     file_template: AuthFile,
@@ -212,7 +273,7 @@ pub struct Auth {
 
 impl std::fmt::Debug for Auth {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Auth").field("source", &self.source).field("file", &self.file).finish()
+        f.debug_struct("Auth").field("source", &self.initial_source).field("file", &self.file).finish()
     }
 }
 
@@ -223,11 +284,23 @@ impl Auth {
 
     /// `file` 给出时，刷新得到的新令牌写回该文件（保留其中其他字段）。
     pub fn new(session: Option<Session>, source: TokenSource, file: Option<PathBuf>, template: AuthFile) -> Self {
-        Self { state: Mutex::new(State { session }), source, file, file_template: template }
+        Self { state: Mutex::new(State { session, source }), initial_source: source, file, file_template: template }
     }
 
+    /// 启动时的令牌来源。登录、退出后以 [`Auth::current_source`] 为准。
     pub fn source(&self) -> TokenSource {
-        self.source
+        self.initial_source
+    }
+
+    pub async fn current_source(&self) -> TokenSource {
+        self.state.lock().await.source
+    }
+
+    /// 登录、退出后换掉内存里的会话（文件由调用方写）。正在等锁的请求之后拿到的是新会话。
+    pub async fn set_session(&self, session: Option<Session>, source: TokenSource) {
+        let mut state = self.state.lock().await;
+        state.session = session.and_then(Session::usable);
+        state.source = source;
     }
 
     pub fn persisted_to(&self) -> Option<&Path> {
@@ -273,9 +346,38 @@ impl Auth {
     }
 
     async fn refresh_locked(&self, state: &mut State, http: &reqwest::Client, api_base: &str) -> Result<(), AuthError> {
+        let _lock = match &self.file {
+            Some(path) => Some(AuthLock::acquire(path).await.map_err(AuthError::RefreshFailed)?),
+            None => None,
+        };
+        // 刷新令牌是一次性的：别的进程刚刷新过，手里这个已经作废，用文件里的新令牌。
+        let mut persist = self.file.is_some();
+        if let Some(path) = &self.file {
+            match AuthFile::read(path) {
+                Ok(Some(file)) if same_origin(file.origin.as_deref(), api_base) => {
+                    let latest = file.session.and_then(Session::usable);
+                    let Some(latest) = latest else {
+                        state.session = None;
+                        return Err(AuthError::Rejected("已在别处退出登录".into()));
+                    };
+                    if state.session.as_ref() != Some(&latest) {
+                        let fresh = !latest.access_token_expire_at.is_some_and(|at| now_ms() + REFRESH_MARGIN_MS > at);
+                        state.session = Some(latest);
+                        state.source = file.token_source;
+                        if fresh {
+                            return Ok(());
+                        }
+                    }
+                }
+                // 文件里换成了别的后端的登录：照常刷新，但不覆盖它。
+                Ok(Some(_)) => persist = false,
+                Ok(None) => {}
+                Err(error) => eprintln!("警告：{error}"),
+            }
+        }
         let session = state.session.as_ref().ok_or(AuthError::NoRefreshToken)?;
         let refresh_token = session.refresh_token.clone().ok_or(AuthError::NoRefreshToken)?;
-        let url = format!("{}{}", api_base.trim_end_matches('/'), self.source.refresh_path());
+        let url = format!("{}{}", api_base.trim_end_matches('/'), state.source.refresh_path());
         let response = http
             .post(url)
             .timeout(REFRESH_TIMEOUT)
@@ -309,10 +411,11 @@ impl Auth {
         session.access_token_expire_at = Some(now_ms() + (token.expires_in * 1000.0) as u64);
         state.session = Some(session.clone());
 
-        if let Some(path) = &self.file {
+        if let Some(path) = self.file.as_ref().filter(|_| persist) {
             // 写回失败不影响本次使用，但下次启动会用旧的刷新令牌，因此报出来。
             let mut file = AuthFile::read(path).ok().flatten().unwrap_or_else(|| self.file_template.clone());
             file.session = Some(session);
+            file.token_source = state.source;
             if let Err(error) = file.write(path) {
                 eprintln!("警告：{error}");
             }
@@ -370,5 +473,74 @@ mod tests {
         let path = dir.path().join("auth.json");
         AuthFile::default().write(&path).unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    fn session(access: &str, refresh: &str, expire_at: u64) -> Session {
+        Session {
+            access_token: access.into(),
+            refresh_token: Some(refresh.into()),
+            access_token_expire_at: Some(expire_at),
+            user: None,
+        }
+    }
+
+    fn file_with(session: Option<Session>) -> AuthFile {
+        AuthFile { origin: Some("http://127.0.0.1:9".into()), token_source: TokenSource::Desktop, session, ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn lock_waits_for_the_other_holder() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        let held = AuthLock::acquire_blocking(&path).unwrap();
+        let waiter = tokio::spawn({
+            let path = path.clone();
+            async move { AuthLock::acquire(&path).await.map(|_| tokio::time::Instant::now()) }
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!waiter.is_finished());
+        let released = tokio::time::Instant::now();
+        drop(held);
+        let acquired = waiter.await.unwrap().unwrap();
+        assert!(acquired >= released);
+    }
+
+    /// 别的进程已经刷新过：直接用文件里的新令牌，不拿作废的刷新令牌去请求（后端地址不可达，
+    /// 请求了就会失败）。
+    #[tokio::test]
+    async fn refresh_adopts_tokens_another_process_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        let stale = session("a1", "r1", 0);
+        file_with(Some(stale.clone())).write(&path).unwrap();
+        let auth = Auth::new(Some(stale), TokenSource::Desktop, Some(path.clone()), file_with(None));
+        let http = reqwest::Client::new();
+        let base = "http://127.0.0.1:9";
+
+        file_with(Some(session("a2", "r2", now_ms() + 3_600_000))).write(&path).unwrap();
+        assert_eq!(auth.access_token(&http, base).await.as_deref(), Some("a2"));
+        let token = auth.refresh_after_unauthorized(&http, base, "a1").await.unwrap();
+        assert_eq!(token.as_deref(), Some("a2"));
+
+        // 别处退出登录：不再用旧令牌。
+        file_with(Some(Session { access_token: String::new(), refresh_token: None, ..session("", "", 0) }))
+            .write(&path)
+            .unwrap();
+        assert!(matches!(auth.refresh_after_unauthorized(&http, base, "a2").await, Err(AuthError::Rejected(_))));
+        assert!(auth.session().await.is_none());
+    }
+
+    /// 文件里是别的后端的登录：刷新失败也不碰它。
+    #[tokio::test]
+    async fn refresh_leaves_another_backends_login_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        let other = AuthFile { origin: Some("https://other.example.com".into()), ..file_with(Some(session("x", "y", 0))) };
+        other.write(&path).unwrap();
+        let auth = Auth::new(Some(session("a1", "r1", 0)), TokenSource::Desktop, Some(path.clone()), file_with(None));
+        let http = reqwest::Client::new();
+        assert!(auth.refresh_after_unauthorized(&http, "http://127.0.0.1:9", "a1").await.is_err());
+        let file = AuthFile::read(&path).unwrap().unwrap();
+        assert_eq!(file.session.unwrap().access_token, "x");
     }
 }

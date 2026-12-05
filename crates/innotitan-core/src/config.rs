@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::auth::{Auth, AuthFile, Session, TokenSource, normalize_origin};
+use crate::auth::{Auth, AuthFile, AuthLock, Session, TokenSource, normalize_origin};
 
 pub const SETTINGS_FILE: &str = "settings.json";
 pub const AUTH_FILE: &str = "auth.json";
@@ -57,6 +57,7 @@ pub fn ensure_default_files(home: &Path) -> Result<Vec<PathBuf>, String> {
 /// 登录成功后写入 auth.json：记下后端地址和令牌来源，其他字段（如 Electron 的 `clientId`）保留。
 pub fn save_login(home: &Path, api_base: &str, source: TokenSource, session: Session) -> Result<PathBuf, String> {
     let path = home.join(AUTH_FILE);
+    let _lock = AuthLock::acquire_blocking(&path)?;
     let mut file = AuthFile::read(&path)?.unwrap_or_default();
     file.origin = Some(normalize_origin(api_base));
     file.token_source = source;
@@ -68,6 +69,7 @@ pub fn save_login(home: &Path, api_base: &str, source: TokenSource, session: Ses
 /// 退出登录：清空 auth.json 里的令牌（保留模板结构），返回原来的会话。
 pub fn clear_login(home: &Path) -> Result<Option<Session>, String> {
     let path = home.join(AUTH_FILE);
+    let _lock = AuthLock::acquire_blocking(&path)?;
     let Some(mut file) = AuthFile::read(&path)? else { return Ok(None) };
     let template: AuthFile = serde_json::from_str(AUTH_TEMPLATE).map_err(|e| e.to_string())?;
     let previous = file.session.take().and_then(Session::usable);
@@ -202,10 +204,12 @@ impl Config {
                             origin.as_deref().unwrap_or_default(),
                             api_base.as_deref().unwrap_or_default()
                         ));
-                        (Auth::anonymous(), Origin::None)
+                        (Auth::new(None, file.token_source, Some(auth_path), file), Origin::None)
                     }
                 }
-                _ => (Auth::anonymous(), Origin::None),
+                // 没登录也记着文件：app-server 里登录后，刷新得到的令牌照样写回。
+                Some(file) => (Auth::new(None, file.token_source, Some(auth_path), file), Origin::None),
+                None => (Auth::new(None, TokenSource::default(), Some(auth_path), AuthFile::default()), Origin::None),
             }
         };
 
