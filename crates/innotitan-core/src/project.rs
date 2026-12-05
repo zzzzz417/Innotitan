@@ -1,0 +1,243 @@
+//! 本地项目目录：文件读写、渲染目标。
+//!
+//! 渲染目标存在 `<项目>/.innotitan/project.json`。以 `.` 开头的文件和目录不算项目文件。
+
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// 新项目的起始模型，与 CAD 仓库 `packages/shared/src/starterProject.ts` 一致。
+pub const DEFAULT_OPENSCAD_CODE: &str = "// Adjustable starter model
+width = 30; // [10:1:100]
+depth = 30; // [10:1:100]
+height = 20; // [5:1:80]
+
+cube([width, depth, height]);";
+const LEGACY_DEFAULT_OPENSCAD_CODE: &str = "// Type your OpenSCAD code here\ncube([10, 10, 10]);";
+
+const STATE_DIR: &str = ".innotitan";
+const STATE_FILE: &str = "project.json";
+const MAX_FILES: usize = 5000;
+
+/// 文件是否还是可丢弃的起始代码（空白和换行差异不算改动）。
+pub fn is_untouched_starter(content: &str) -> bool {
+    let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
+    let normalized = normalized.trim();
+    normalized.is_empty()
+        || normalized == DEFAULT_OPENSCAD_CODE
+        || normalized == LEGACY_DEFAULT_OPENSCAD_CODE
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProjectError {
+    #[error("路径无效：{0}（必须是项目内的相对路径）")]
+    InvalidPath(String),
+    #[error("文件已存在：{0}")]
+    AlreadyExists(String),
+    #[error("文件不存在：{0}")]
+    NotFound(String),
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    render_target: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct Project {
+    root: PathBuf,
+    render_target: Option<String>,
+}
+
+impl Project {
+    /// 打开项目目录（不存在则创建）。没有记录渲染目标时：有 `main.scad` 用它，否则用唯一的
+    /// 顶层 `.scad`；目录里没有任何 `.scad` 时创建带起始代码的 `main.scad`。
+    pub fn open(root: impl Into<PathBuf>) -> Result<Self, ProjectError> {
+        let root = root.into();
+        std::fs::create_dir_all(&root)?;
+        let root = root.canonicalize()?;
+        let state: ProjectState = std::fs::read_to_string(root.join(STATE_DIR).join(STATE_FILE))
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        let mut project = Self { root, render_target: None };
+
+        let files = project.list_files();
+        let scad: Vec<&String> = files.iter().filter(|p| p.ends_with(".scad")).collect();
+        project.render_target = state
+            .render_target
+            .filter(|target| files.contains(target))
+            .or_else(|| scad.iter().find(|p| p.as_str() == "main.scad").map(|p| p.to_string()))
+            .or_else(|| {
+                let top: Vec<_> = scad.iter().filter(|p| !p.contains('/')).collect();
+                (top.len() == 1).then(|| top[0].to_string())
+            });
+        if project.render_target.is_none() && scad.is_empty() {
+            project.write_file("main.scad", DEFAULT_OPENSCAD_CODE)?;
+            project.render_target = Some("main.scad".into());
+        }
+        Ok(project)
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn render_target(&self) -> Option<&str> {
+        self.render_target.as_deref()
+    }
+
+    pub fn set_render_target(&mut self, path: &str) -> Result<(), ProjectError> {
+        let path = normalize_path(path)?;
+        if !self.root.join(&path).is_file() {
+            return Err(ProjectError::NotFound(path));
+        }
+        self.render_target = Some(path);
+        self.save_state()
+    }
+
+    fn save_state(&self) -> Result<(), ProjectError> {
+        let dir = self.root.join(STATE_DIR);
+        std::fs::create_dir_all(&dir)?;
+        let state = ProjectState { render_target: self.render_target.clone() };
+        let text = serde_json::to_string_pretty(&state).map_err(std::io::Error::other)?;
+        std::fs::write(dir.join(STATE_FILE), text + "\n")?;
+        Ok(())
+    }
+
+    /// 所有项目文件的相对路径，`/` 分隔，按字母排序。
+    pub fn list_files(&self) -> Vec<String> {
+        let mut files = Vec::new();
+        let mut stack = vec![self.root.clone()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else { continue };
+                if name.starts_with('.') {
+                    continue;
+                }
+                let Ok(kind) = entry.file_type() else { continue };
+                let path = entry.path();
+                if kind.is_dir() {
+                    stack.push(path);
+                } else if kind.is_file()
+                    && let Ok(relative) = path.strip_prefix(&self.root)
+                {
+                    let parts: Vec<_> =
+                        relative.components().filter_map(|c| c.as_os_str().to_str()).collect();
+                    files.push(parts.join("/"));
+                }
+                if files.len() >= MAX_FILES {
+                    break;
+                }
+            }
+        }
+        files.sort();
+        files
+    }
+
+    /// 读取文本文件；不存在、不是 UTF-8 或路径无效时返回 None。
+    pub fn read_file(&self, path: &str) -> Option<String> {
+        let path = normalize_path(path).ok()?;
+        std::fs::read_to_string(self.root.join(path)).ok()
+    }
+
+    pub fn write_file(&self, path: &str, content: &str) -> Result<(), ProjectError> {
+        let path = normalize_path(path)?;
+        let full = self.root.join(&path);
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        // 先写临时文件再改名，避免写到一半被读到。
+        let tmp = full.with_file_name(format!(
+            ".{}.innotitan-tmp",
+            full.file_name().and_then(|n| n.to_str()).unwrap_or("file")
+        ));
+        std::fs::write(&tmp, content)?;
+        std::fs::rename(&tmp, &full)?;
+        Ok(())
+    }
+
+    pub fn create_file(&self, path: &str, content: &str) -> Result<String, ProjectError> {
+        let normalized = normalize_path(path)?;
+        if self.root.join(&normalized).exists() {
+            return Err(ProjectError::AlreadyExists(normalized));
+        }
+        self.write_file(&normalized, content)?;
+        Ok(normalized)
+    }
+}
+
+/// 规范成项目内的相对路径：去掉 `./` 和多余的 `/`，拒绝绝对路径、`..` 和隐藏路径。
+pub fn normalize_path(path: &str) -> Result<String, ProjectError> {
+    let trimmed = path.trim().replace('\\', "/");
+    let invalid = || ProjectError::InvalidPath(path.to_string());
+    let mut parts = Vec::new();
+    for component in Path::new(&trimmed).components() {
+        match component {
+            Component::Normal(part) => {
+                let part = part.to_str().ok_or_else(invalid)?;
+                if part.starts_with('.') {
+                    return Err(invalid());
+                }
+                parts.push(part.to_string());
+            }
+            Component::CurDir => {}
+            _ => return Err(invalid()),
+        }
+    }
+    if parts.is_empty() {
+        return Err(invalid());
+    }
+    Ok(parts.join("/"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_and_rejects_paths() {
+        assert_eq!(normalize_path("./lib//a.scad").unwrap(), "lib/a.scad");
+        assert_eq!(normalize_path("lib\\a.scad").unwrap(), "lib/a.scad");
+        for bad in ["../x.scad", "/etc/passwd", "a/../../b", ".innotitan/project.json", ""] {
+            assert!(normalize_path(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn new_project_gets_starter_and_render_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = Project::open(dir.path().join("p")).unwrap();
+        assert_eq!(project.render_target(), Some("main.scad"));
+        assert!(is_untouched_starter(&project.read_file("main.scad").unwrap()));
+        assert_eq!(project.list_files(), vec!["main.scad".to_string()]);
+    }
+
+    #[test]
+    fn render_target_persists_and_hidden_files_are_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = Project::open(dir.path()).unwrap();
+        project.create_file("parts/lid.scad", "cube(1);").unwrap();
+        assert!(matches!(
+            project.create_file("parts/lid.scad", ""),
+            Err(ProjectError::AlreadyExists(_))
+        ));
+        project.set_render_target("parts/lid.scad").unwrap();
+        let reopened = Project::open(dir.path()).unwrap();
+        assert_eq!(reopened.render_target(), Some("parts/lid.scad"));
+        assert_eq!(reopened.list_files(), vec!["main.scad".to_string(), "parts/lid.scad".to_string()]);
+    }
+
+    #[test]
+    fn starter_detection() {
+        assert!(is_untouched_starter(""));
+        assert!(is_untouched_starter(&format!("\r\n{}\r\n", DEFAULT_OPENSCAD_CODE.replace('\n', "\r\n"))));
+        assert!(!is_untouched_starter("cube(1);"));
+    }
+}
