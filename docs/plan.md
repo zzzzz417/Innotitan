@@ -1,0 +1,252 @@
+# 桌面端 Agent 内核方案
+
+状态：探索中（2026-12-05）
+
+## 1. 目标
+
+InnoCAD 的 Web 端继续保留。桌面端另走一条路：
+
+- **Rust CLI 作为 Agent 内核**：调用模型、执行工具、本地渲染、保存会话，都在内核里完成。
+- **Electron 作为桌面壳**：只负责窗口、界面和系统集成，Agent 逻辑全部交给内核。
+- 整体结构参照 Codex：一个内核，多个客户端（终端、Electron，以后可能还有 IDE 插件），客户端和内核之间走一套固定的协议。
+
+这个仓库只做探索。验证可行之后，再决定怎么和 CAD 主仓库对接。
+
+### CAD 主仓库
+
+| 项目 | 值 |
+|---|---|
+| 本地路径 | `~/project/innotitan/temp/aisoc-aistudio-cad-V3` |
+| 远程 | `codeup.aliyun.com:6704f4584c8542297fbbf818/innotitan/aisoc-aistudio-cad-V3.git` |
+| 主分支 | `master` |
+| 本文依据的提交 | `31b8897d`（Merge #73，Electron 浏览器登录） |
+
+下文出现的 `apps/...`、`backend/...`、`scripts/...` 路径都是相对主仓库根目录的。
+
+## 2. 现状（来自 CAD 主仓库，2026-12-05）
+
+| 部分 | 现状 |
+|---|---|
+| Agent 逻辑 | 全部是 TypeScript，在 `apps/ui` 前端里，核心代码约一万行：`hooks/useAiAgent.ts`、`services/aiService.ts`、`utils/aiTurnState.ts`、`utils/aiMessages.ts`、`services/agentRuntime/` 等。用的是 Vercel AI SDK。 |
+| 模型接口 | 只有一种：自家后端的 `/api/ai/models/*`，OpenAI Responses 兼容、无状态（`store: false`）。模型密钥只在后端。 |
+| 系统提示词 | 由后端代理统一注入（`backend/src/aiProxy/systemPrompt.ts`），在管理后台配置。客户端不需要带提示词。 |
+| 档位列表 | `GET /api/ai/tiers`，每次对话前刷新。 |
+| Electron | 薄壳：系统浏览器 SSO 登录（PKCE），凭据存系统加密存储，登录后打开线上 Web 工作区。渲染用 Web 的 WASM。 |
+| Tauri | 打包版本基本不可用：API 地址取 `window.location.origin`，打包后是 `tauri://localhost`，AI、登录、云同步都连不上。Rust 代码仍能编译，`render.rs`（原生 OpenSCAD 渲染）和 `mcp.rs`（本机 MCP 服务）可作参考。 |
+
+## 3. 整体结构
+
+```
+┌────────────── Electron ──────────────┐      ┌──────── 终端 ────────┐
+│ 渲染进程：本地打包的 React UI          │      │ innotitan exec "..." │
+│   └ kernelBridge（PlatformBridge 实现）│      │ innotitan login      │
+│ 主进程：启动内核子进程，转发消息        │      └──────────┬───────────┘
+└──────────────────┬───────────────────┘                 │
+                   │ JSON-RPC 2.0 over stdio             │ 进程内调用
+                   ▼                                     ▼
+          ┌──────────────── innotitan-core ────────────────┐
+          │ Agent 主循环 · 工具 · 会话存储 · 原生渲染         │
+          └──────────────────────┬─────────────────────────┘
+                                 │ HTTPS（Responses SSE、tiers、SSO、云同步）
+                                 ▼
+                         CAD Fastify 后端
+```
+
+### 仓库结构
+
+| crate | 内容 |
+|---|---|
+| `innotitan-protocol` | 内核与客户端之间的消息类型。TypeScript 类型由这里自动生成（`ts-rs` 或 `schemars`），给 Electron 用。 |
+| `innotitan-core` | Agent 主循环、Responses 客户端、工具、会话存储、OpenSCAD 调用。 |
+| `innotitan-cli` | 命令行入口，二进制名 `innotitan`：`exec`、`login`、`app-server` 等子命令。 |
+
+## 4. 技术选型
+
+**不用 Agent 框架，主循环自己写。** Codex 的 Rust 内核也是这样做的。原因：
+
+- 我们只对接一个接口（自家后端的 Responses 协议）。框架最大的价值是兼容多家模型，这一点我们用不上。
+- 真正复杂的行为都是定制的，框架只会碍事：
+  - 流卡住后从已完成的步骤恢复；
+  - `ask_user` 暂停对话，等用户回答后继续；
+  - 按修订版本校验的代码修改；
+  - 对话路由 ID 和 epoch 的传递。
+
+计划使用的库：
+
+| 用途 | 库 |
+|---|---|
+| 异步运行时 | `tokio` |
+| HTTP 和 SSE | `reqwest` + SSE 解析（如 `eventsource-stream`） |
+| 序列化 | `serde` / `serde_json` |
+| 命令行 | `clap` |
+| MCP | 官方 `rmcp` |
+| 生成 TS 类型 | `ts-rs` 或 `schemars` |
+
+## 5. 协议草案
+
+参照 Codex app-server：JSON-RPC 2.0，按行分隔，走 stdio。下面只是起点，实现时再细化。
+
+**客户端 → 内核（请求）**
+
+| 方法 | 作用 |
+|---|---|
+| `initialize` | 握手，交换版本和能力 |
+| `thread/start`、`thread/resume`、`thread/list` | 新建、恢复、列出对话 |
+| `turn/start` | 发送一条用户消息，开始一轮 |
+| `turn/interrupt` | 中止当前一轮 |
+
+**内核 → 客户端（通知）**
+
+| 方法 | 作用 |
+|---|---|
+| `turn/started`、`turn/completed` | 一轮的开始和结束，结束时带用量和耗时 |
+| `item/started`、`item/delta`、`item/completed` | 文本、思考、工具调用、文件修改等条目的流式更新 |
+
+**内核 → 客户端（请求，需要客户端回复）**
+
+| 方法 | 作用 |
+|---|---|
+| `askUser` | 弹出选项卡片，等用户回答 |
+| `preview/screenshot` | 请界面截一张 3D 预览图 |
+| `approval/request` | 需要用户确认的操作 |
+
+第三类是关键：有些工具只能由界面完成，比如 Three.js 截图、视图标注、测量，内核要能反过来请求客户端。没有界面时（`exec` 模式），这类请求要有明确的降级办法，比如截图改用 OpenSCAD 导出 PNG，或者直接返回"不支持"。
+
+## 6. 需要迁移的工具和行为
+
+### 工具（来自 `apps/ui/src/services/aiService.ts` 等）
+
+| 类别 | 工具 | 由谁执行 |
+|---|---|---|
+| 项目与文件 | `get_project_context`、`list_folder_contents`、`read_file`、`create_file`、`apply_edit`、`replace_file`、`set_render_target`、`update_project_name` | 内核 |
+| 渲染与检查 | `get_diagnostics`、`inspect_geometry`、`get_orthographic_views`、`get_section_view` | 内核（原生 OpenSCAD） |
+| STEP | `validate_step_export` | 反向请求客户端（复用 Web 端 OpenCascade 导出） |
+| 参考图 | `analyze_reference_images`、`compare_reference_to_render` | 内核发起独立的看图请求 |
+| 建模规格 | `enable_modeling_tools`、`get_modeling_spec`、`set_modeling_spec`、`validate_modeling_spec`、`list_modeling_templates`、`get_modeling_template`、`list_model_parts`、`measure_model_parts`、`bind_modeling_measurement`、`set_measurement_unit` | 内核 |
+| 依赖界面 | `get_preview_screenshot`、`ask_user` | 反向请求客户端 |
+| 联网 | `web_search` | 内核发起一个独立的后端请求 |
+
+### 主循环的行为（详见 CAD 仓库 `CLAUDE.md` 第 5、10、11 条）
+
+- [x] Responses SSE 流式解析，包括思考摘要和不透明的 reasoning 回传
+- [x] 修改前编译检查，修改后等待重新渲染，把几何结果附在工具结果里
+- [x] `apply_edit` 的唯一精确匹配、CRLF/LF 统一、过期修改拒绝
+- [x] 每轮先加载项目上下文，把 `<turn_context>` 附在最新用户消息后面（保持提示词前缀可缓存）
+- [x] 可重试错误和流卡住检测：从已完成的步骤继续，带退避
+- [x] 上下文超长时压缩历史再重试（简化版：早先各轮只留文字）
+- [x] 空回复催促最多两次，然后报错
+- [x] `ask_user` 暂停与恢复（终端直接问；app-server 反向请求客户端）
+- [x] 对话路由 ID、epoch、tier 的传递（保存到磁盘留给 P2 的会话存储）
+- [x] 每轮用量和分步耗时
+- [x] 401 时串行刷新 token 并重试一次；过期前 60 秒主动刷新，新令牌写回 `auth.json`
+
+### P1 进度（2026-12-05）
+
+已完成：内核主循环、Responses 客户端、`innotitan exec` / `tiers` / `render`，以及这些工具：
+`get_project_context`、`list_folder_contents`、`read_file`、`create_file`、`apply_edit`、`replace_file`、
+`set_render_target`、`get_diagnostics`、`inspect_geometry`（仅 current 模式）、`set_measurement_unit`。
+工具名、参数和说明与 TS 版逐字一致；`inspect_geometry` 的报告文本也逐字一致。
+
+还没做：
+- 截图类工具（`get_preview_screenshot`、`get_orthographic_views`、`get_section_view`）：要么反向请求客户端，要么用 OpenSCAD 导出 PNG。
+- 建模规格类工具、多零件 `model_mode`、`validate_step_export`、`update_project_name`、`update_design_state`、`web_search`、`ask_user`。
+- 思考预算耗尽后的恢复步骤（Web 端的 reasoning recovery）、按轮回放时裁剪旧截图。
+- 动态上下文只保留了现有工具适用的部分，和 Web 端不完全相同；评测对比时要考虑这一点。
+- 原生渲染已在本机 OpenSCAD 2026.10.11 上验证，并在本地后端上跑通多轮建模。
+- 配置和凭据：`settings.json`、`auth.json` 已支持（见 README）。
+
+### P2 进度（2026-12-05）
+
+已完成：
+- **渲染抽象**：`RenderBackend` 接口，现在的实现是系统里的 OpenSCAD（`render/native.rs`），换成内置版本或 WASM 只需另写一个实现。
+- **上下文管理**（`history.rs`）：历史按轮保存，回放规则移植自 Web 端 `messagesToModelMessages`：最近 7 轮完整回放，更早的折叠成摘要，历史文字不超过 48000 字符、估算 token 不超过 96000−16000；不回放 reasoning；工具结果截到 8000 字符；失败后原样重发的那一轮不回放；后端报上下文超长时强制压缩（只留 3 轮）再重试。
+  - **和 Web 端有意不同的一处**：Web 把历史里的 `apply_edit` / `replace_file` / `create_file` 换成一句助手文字 `[Historical tool activity: ...]`。在本地后端实测，模型会模仿这句话"假装"改了文件，而不真的调用工具（第二轮回复里写着改好了，文件没变）。内核改成保留成对的调用和结果，只把参数里的源码换成 `[omitted: N characters]`，同样的两轮对话改后正常调用了 `apply_edit`。Web 端可能也值得这样改。
+- **会话存储**（`session.rs`）：`~/.innotitan/sessions/<threadId>.jsonl`，只追加；记录对话头、档位 epoch、每一轮（回放条目 + 展示条目 + 用量 + 状态）、匿名路由令牌。没说过话的对话不落盘。`innotitan exec --resume <ID|前缀|last>`、`innotitan sessions [show]`。恢复时沿用上次的档位和 epoch，换档位开新 epoch（同 Web 端）。
+- **一轮的结局**区分完成、失败、中断（新增 `turn/interrupted` 事件），三种都写进历史。
+- **`innotitan login` / `logout`**：走后端的桌面登录事务接口（`/api/sso/desktop/sessions` → 轮询 `status` → `complete` → `ack`），PKCE S256，令牌写入 `auth.json`（`tokenSource: desktop`）。用假后端测过全流程；本地 Docker 后端没开 `SSO_DESKTOP_LOGIN_ENABLED`，还没对真 SSO 跑过。
+  - Electron 当前用的是另一条路：浏览器回调 `innocad://auth/callback` + `/api/sso/desktop/exchange`，需要注册应用协议，CLI 用不了。后端文档说事务接口"仍用于兼容"，如果以后下线，CLI 登录要跟着改（或改由 Electron 登录后写 `auth.json`）。
+- **`innotitan app-server`**：标准输入输出上的 JSON-RPC 2.0，方法 `initialize`、`tiers/list`、`thread/start`、`thread/resume`、`thread/list`、`thread/setTier`、`turn/start`、`turn/interrupt`；一轮中的事件作为通知推送，参数带 `threadId`。不同对话可以并行，同一对话同时只跑一轮。端到端测试：两个进程先后开对话、恢复、换档位继续。
+- **协议 TS 类型**：ts-rs 生成到 `bindings/`（`cargo test -p innotitan-protocol`），`index.ts` 里有请求映射 `ClientRequests` 和通知类型 `ServerNotification`。
+
+还没做：
+- `app-server` 里的登录（`account/login` 之类）。现在需要先在终端 `innotitan login`，或由 Electron 写 `auth.json`。
+- 测量单位（`set_measurement_unit`）没有随会话保存，恢复后回到 mm。
+- 会话的删除、重命名、云同步。
+- `bindings/` 还没用 TypeScript 编译器检查过（本机没装 tsc）。
+
+### 工具补全进度（2026-12-05）
+
+已完成：
+- **截图类**：`get_preview_screenshot`、`get_orthographic_views`、`get_section_view`。Web 端用浏览器里的 three.js 截图，内核用 OpenSCAD 导出 PNG（`RenderBackend::snapshot`）：截图 1200×900，2D 换成俯视 1200×630；三视图按 Web 版式拼成 2 列，每格 600×450，左上角标签；剖面把网格和一个大立方体求交，切面红色，默认视角正对切面（同 `defaultSectionView`）。用真 OpenSCAD 出图目测过视角、颜色和切面（`tests/vision_openscad.rs`）。只在支持看图的档位提供。
+  - 工具结果带图片时按 Web 的 `imageToolModelOutput` 发成内容数组（`input_image` + `input_text`）；后端对 Chat 和 Responses 上游都能转发。在真后端上验证过：模型能从三视图说出颜色、孔在哪一面、柱子在哪个角。
+  - 回放历史时只保留本轮和最近一个带图的历史轮次的图片，其余换成 `{"image_omitted":true,"width","height"}`（宽高读 PNG 头）。
+- **`web_search`**：同 Web 的 `buildAgentWebSearchTools`：独立请求，只带原生搜索工具 `{"type":"web_search",...}` 和检索提示词（`x-cad-system-prompt-mode: client`，`instructions` 字段），结果 `{query, answer, sources, citationInstruction}`，来源去掉用户名、密码、锚点，最多 10 个。只在支持搜索的档位提供。用假后端测过；**本地后端目前没有支持搜索的档位，还没对真搜索跑过**。
+- **`update_design_state`**：校验和修补同 `aiDesignState.ts`；每轮把历史里最近一次的状态放进 `<turn_context>`（同 `formatAiDesignStateForPrompt`）。
+- **`ask_user`**：校验同 `aiAskUser.ts`；内核只定义 `UserPrompter` 接口，由宿主实现。
+  - `exec`：终端里逐题问，输入编号、自己的答案或回车（用推荐项）。在真后端上跑通：模型问 4 题，拿到回答后写进设计状态。
+  - `app-server`：`initialize` 声明 `capabilities.askUser` 后，服务端发请求 `item/tool/requestUserInput`（命名参考 Codex），客户端回 `{answers}`。中断时请求作废，晚到的响应忽略。
+  - **和 Web 端有意不同的一处**：实测模型有时不设 `recommended`，而把"（推荐）"写进选项文字，用户跳过时就没有推荐项可用。内核在没有任何选项带标志、且恰好一个选项文字以推荐标记结尾时，把它当作推荐项并去掉标记。
+- **动态上下文**按 Web 端补上了看图、搜索、提问、设计状态相关的句子，按本轮实际提供的工具取舍。
+- 协议：`Item::ToolCall` 加了可选的 `images`；TS 类型新增 `ServerRequests`、`AskQuestion`、`AskAnswer` 等。
+
+不做：`update_project_name`（桌面端项目在本地，改名没有意义）。
+
+第二批（同日完成）：
+- **多零件**：`inspect_geometry` 的 `model_mode`（`multipart.rs`，同 `multipartModeling.ts`）：解析 `// @studio {"role":"model_mode"}` 下拉，临时改值渲染，不写文件；拆件模式按 Web 规则判 PASS/FAIL。动态上下文加了 `MULTIPART_MODELING_GUIDANCE`。
+- **规格驱动建模**（`modeling/`、`tools/modeling.rs`，同 `services/modeling/`）：台账契约和校验、用户引文核对（NFKC、ASCII 词边界同 JS）、乐观并发保存、网格证据（焊接、投影视图、圆柱孔识别）、验收报告和 HTML 导出、25 个模板（正文从 TS 原样抽出）、零件解析（tree-sitter-openscad，求值器、变换矩阵、出现位置隔离、稳定 ID 和 datum）、单件量测（轴向长度、径向包络直径）。
+  - 按需加载同 Web 端 deferred tools：一开始只给 `enable_modeling_tools`，成功后下一步加 8 个工具；对话里用过、台账有内容或源码有 `part_id` 标记时一开始就给全。动态上下文给入口说明或流程说明。
+  - 台账存 `<配置目录>/modeling/<sha256(项目根, 渲染目标)>.json`（Web 端在浏览器本地存储）。
+  - 用真 OpenSCAD 跑通过（`tests/modeling_openscad.rs`）：拆件 PASS、列零件、量转子径向直径 30.0001、写台账、绑定、验收 4 项通过。公差 0 时 30.0001 判不符，同 Web 端（相对误差 1e-9）。
+  - **和 Web 端有意不同**：求值器处理浮点字面量（Web 端只认 `decimal` 节点，`1.5` 之类会变成未解析）；隔离失败时报错，不静默退回整份源码量测。
+- **参考图**（`tools/reference.rs`，同 `aiVisualReference.ts`）：用户附图进 `turn/start.images` 和 `exec --image`，存在轮次记录里；用户消息按 Web 顺序放说明和清单、原文、图；回放时只有本轮和最近一个带图的历史轮保留图，其余换成 `[Earlier reference image omitted …]`。生效参考图同 Web：最近 32 张里本轮新附或设计状态还在用的，取最后 4 张。分析和对比是独立请求（`x-cad-system-prompt-mode: client`，`text.format` 严格 JSON Schema），回复修复同 `structuredOutputRecovery.ts`，最多两次。对比用正交四视图，失败退回预览截图。控制器（`policy.rs`）强制先分析、改几何后对比。档位不支持看图时拒绝带图。**还没在真后端上跑过。**
+- **`validate_step_export`**：交给宿主。app-server 客户端声明 `capabilities.stepExport` 后发 `item/tool/validateStepExport`，结果只保留 `validateStepForAi` 的字段。`exec` 不提供。动态上下文加了 `STEP_MODELING_GUIDANCE`（只在提供工具时）。
+- Responses 请求加了 `text.format`；`ContentPart` 加了 `input_image`；工具列表和动态上下文顺序对齐 Web 端。
+
+还没做：
+- Electron 端实现 `item/tool/validateStepExport`（调 Web 端的 STEP 导出）和模型报告 HTML 导出入口（内核有 `Toolbox::modeling_report_html`，还没有 RPC 方法）。
+- Web 端动态上下文里导入加工件（imported machining）的说明：桌面端还没有导入流程，先不加。
+- 观察到一次：真后端上模型连续十几次调用 `get_orthographic_views` 不给回答（超时被杀，没有落盘）；同样的提示词重跑两次都一步就答对了，没能复现。如果再出现，先看是不是档位换到了不支持看图的备用模型。
+
+## 7. 状态归属（待定）
+
+| 状态 | 倾向 | 说明 |
+|---|---|---|
+| 登录凭据 | 内核持有 | 这样终端可以独立用（`innotitan login`）。Electron 现在在主进程里存凭据，接入时要改成从内核拿，不能两边各存一份。 |
+| 对话记录 | 内核写本地文件 | 类似 Codex 的会话 JSONL。云同步放到后面做。 |
+| 项目文件 | 本地文件系统 | 桌面端的主要优势之一。 |
+| 计费、用量 | 后端 | 和现在一样，基本不受影响。 |
+
+## 8. 分阶段计划
+
+| 阶段 | 内容 | 完成标准 |
+|---|---|---|
+| P0 | 仓库骨架 | 已完成 |
+| P1 | Responses 客户端 + 文件工具 + 原生渲染 + `innotitan exec` | 终端里能完成一次完整建模（读文件、改代码、渲染、检查几何），并用 CAD 仓库的 `pnpm ai:eval` 任务跟 TS 版对比结果 |
+| P2 | `innotitan login` + 会话存储 + `app-server` 子命令 + 协议 TS 类型 | 能用一个简单脚本通过 stdio 驱动完整的一轮对话。已完成，见上文"P2 进度" |
+| P3 | Electron 接入：本地 UI + `kernelBridge` | 桌面端走内核完成建模，Web 不受影响 |
+| P4 | 决定 Web 端和 CAD 主仓库怎么对接 | 见下文"待定问题" |
+
+## 9. 风险与待定问题
+
+1. **两套 Agent 实现会越走越远。** Web 继续用 TS 版，桌面用 Rust 版，同一个行为改两遍。需要一套共享的评测任务（`ai:eval`）来盯住差异。长期可选的路：Web 也改用内核（编成 WASM 或挪到后端运行），或者接受两套并存。
+2. **工具定义有两份。** 工具名称、参数和说明现在写在 TS 里，Rust 再写一份就有两份来源。要定一个唯一来源，比如用 JSON Schema 文件，两边共用。
+3. **OpenSCAD 二进制的分发。** 内核要带原生 OpenSCAD（Tauri 版本约 148 MB），还要考虑 Windows 和 Linux。
+4. **后端要识别桌面内核这个客户端**：请求头、运行环境标记、统计口径都要对齐。CAD 前端现在用 `cadRequestContext` 区分 web 和 desktop。
+5. **和 CAD 主仓库的对接方式**：内核发布二进制加一个 TS 协议类型包，由 Electron 引用；或者把内核整体并回主仓库。
+
+## 10. 参考代码（CAD 主仓库）
+
+路径相对 `~/project/innotitan/temp/aisoc-aistudio-cad-V3`。
+
+| 路径 | 用途 |
+|---|---|
+| `apps/ui/src/services/aiService.ts` | 工具定义和执行 |
+| `apps/ui/src/hooks/useAiAgent.ts` | 对话主循环、状态管理 |
+| `apps/ui/src/services/agentRuntime/` | 重试、流卡住检测、修改队列 |
+| `apps/ui/src/utils/aiTurnState.ts`、`aiMessages.ts` | 一轮内的状态和消息格式 |
+| `apps/ui/src/services/aiProviderTransport.ts` | 请求后端的方式 |
+| `apps/ui/src-tauri/src/cmd/render.rs` | 原生 OpenSCAD 渲染 |
+| `apps/ui/src-tauri/src/mcp.rs` | 本机 MCP 服务 |
+| `apps/electron/src/auth.ts`、`vault.ts` | 桌面 SSO 和凭据存储 |
+| `backend/src/aiProxy/` | 模型代理、系统提示词注入 |
+| `scripts/ai-eval/` | AI 评测任务 |
