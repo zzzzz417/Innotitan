@@ -10,7 +10,7 @@ InnoCAD 的 Web 端继续保留。桌面端另走一条路：
 - **Electron 作为桌面壳**：只负责窗口、界面和系统集成，Agent 逻辑全部交给内核。
 - 整体结构参照 Codex：一个内核，多个客户端（终端、Electron，以后可能还有 IDE 插件），客户端和内核之间走一套固定的协议。
 
-这个仓库只做探索。验证可行之后，再决定怎么和 CAD 主仓库对接。
+内核和桌面应用（`apps/desktop`）都放在这个仓库：协议、内核、界面一起改、一起测。桌面端以 Web 端为模板新建，暂不与 Web 端同步。
 
 ### CAD 主仓库
 
@@ -39,13 +39,15 @@ InnoCAD 的 Web 端继续保留。桌面端另走一条路：
 ```
 ┌────────────── Electron ──────────────┐      ┌──────── 终端 ────────┐
 │ 渲染进程：本地打包的 React UI          │      │ innotitan exec "..." │
-│   └ kernelBridge（PlatformBridge 实现）│      │ innotitan login      │
-│ 主进程：启动内核子进程，转发消息        │      └──────────┬───────────┘
+│   └ WASM OpenSCAD、three.js 截图       │      │ innotitan login      │
+│ 主进程：管理唯一的内核进程，转发消息     │      └──────────┬───────────┘
 └──────────────────┬───────────────────┘                 │
                    │ JSON-RPC 2.0 over stdio             │ 进程内调用
+                   │ （渲染、STEP 反向请求给 Electron）    │
                    ▼                                     ▼
           ┌──────────────── innotitan-core ────────────────┐
-          │ Agent 主循环 · 工具 · 会话存储 · 原生渲染         │
+          │ Agent 主循环 · 工具 · 会话 · 凭据 · 渲染接口      │
+          │ （CLI 用原生 OpenSCAD，桌面端交给 Electron）      │
           └──────────────────────┬─────────────────────────┘
                                  │ HTTPS（Responses SSE、tiers、SSO、云同步）
                                  ▼
@@ -207,14 +209,43 @@ InnoCAD 的 Web 端继续保留。桌面端另走一条路：
 - Web 端动态上下文里导入加工件（imported machining）的说明：桌面端还没有导入流程，先不加。
 - 观察到一次：真后端上模型连续十几次调用 `get_orthographic_views` 不给回答（超时被杀，没有落盘）；同样的提示词重跑两次都一步就答对了，没能复现。如果再出现，先看是不是档位换到了不支持看图的备用模型。
 
-## 7. 状态归属（待定）
+## 7. 桌面端决策（2026-12-05 已定）
 
-| 状态 | 倾向 | 说明 |
+| 事项 | 决定 | 说明 |
 |---|---|---|
-| 登录凭据 | 内核持有 | 这样终端可以独立用（`innotitan login`）。Electron 现在在主进程里存凭据，接入时要改成从内核拿，不能两边各存一份。 |
-| 对话记录 | 内核写本地文件 | 类似 Codex 的会话 JSONL。云同步放到后面做。 |
-| 项目文件 | 本地文件系统 | 桌面端的主要优势之一。 |
-| 计费、用量 | 后端 | 和现在一样，基本不受影响。 |
+| 界面 | 本地打包的 Web UI，放在本仓库 `apps/desktop` | 以 Web 端为模板新建，按需搬模块（3D 预览、编辑器、对话组件），不整体复制；暂不与 Web 端同步。不再加载远程网页：系统控件好定制，可离线，远程页面也不能借桥操作本地文件。 |
+| 项目 | 本地目录，每段对话绑定一个项目目录 | 保持内核现在的做法，不另设项目登记，也不采用"打开文件夹 → 新建对话"。 |
+| 对话记录 | 内核管理，存 `~/.innotitan/sessions/` | 客户端通过 `thread/*` 方法列出、新建、恢复，不自己存。 |
+| 渲染 | 桌面端统一用 Electron 渲染；纯 CLI 用内置原生 OpenSCAD | 内核的 `RenderBackend` 只有 `render`（网格和诊断）和 `snapshot`（PNG）两个操作，app-server 增加客户端渲染后端，通过反向请求交给 Electron（同 STEP 校验）；缓存、诊断解析、几何分析、工具逻辑留在内核。客户端在 `initialize` 声明渲染能力，否则用原生 OpenSCAD。桌面安装包不再带原生 OpenSCAD。 |
+| 凭据 | 统一存 `~/.innotitan/auth.json`，内核负责登录和刷新（同 Codex） | 终端和桌面端登录一次。Electron 现有的 `DesktopAuth` 和加密存储不再使用，界面调内核的账号方法。刷新令牌要加文件锁，刷新前重读文件（`exec` 可能和桌面端同时运行）。以后可选存系统钥匙串。 |
+| 协议 | 保持内核自己的格式，不向 Web 的 `Message` 对齐 | 新界面直接用 `bindings/` 的类型。加协议版本号，`initialize` 时核对。 |
+| 进程 | Electron 单实例，只启一个内核进程 | 多个项目窗口共用一个 app-server，每个对话绑定自己的项目目录，通知按 `threadId` 分发到窗口。内核崩溃时主进程重启它，窗口用 `thread/resume` 恢复，只丢正在跑的一轮。 |
+| 计费、用量 | 后端 | 不变。 |
+
+### 由此要补的内核能力
+
+- **账号**：开始登录（返回浏览器网址）、登录状态通知、退出、当前账号。
+- **项目**：按对话列出和读写项目文件（编辑器保存也走内核，统一做版本校验）、文件变更通知。
+- **渲染**：`render/run`、`render/snapshot` 反向请求，可取消、有超时；Electron 返回原始错误输出，诊断由内核解析。界面预览直接用渲染结果。
+- **并发**：同一项目同时只允许一轮在跑；一轮的任务 panic 时清掉运行标记并发 `turn/failed`。
+- **其他**：协议版本号、模型报告导出、档位和设置。
+
+### M2 进度（2026-12-06）
+
+内核部分已完成，`cargo test` 里的 app-server 端到端测试覆盖每一项：
+
+| 能力 | 做法 |
+|---|---|
+| 崩溃处理 | 一轮的任务单独 spawn，panic 时清运行标记、卸载这个对话（内存状态不可信，`thread/resume` 从会话文件重新加载）、补发 `turn/failed`。 |
+| 并发 | 同一项目目录同时只跑一轮，否则 `turn/start` 报 `PROJECT_BUSY`（-32004）。 |
+| 协议版本 | `PROTOCOL_VERSION = 1`，`initialize` 核对，不一致报 `PROTOCOL_MISMATCH`（-32005）。 |
+| 凭据 | `auth.json.lock` 文件锁（std `File::lock`）；刷新前重读文件，别的进程已刷新就用它的令牌，别处退出登录就跟着失效；文件里换成别的后端时不覆盖。登录、退出写文件也拿锁。 |
+| 账号 | `account/read`、`account/login/start`、`account/login/cancel`、`account/logout`，通知 `account/login/progress`、`account/login/completed`、`account/updated`。浏览器由客户端打开。 |
+| 项目文件 | `project/files/list`、`read`、`write`；版本号是内容 SHA-256 前 16 位，冲突报 `FILE_CONFLICT`（-32006）。项目里有一轮在跑时拒绝写。工具调用完成、一轮结束、客户端写入后比较文件大小和修改时间，推 `project/filesChanged`；外部编辑器的修改不推（Electron 自己监视目录，或重新 list）。 |
+| 客户端渲染 | `capabilities.render` 时用 `ClientRenderer`：`render/run`、`render/snapshot`，超时 180 秒，放弃时发 `$/cancelRequest`。只读的渲染工具（截图、几何检查、零件量测）中断时直接放弃；改文件和规格的工具跑完再停。 |
+| 报告导出 | `modeling/report`。 |
+
+还没做：设置读写（`settings.json` 的档位、OpenSCAD 路径）。M2 的完成标准"脚本模拟一次完整桌面会话"由端到端测试代替，等 M3 接上 Electron 再实测。
 
 ## 8. 分阶段计划
 
@@ -223,16 +254,20 @@ InnoCAD 的 Web 端继续保留。桌面端另走一条路：
 | P0 | 仓库骨架 | 已完成 |
 | P1 | Responses 客户端 + 文件工具 + 原生渲染 + `innotitan exec` | 终端里能完成一次完整建模（读文件、改代码、渲染、检查几何），并用 CAD 仓库的 `pnpm ai:eval` 任务跟 TS 版对比结果 |
 | P2 | `innotitan login` + 会话存储 + `app-server` 子命令 + 协议 TS 类型 | 能用一个简单脚本通过 stdio 驱动完整的一轮对话。已完成，见上文"P2 进度" |
-| P3 | Electron 接入：本地 UI + `kernelBridge` | 桌面端走内核完成建模，Web 不受影响 |
-| P4 | 决定 Web 端和 CAD 主仓库怎么对接 | 见下文"待定问题" |
+| M1 | 内核可用：公网登录跑通、CI 三平台编译、修掉引用不存在入口的提示词、`ai:eval` 与 TS 版对比 | 评测指标与 Web 端相当 |
+| M2 | 桌面协议：账号、项目和文件变更、客户端渲染、并发和崩溃处理、协议版本号、报告导出 | 用脚本驱动 app-server 模拟一次完整的桌面会话 |
+| M3 | `apps/desktop`：Electron 主进程管理内核，本地界面（从 Web 模板搬模块），Electron 渲染和 STEP 导出 | 桌面端走内核完成一次建模 |
+| M4 | 打包发布：内核随应用分发、macOS 签名公证、Windows/Linux 实机测试、自动更新 | 干净机器上安装即用 |
+| M5 | 补齐：完成度评估、MCP 和扩展工具、导入加工件、凭据存钥匙串、本机回环登录 | 与 Web 端功能对齐 |
 
 ## 9. 风险与待定问题
 
 1. **两套 Agent 实现会越走越远。** Web 继续用 TS 版，桌面用 Rust 版，同一个行为改两遍。需要一套共享的评测任务（`ai:eval`）来盯住差异。长期可选的路：Web 也改用内核（编成 WASM 或挪到后端运行），或者接受两套并存。
 2. **工具定义有两份。** 工具名称、参数和说明现在写在 TS 里，Rust 再写一份就有两份来源。要定一个唯一来源，比如用 JSON Schema 文件，两边共用。
-3. **OpenSCAD 二进制的分发。** 内核要带原生 OpenSCAD（Tauri 版本约 148 MB），还要考虑 Windows 和 Linux。
+3. **OpenSCAD 二进制的分发。** 桌面端改用 Electron 渲染，不再需要带原生 OpenSCAD；纯 CLI 仍要求用户自己安装。同一项目在 CLI 和桌面端可能因 OpenSCAD 版本不同而结果略有差异，评测两种模式都要跑。
+6. **桌面端渲染性能。** 内核渲染很频繁（每次编辑的编译检查、拆件检查、零件量测、规格验收、四视图），WASM 比原生慢，Electron 要用 Worker 池并行渲染。剖面图需要 WASM 支持导入内存里的网格，或改由 three.js 切。
 4. **后端要识别桌面内核这个客户端**：请求头、运行环境标记、统计口径都要对齐。CAD 前端现在用 `cadRequestContext` 区分 web 和 desktop。
-5. **和 CAD 主仓库的对接方式**：内核发布二进制加一个 TS 协议类型包，由 Electron 引用；或者把内核整体并回主仓库。
+5. **和 CAD 主仓库的关系**：已定桌面应用放在本仓库，以 Web 端为模板、暂不同步。Web 修的问题需要手动移植，长期是否共享组件包再议。
 
 ## 10. 参考代码（CAD 主仓库）
 
