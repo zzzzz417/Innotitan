@@ -12,7 +12,7 @@ use innotitan_core::runtime::Runtime;
 use tokio_util::sync::CancellationToken;
 
 /// 覆盖配置文件的参数。没给的从 ~/.innotitan/settings.json 和 auth.json 读。
-#[derive(clap::Args, Default)]
+#[derive(clap::Args, Default, Clone)]
 pub struct ApiArgs {
     /// CAD 后端地址，例如 https://cad.example.com
     #[arg(long, env = "INNOTITAN_API_BASE")]

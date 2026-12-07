@@ -1,5 +1,6 @@
 // 由 `cargo test -p innotitan-protocol` 生成，不要手改。
 
+import type { AccessSession } from "./AccessSession";
 import type { AccountLoginCancelParams } from "./AccountLoginCancelParams";
 import type { AccountLoginCancelResult } from "./AccountLoginCancelResult";
 import type { AccountLoginCompletedNotification } from "./AccountLoginCompletedNotification";
@@ -7,6 +8,8 @@ import type { AccountLoginProgressNotification } from "./AccountLoginProgressNot
 import type { AccountLoginStartResult } from "./AccountLoginStartResult";
 import type { AccountLogoutResult } from "./AccountLogoutResult";
 import type { AccountReadResult } from "./AccountReadResult";
+import type { AccountSessionParams } from "./AccountSessionParams";
+import type { AccountSessionResult } from "./AccountSessionResult";
 import type { AccountUpdatedNotification } from "./AccountUpdatedNotification";
 import type { AskAnswer } from "./AskAnswer";
 import type { AskOption } from "./AskOption";
@@ -40,6 +43,8 @@ import type { RequestUserInputResult } from "./RequestUserInputResult";
 import type { RpcError } from "./RpcError";
 import type { ServerInfo } from "./ServerInfo";
 import type { StepTiming } from "./StepTiming";
+import type { ThreadDeleteParams } from "./ThreadDeleteParams";
+import type { ThreadDeleteResult } from "./ThreadDeleteResult";
 import type { ThreadInfo } from "./ThreadInfo";
 import type { ThreadListParams } from "./ThreadListParams";
 import type { ThreadListResult } from "./ThreadListResult";
@@ -65,7 +70,7 @@ import type { UserInfo } from "./UserInfo";
 import type { ValidateStepExportParams } from "./ValidateStepExportParams";
 import type { ValidateStepExportResult } from "./ValidateStepExportResult";
 
-export type { AccountLoginCancelParams, AccountLoginCancelResult, AccountLoginCompletedNotification, AccountLoginProgressNotification, AccountLoginStartResult, AccountLogoutResult, AccountReadResult, AccountUpdatedNotification, AskAnswer, AskOption, AskQuestion, CancelRequestParams, ClientCapabilities, ClientInfo, DeltaKind, Event, InitializeParams, InitializeResult, Item, ModelingReportParams, ModelingReportResult, ProjectFileInfo, ProjectFileReadParams, ProjectFileReadResult, ProjectFileWriteParams, ProjectFileWriteResult, ProjectFilesChangedNotification, ProjectFilesListParams, ProjectFilesListResult, RenderCamera, RenderRunParams, RenderRunResult, RenderSnapshotParams, RenderSnapshotResult, RenderView, RequestUserInputParams, RequestUserInputResult, RpcError, ServerInfo, StepTiming, ThreadInfo, ThreadListParams, ThreadListResult, ThreadResult, ThreadResumeParams, ThreadResumeResult, ThreadSetTierParams, ThreadStartParams, ThreadSummary, TierInfo, TiersListResult, ToolCallStatus, ToolImage, TurnInterruptParams, TurnInterruptResult, TurnStartParams, TurnStartResult, TurnStatus, TurnView, Usage, UserImage, UserInfo, ValidateStepExportParams, ValidateStepExportResult };
+export type { AccessSession, AccountLoginCancelParams, AccountLoginCancelResult, AccountLoginCompletedNotification, AccountLoginProgressNotification, AccountLoginStartResult, AccountLogoutResult, AccountReadResult, AccountSessionParams, AccountSessionResult, AccountUpdatedNotification, AskAnswer, AskOption, AskQuestion, CancelRequestParams, ClientCapabilities, ClientInfo, DeltaKind, Event, InitializeParams, InitializeResult, Item, ModelingReportParams, ModelingReportResult, ProjectFileInfo, ProjectFileReadParams, ProjectFileReadResult, ProjectFileWriteParams, ProjectFileWriteResult, ProjectFilesChangedNotification, ProjectFilesListParams, ProjectFilesListResult, RenderCamera, RenderRunParams, RenderRunResult, RenderSnapshotParams, RenderSnapshotResult, RenderView, RequestUserInputParams, RequestUserInputResult, RpcError, ServerInfo, StepTiming, ThreadDeleteParams, ThreadDeleteResult, ThreadInfo, ThreadListParams, ThreadListResult, ThreadResult, ThreadResumeParams, ThreadResumeResult, ThreadSetTierParams, ThreadStartParams, ThreadSummary, TierInfo, TiersListResult, ToolCallStatus, ToolImage, TurnInterruptParams, TurnInterruptResult, TurnStartParams, TurnStartResult, TurnStatus, TurnView, Usage, UserImage, UserInfo, ValidateStepExportParams, ValidateStepExportResult };
 
 /** app-server 的请求：方法名 → 参数和结果。 */
 export type ClientRequests = {
@@ -75,12 +80,14 @@ export type ClientRequests = {
   "thread/resume": { params: ThreadResumeParams; result: ThreadResumeResult };
   "thread/list": { params: ThreadListParams; result: ThreadListResult };
   "thread/setTier": { params: ThreadSetTierParams; result: ThreadResult };
+  "thread/delete": { params: ThreadDeleteParams; result: ThreadDeleteResult };
   "turn/start": { params: TurnStartParams; result: TurnStartResult };
   "turn/interrupt": { params: TurnInterruptParams; result: TurnInterruptResult };
   "account/read": { params: Record<string, never>; result: AccountReadResult };
   "account/login/start": { params: Record<string, never>; result: AccountLoginStartResult };
   "account/login/cancel": { params: AccountLoginCancelParams; result: AccountLoginCancelResult };
   "account/logout": { params: Record<string, never>; result: AccountLogoutResult };
+  "account/session": { params: AccountSessionParams; result: AccountSessionResult };
   "project/files/list": { params: ProjectFilesListParams; result: ProjectFilesListResult };
   "project/files/read": { params: ProjectFileReadParams; result: ProjectFileReadResult };
   "project/files/write": { params: ProjectFileWriteParams; result: ProjectFileWriteResult };

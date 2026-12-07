@@ -100,6 +100,12 @@ impl Project {
         self.save_state()
     }
 
+    /// 只在内存里换渲染目标（对话自己的目标，不改项目默认值）。文件可以还没写出来。
+    pub fn use_render_target(&mut self, path: &str) -> Result<(), ProjectError> {
+        self.render_target = Some(normalize_path(path)?);
+        Ok(())
+    }
+
     fn save_state(&self) -> Result<(), ProjectError> {
         let dir = self.root.join(STATE_DIR);
         std::fs::create_dir_all(&dir)?;

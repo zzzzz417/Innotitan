@@ -303,6 +303,17 @@ impl Auth {
         state.source = source;
     }
 
+    /// 凭据里没有用户信息（只给了令牌）时补上；令牌已经换了就不动。
+    pub async fn fill_user(&self, access_token: &str, user: User) {
+        let mut state = self.state.lock().await;
+        if let Some(session) = state.session.as_mut()
+            && session.access_token == access_token
+            && session.user.is_none()
+        {
+            session.user = Some(user);
+        }
+    }
+
     pub fn persisted_to(&self) -> Option<&Path> {
         self.file.as_deref()
     }
@@ -422,6 +433,33 @@ impl Auth {
         }
         Ok(())
     }
+}
+
+/// 用访问令牌取用户信息（`GET /api/sso/userinfo`，同 Web 端 `getSsoUserInfo`）。
+pub async fn fetch_user(http: &reqwest::Client, api_base: &str, access_token: &str) -> Result<User, String> {
+    let url = format!("{}/api/sso/userinfo", api_base.trim_end_matches('/'));
+    let response = http
+        .get(url)
+        .bearer_auth(access_token)
+        .timeout(REFRESH_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| format!("取用户信息失败：{e}"))?;
+    let status = response.status().as_u16();
+    let envelope: Value = response.json().await.unwrap_or(Value::Null);
+    let code = envelope.get("code").and_then(Value::as_i64);
+    if !(200..300).contains(&status) || !matches!(code, Some(0) | Some(200)) {
+        return Err(format!("取用户信息失败：HTTP {status}"));
+    }
+    let data = envelope.get("data").cloned().unwrap_or(Value::Null);
+    // 用户 ID 是十进制大整数，后端给字符串；老接口可能给数字。
+    let user_id = match data.get("userId") {
+        Some(Value::String(id)) if !id.is_empty() => id.clone(),
+        Some(Value::Number(id)) => id.to_string(),
+        _ => return Err("用户信息里没有 userId".into()),
+    };
+    let text = |key: &str| data.get(key).and_then(Value::as_str).map(str::to_string);
+    Ok(User { user_id, username: text("username").unwrap_or_default(), nickname: text("nickname") })
 }
 
 #[cfg(test)]

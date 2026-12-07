@@ -38,12 +38,12 @@ use innotitan_core::protocol::Item;
 use innotitan_core::protocol::rpc::{
     ACCOUNT_LOGIN_COMPLETED, ACCOUNT_LOGIN_PROGRESS, ACCOUNT_UPDATED, AccountLoginCancelParams,
     AccountLoginCancelResult, AccountLoginCompletedNotification, AccountLoginProgressNotification,
-    AccountLoginStartResult, AccountLogoutResult, AccountReadResult, AccountUpdatedNotification, IncomingMessage,
+    AccessSession, AccountLoginStartResult, AccountLogoutResult, AccountReadResult, AccountSessionParams, AccountSessionResult, AccountUpdatedNotification, IncomingMessage,
     CANCEL_REQUEST, CancelRequestParams, ModelingReportParams, ModelingReportResult, PROJECT_FILES_CHANGED, RENDER_RUN, RENDER_SNAPSHOT, RenderCamera,
     RenderRunParams, RenderRunResult, RenderSnapshotParams, RenderSnapshotResult, RenderView, ProjectFileInfo, ProjectFileReadParams, ProjectFileReadResult, ProjectFileWriteParams,
     ProjectFileWriteResult, ProjectFilesChangedNotification, ProjectFilesListParams, ProjectFilesListResult, InitializeParams, PROTOCOL_VERSION, InitializeResult, Notification, REQUEST_USER_INPUT, RequestUserInputParams,
     RequestUserInputResult, Response, RpcError, ServerInfo, ServerRequest, ThreadInfo,
-    ThreadListParams, ThreadListResult, ThreadResult, ThreadResumeParams, ThreadResumeResult, ThreadSetTierParams,
+    ThreadDeleteParams, ThreadDeleteResult, ThreadListParams, ThreadListResult, ThreadResult, ThreadResumeParams, ThreadResumeResult, ThreadSetTierParams,
     ThreadStartParams, ThreadSummary, TierInfo, TiersListResult, TurnInterruptParams, TurnInterruptResult,
     TurnStartParams, TurnStartResult, TurnView, UserImage, UserInfo, VALIDATE_STEP_EXPORT, ValidateStepExportParams,
     error_code,
@@ -189,6 +189,8 @@ struct ClientRenderer {
 
 /// 同本机 OpenSCAD 的超时。
 const CLIENT_RENDER_TIMEOUT: Duration = Duration::from_secs(180);
+/// `account/session` 里过期时间未知的令牌报多久后过期（毫秒）。
+const UNKNOWN_EXPIRY_HORIZON_MS: u64 = 10 * 60 * 1000;
 
 /// 等着的请求被丢下（这一轮中断时 future 被丢掉，或超时）时通知客户端。
 struct PendingRequest {
@@ -476,14 +478,16 @@ impl Server {
         match method {
             "initialize" => self.initialize(params(raw)?).await,
             "tiers/list" => json(tiers_result(&self.runtime()?.refresh_catalog().await?)),
-            "thread/start" => self.thread_start(params(raw)?),
+            "thread/start" => self.thread_start(params(raw)?).await,
             "thread/resume" => self.thread_resume(params(raw)?).await,
             "thread/list" => self.thread_list(params(raw)?),
             "thread/setTier" => self.thread_set_tier(params(raw)?).await,
+            "thread/delete" => self.thread_delete(params(raw)?).await,
             "turn/interrupt" => self.turn_interrupt(params(raw)?),
             "account/read" => self.account_read().await,
             "account/login/cancel" => self.account_login_cancel(params(raw)?),
             "account/logout" => self.account_logout().await,
+            "account/session" => self.account_session(params(raw)?).await,
             "project/files/list" => self.files_list(params(raw)?),
             "project/files/read" => self.file_read(params(raw)?),
             "project/files/write" => self.file_write(params(raw)?),
@@ -511,7 +515,8 @@ impl Server {
         let runtime = match self.runtime.get() {
             Some(runtime) => runtime.clone(),
             None => {
-                let api = self.api.lock().ok().and_then(|mut a| a.take()).unwrap_or_default();
+                // 不拿走：这次失败（后端连不上等）后，客户端重试 initialize 还要用。
+                let api = self.api.lock().ok().and_then(|a| a.clone()).unwrap_or_default();
                 let config: Config = load_config(api, None)?;
                 let api_base = crate::common::require_api_base(&config)?;
                 let renderer = params.capabilities.as_ref().is_some_and(|c| c.render).then(|| {
@@ -535,9 +540,17 @@ impl Server {
         })
     }
 
-    fn thread_start(self: &Arc<Self>, params: ThreadStartParams) -> Handled {
+    async fn thread_start(self: &Arc<Self>, params: ThreadStartParams) -> Handled {
         let runtime = self.runtime()?;
-        let thread = runtime.start_thread(std::path::Path::new(&params.project_root), params.tier.as_deref())?;
+        // 启动时还没登录，档位列表是空的。
+        if runtime.catalog().tiers.is_empty() {
+            runtime.refresh_catalog().await?;
+        }
+        let thread = runtime.start_thread(
+            std::path::Path::new(&params.project_root),
+            params.tier.as_deref(),
+            params.render_target.as_deref(),
+        )?;
         let info = thread_info(&thread);
         self.insert(thread);
         json(ThreadResult { thread: info })
@@ -545,6 +558,9 @@ impl Server {
 
     async fn thread_resume(self: &Arc<Self>, params: ThreadResumeParams) -> Handled {
         let runtime = self.runtime()?;
+        if runtime.catalog().tiers.is_empty() {
+            runtime.refresh_catalog().await?;
+        }
         let project = params.project_root.as_deref().map(std::path::Path::new);
         // 已经加载的对话直接用，避免同一个会话文件被两份内存状态写。
         let id = runtime.store().resolve(&params.thread_id, project).map_err(RuntimeError::from)?;
@@ -586,9 +602,28 @@ impl Server {
                 updated_at: s.updated_at,
                 turn_count: s.turn_count as u32,
                 last_status: s.last_status,
+                render_target: s.render_target,
             })
             .collect();
         json(ThreadListResult { threads })
+    }
+
+    /// 删除对话：正在跑的不能删；已加载的先卸载，再删会话文件。
+    async fn thread_delete(&self, params: ThreadDeleteParams) -> Handled {
+        let runtime = self.runtime()?;
+        let id = params.thread_id;
+        if let Ok(slot) = self.slot(&id) {
+            if slot.running.lock().map(|r| r.is_some()).unwrap_or(false) {
+                return Err(fail(error_code::PROJECT_BUSY, "这段对话正在运行，先中断再删除"));
+            }
+            // 等手里拿着对话的操作（换档位、恢复）结束。
+            drop(slot.thread.lock().await);
+            if let Ok(mut threads) = self.threads.lock() {
+                threads.remove(&id);
+            }
+        }
+        let deleted = runtime.store().delete(&id).map_err(RuntimeError::from)?;
+        json(ThreadDeleteResult { deleted })
     }
 
     async fn thread_set_tier(&self, params: ThreadSetTierParams) -> Handled {
@@ -909,6 +944,51 @@ impl Server {
             _ => false,
         };
         json(AccountLoginCancelResult { cancelled })
+    }
+
+    /// 给界面的访问令牌：快过期时先刷新；`rejectedAccessToken` 和当前令牌相同时强制刷新一次。
+    async fn account_session(&self, params: AccountSessionParams) -> Handled {
+        let runtime = self.runtime()?;
+        let client = runtime.client();
+        let (auth, http) = (client.auth(), client.http());
+        let api_base = self.api_base.get().cloned().unwrap_or_default();
+        let before = auth.session().await.map(|s| s.access_token);
+        let refreshed = match &params.rejected_access_token {
+            Some(rejected) => auth.refresh_after_unauthorized(http, &api_base, rejected).await.map(|_| ()),
+            None => {
+                auth.access_token(http, &api_base).await;
+                Ok(())
+            }
+        };
+        if let Err(error) = refreshed {
+            // 刷新令牌失效：界面按未登录处理，重新登录。
+            eprintln!("app-server：刷新登录失败：{error}");
+            return json(AccountSessionResult { session: None });
+        }
+        // 只有令牌没有用户信息（环境变量或手写的 auth.json）：向后端取一次。
+        if let Some(current) = auth.session().await
+            && current.user.is_none()
+        {
+            match innotitan_core::auth::fetch_user(http, &api_base, &current.access_token).await {
+                Ok(user) => auth.fill_user(&current.access_token, user).await,
+                Err(error) => eprintln!("app-server：{error}"),
+            }
+        }
+        let session = auth.session().await;
+        if session.as_ref().map(|s| &s.access_token) != before.as_ref() {
+            self.notify(ACCOUNT_UPDATED, self.account(&runtime).await);
+        }
+        let session = session.and_then(|s| {
+            let user = s.user.map(user_info)?;
+            Some(AccessSession {
+                access_token: s.access_token,
+                // 不知道过期时间（环境变量或只有令牌的 auth.json）：报一个近的时间，界面到时再来问；
+                // 真过期了后端回 401，界面带着被拒的令牌来刷新。报 0 会让界面每次请求前都来刷新。
+                access_token_expire_at: s.access_token_expire_at.unwrap_or_else(|| innotitan_core::session::now_ms() + UNKNOWN_EXPIRY_HORIZON_MS),
+                user,
+            })
+        });
+        json(AccountSessionResult { session })
     }
 
     async fn account_logout(&self) -> Handled {

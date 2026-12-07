@@ -46,7 +46,7 @@ pub async fn run(args: ExecArgs) -> Result<i32> {
     let runtime = runtime(config).await?;
     let mut thread = match &resume {
         Some(query) => runtime.resume_thread(query, Some(&project), tier.as_deref())?,
-        None => runtime.start_thread(&project, default_tier.as_deref())?,
+        None => runtime.start_thread(&project, default_tier.as_deref(), None)?,
     };
 
     if let Err(message) = thread.agent.check_images(&images) {

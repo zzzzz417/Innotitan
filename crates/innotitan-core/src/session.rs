@@ -4,6 +4,7 @@
 //! - `thread`：第一行，对话 ID、项目目录、创建时间。
 //! - `epoch`：档位选择。新对话的第一次和每次换档位各写一条（同 Web 端：换模型开新 epoch）。
 //! - `turn`：一轮结束时写入完整的 [`TurnRecord`]。
+//! - `renderTarget`：这段对话的渲染目标（客户端指定或工具改过时写一条，以最后一条为准）。
 //!
 //! 对话 ID 同时是对话路由 ID（`x-cad-conversation-id`），恢复后后端仍能找到原来的路由绑定。
 
@@ -33,6 +34,9 @@ pub enum Record {
     /// 匿名用户的对话路由令牌（后端在响应头给，下次请求要带回）。
     #[serde(rename_all = "camelCase")]
     RoutingToken { token: String },
+    /// 对话自己的渲染目标：同一个项目目录里有多个入口文件时，各对话改各自的那个。
+    #[serde(rename_all = "camelCase")]
+    RenderTarget { path: String },
 }
 
 #[derive(Debug, Clone)]
@@ -44,6 +48,8 @@ pub struct StoredThread {
     pub epoch: Option<String>,
     pub model: Option<String>,
     pub routing_token: Option<String>,
+    /// 最近记下的渲染目标；没记过时用项目的默认目标。
+    pub render_target: Option<String>,
     pub turns: Vec<TurnRecord>,
 }
 
@@ -57,6 +63,7 @@ pub struct ThreadSummary {
     pub updated_at: u64,
     pub turn_count: usize,
     pub last_status: Option<TurnStatus>,
+    pub render_target: Option<String>,
 }
 
 /// 对话标题：第一轮用户原文的开头，同 Web 端 `getConversationTitle` 只取用户可见文字。
@@ -141,6 +148,20 @@ impl SessionStore {
         self.append(thread_id, &Record::RoutingToken { token: token.into() })
     }
 
+    pub fn append_render_target(&self, thread_id: &str, path: &str) -> Result<(), SessionError> {
+        self.append(thread_id, &Record::RenderTarget { path: path.into() })
+    }
+
+    /// 删除会话文件；本来就没有时返回 false。
+    pub fn delete(&self, thread_id: &str) -> Result<bool, SessionError> {
+        let path = self.path(thread_id);
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(io("删除", &path, e)),
+        }
+    }
+
     pub fn load(&self, thread_id: &str) -> Result<StoredThread, SessionError> {
         let path = self.path(thread_id);
         let file = std::fs::File::open(&path).map_err(|e| {
@@ -157,6 +178,7 @@ impl SessionStore {
             epoch: None,
             model: None,
             routing_token: None,
+            render_target: None,
             turns: Vec::new(),
         };
         for line in std::io::BufReader::new(file).lines() {
@@ -177,6 +199,7 @@ impl SessionStore {
                 }
                 Record::Turn(turn) => thread.turns.push(*turn),
                 Record::RoutingToken { token } => thread.routing_token = Some(token),
+                Record::RenderTarget { path } => thread.render_target = Some(path),
             }
         }
         Ok(thread)
@@ -208,6 +231,7 @@ impl SessionStore {
                     title: title_of(&thread.turns),
                     turn_count: thread.turns.len(),
                     last_status: thread.turns.last().map(|t| t.status),
+                    render_target: thread.render_target,
                     thread_id,
                     project_root: thread.project_root,
                     created_at: thread.created_at,
@@ -302,6 +326,28 @@ mod tests {
         assert!(matches!(store.resolve("zzz", None), Err(SessionError::NotFound(_))));
         store.create("aab-333", &project).unwrap();
         assert!(matches!(store.resolve("aa", None), Err(SessionError::Ambiguous(_))));
+    }
+
+    #[test]
+    fn render_target_is_per_thread_and_delete_removes_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path());
+        let project = dir.path().join("proj");
+        store.create("a", &project).unwrap();
+        store.create("b", &project).unwrap();
+        store.append_render_target("a", "parts/base.scad").unwrap();
+        store.append_render_target("a", "lid.scad").unwrap();
+
+        assert_eq!(store.load("a").unwrap().render_target.as_deref(), Some("lid.scad"));
+        assert_eq!(store.load("b").unwrap().render_target, None);
+        let listed = store.list(Some(&project));
+        let a = listed.iter().find(|t| t.thread_id == "a").unwrap();
+        assert_eq!(a.render_target.as_deref(), Some("lid.scad"));
+
+        assert!(store.delete("a").unwrap());
+        assert!(!store.delete("a").unwrap());
+        assert!(matches!(store.load("a"), Err(SessionError::NotFound(_))));
+        assert_eq!(store.list(Some(&project)).len(), 1);
     }
 
     #[cfg(unix)]

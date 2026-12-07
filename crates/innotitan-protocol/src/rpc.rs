@@ -11,12 +11,14 @@
 //! | `thread/resume` | [`ThreadResumeParams`] | [`ThreadResumeResult`] |
 //! | `thread/list` | [`ThreadListParams`] | [`ThreadListResult`] |
 //! | `thread/setTier` | [`ThreadSetTierParams`] | [`ThreadResult`] |
+//! | `thread/delete` | [`ThreadDeleteParams`] | [`ThreadDeleteResult`] |
 //! | `turn/start` | [`TurnStartParams`] | [`TurnStartResult`] |
 //! | `turn/interrupt` | [`TurnInterruptParams`] | [`TurnInterruptResult`] |
 //! | `account/read` | 无 | [`AccountReadResult`] |
 //! | `account/login/start` | 无 | [`AccountLoginStartResult`] |
 //! | `account/login/cancel` | [`AccountLoginCancelParams`] | [`AccountLoginCancelResult`] |
 //! | `account/logout` | 无 | [`AccountLogoutResult`] |
+//! | `account/session` | [`AccountSessionParams`] | [`AccountSessionResult`] |
 //! | `project/files/list` | [`ProjectFilesListParams`] | [`ProjectFilesListResult`] |
 //! | `project/files/read` | [`ProjectFileReadParams`] | [`ProjectFileReadResult`] |
 //! | `project/files/write` | [`ProjectFileWriteParams`] | [`ProjectFileWriteResult`] |
@@ -310,6 +312,11 @@ pub struct ThreadStartParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub tier: Option<String>,
+    /// 这段对话的渲染目标（项目内相对路径）。一个目录里有多个入口文件、各对话各改一个时给；
+    /// 不给用项目的默认目标。只对这段对话生效，不改项目默认值。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub render_target: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -383,6 +390,8 @@ pub struct ThreadSummary {
     pub updated_at: u64,
     pub turn_count: u32,
     pub last_status: Option<TurnStatus>,
+    /// 这段对话的渲染目标。
+    pub render_target: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -391,6 +400,21 @@ pub struct ThreadSummary {
 pub struct ThreadListResult {
     /// 最近更新的在前。
     pub threads: Vec<ThreadSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadDeleteParams {
+    pub thread_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadDeleteResult {
+    /// 会话文件原来存在。正在跑的对话不能删，报 `PROJECT_BUSY`。
+    pub deleted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -491,6 +515,35 @@ pub struct AccountLoginCancelParams {
 pub struct AccountLoginCancelResult {
     /// 这次登录还在进行并已取消；随后推 `account/login/completed`（`success: false`）。
     pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSessionParams {
+    /// 被后端拒绝（401）的访问令牌：和当前令牌相同时先刷新一次。不给时只在快过期时刷新。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rejected_access_token: Option<String>,
+}
+
+/// 给界面直接调后端接口用的访问令牌。刷新令牌只留在内核里。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessSession {
+    pub access_token: String,
+    /// 过期时间，Unix 毫秒；不知道时为 0。
+    pub access_token_expire_at: u64,
+    pub user: UserInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSessionResult {
+    /// 没登录、只有环境变量里的令牌（没有用户信息）或刷新被拒绝时为 null。
+    pub session: Option<AccessSession>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -791,12 +844,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("thread/resume", "ThreadResumeParams", "ThreadResumeResult"),
     ("thread/list", "ThreadListParams", "ThreadListResult"),
     ("thread/setTier", "ThreadSetTierParams", "ThreadResult"),
+    ("thread/delete", "ThreadDeleteParams", "ThreadDeleteResult"),
     ("turn/start", "TurnStartParams", "TurnStartResult"),
     ("turn/interrupt", "TurnInterruptParams", "TurnInterruptResult"),
     ("account/read", "Record<string, never>", "AccountReadResult"),
     ("account/login/start", "Record<string, never>", "AccountLoginStartResult"),
     ("account/login/cancel", "AccountLoginCancelParams", "AccountLoginCancelResult"),
     ("account/logout", "Record<string, never>", "AccountLogoutResult"),
+    ("account/session", "AccountSessionParams", "AccountSessionResult"),
     ("project/files/list", "ProjectFilesListParams", "ProjectFilesListResult"),
     ("project/files/read", "ProjectFileReadParams", "ProjectFileReadResult"),
     ("project/files/write", "ProjectFileWriteParams", "ProjectFileWriteResult"),
@@ -836,7 +891,8 @@ pub fn typescript_index() -> String {
         "ProjectFileReadParams", "ProjectFileReadResult", "ProjectFileWriteParams", "ProjectFileWriteResult",
         "ProjectFilesChangedNotification", "RenderView", "RenderRunParams", "RenderRunResult", "RenderCamera",
         "RenderSnapshotParams", "RenderSnapshotResult", "CancelRequestParams", "ModelingReportParams",
-        "ModelingReportResult",
+        "ModelingReportResult", "ThreadDeleteParams", "ThreadDeleteResult", "AccountSessionParams",
+        "AccessSession", "AccountSessionResult",
     ];
     types.sort_unstable();
     let mut out = String::from("// 由 `cargo test -p innotitan-protocol` 生成，不要手改。\n\n");

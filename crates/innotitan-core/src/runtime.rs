@@ -46,8 +46,21 @@ pub struct Runtime {
 impl Runtime {
     /// 取档位列表并检查至少有一个可用档位。
     pub async fn connect(client: ResponsesClient, renderer: Renderer, home: &Path) -> Result<Self, RuntimeError> {
-        let catalog = tiers::fetch_catalog(&client).await?;
-        if catalog.tiers.is_empty() {
+        let catalog = match tiers::fetch_catalog(&client).await {
+            Ok(catalog) => catalog,
+            // 还没登录时档位接口拒绝访问：先空着启动（桌面端要在内核里登录），开对话前再取。
+            Err(error) if client.auth().session().await.is_none() => {
+                eprintln!("还没登录，档位列表登录后再取（{error}）");
+                tiers::TierCatalog {
+                    tiers: Vec::new(),
+                    default_tier_code: None,
+                    max_agent_steps: tiers::DEFAULT_MAX_AGENT_STEPS,
+                    tool_limits: tiers::ToolLimits::default(),
+                }
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if catalog.tiers.is_empty() && client.auth().session().await.is_some() {
             return Err(RuntimeError::NoTiers);
         }
         Ok(Self {
@@ -120,11 +133,29 @@ impl Runtime {
     }
 
     /// 开新对话。会话文件在第一轮结束时才写，没说过话的对话不留记录。
-    pub fn start_thread(&self, project_root: &Path, tier: Option<&str>) -> Result<ManagedThread, RuntimeError> {
+    /// `render_target` 给了就是这段对话自己的渲染目标（同一个目录里有多个入口文件时用），
+    /// 不改项目的默认目标。
+    pub fn start_thread(
+        &self,
+        project_root: &Path,
+        tier: Option<&str>,
+        render_target: Option<&str>,
+    ) -> Result<ManagedThread, RuntimeError> {
         let tier = self.resolve_tier(tier)?;
-        let agent = self.agent(project_root, &tier, Thread::new())?;
+        let mut agent = self.agent(project_root, &tier, Thread::new())?;
         let project_root = agent.toolbox.project.root().to_path_buf();
-        Ok(ManagedThread { agent, project_root, tier, saved: false, saved_epoch: None })
+        let mut saved_render_target = None;
+        if let Some(target) = render_target {
+            agent
+                .toolbox
+                .project
+                .use_render_target(target)
+                .map_err(|e| RuntimeError::Project(project_root.display().to_string(), e.to_string()))?;
+        } else {
+            // 没指定时沿用项目默认值，不用单独记。
+            saved_render_target = agent.toolbox.project.render_target().map(str::to_string);
+        }
+        Ok(ManagedThread { agent, project_root, tier, saved: false, saved_epoch: None, saved_render_target })
     }
 
     /// 恢复对话：`query` 是完整 ID、唯一前缀或 `last`（`project` 下最近的对话）。
@@ -145,12 +176,17 @@ impl Runtime {
                 None => self.resolve_tier(None)?,
             },
         };
-        let StoredThread { thread_id, project_root, epoch, model, routing_token, turns, .. } = stored;
+        let StoredThread { thread_id, project_root, epoch, model, routing_token, render_target, turns, .. } = stored;
         let same_model = model.as_deref() == Some(tier.model_id().as_str());
         let thread_epoch = epoch.clone().filter(|_| same_model).unwrap_or_else(new_id);
         let thread = Thread::restore(thread_id, thread_epoch, turns, routing_token);
-        let agent = self.agent(&project_root, &tier, thread)?;
-        Ok(ManagedThread { agent, project_root, tier, saved: true, saved_epoch: epoch })
+        let mut agent = self.agent(&project_root, &tier, thread)?;
+        if let Some(target) = &render_target {
+            // 记录的路径无效（手改过文件）就用项目默认值。
+            let _ = agent.toolbox.project.use_render_target(target);
+        }
+        let saved_render_target = agent.toolbox.project.render_target().map(str::to_string);
+        Ok(ManagedThread { agent, project_root, tier, saved: true, saved_epoch: epoch, saved_render_target })
     }
 }
 
@@ -163,6 +199,8 @@ pub struct ManagedThread {
     saved: bool,
     /// 会话文件里最近的 epoch。
     saved_epoch: Option<String>,
+    /// 会话文件里（或项目默认值里）已有的渲染目标。
+    saved_render_target: Option<String>,
 }
 
 impl ManagedThread {
@@ -207,6 +245,13 @@ impl ManagedThread {
             && let Some(token) = &thread.routing_token
         {
             store.append_routing_token(&thread.id, token)?;
+        }
+        let target = self.agent.toolbox.project.render_target().map(str::to_string);
+        if target != self.saved_render_target
+            && let Some(path) = &target
+        {
+            store.append_render_target(&thread.id, path)?;
+            self.saved_render_target = target;
         }
         store.append_turn(&thread.id, &outcome.record)
     }
