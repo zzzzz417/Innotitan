@@ -1,0 +1,553 @@
+/* 3D Transform & Workbench In-Viewport Overlays */
+
+.workbench-transform-overlay,
+.workbench-move-dimension-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  user-select: none;
+  z-index: 6;
+  /* Axis and active colors follow the open-source Three.js TransformControls
+   * convention: X red, Y green, Z blue, active yellow. */
+  --workbench-axis-x: #ff0000;
+  --workbench-axis-y: #00ff00;
+  --workbench-axis-z: #0000ff;
+  --workbench-axis-active: #ffff00;
+}
+
+.workbench-transform-overlay.hide-selection-chrome .workbench-transform-guides,
+.workbench-transform-overlay.hide-selection-chrome .workbench-dimension-label,
+.workbench-transform-overlay.hide-selection-chrome .workbench-transform-handle,
+.workbench-transform-overlay.hide-selection-chrome .workbench-rotate-handle {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* A locked, unresolved, or agent-owned component still gets a visible
+ * manipulator so selection feedback is never lost. Native button disabling
+ * prevents edits while this treatment keeps the axis colors and placement
+ * legible. */
+.workbench-transform-overlay.is-disabled .workbench-transform-handle,
+.workbench-transform-overlay.is-disabled .workbench-rotate-handle {
+  opacity: 0.52;
+  cursor: not-allowed;
+  filter: saturate(0.65);
+}
+
+/* Guides SVG */
+.workbench-transform-guides,
+.workbench-move-guides {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.workbench-bbox-guide {
+  stroke: var(--accent-primary, #3b82f6);
+  stroke-width: 1.25;
+  stroke-dasharray: 4 3;
+  opacity: 0.75;
+  vector-effect: non-scaling-stroke;
+}
+
+.workbench-dimension-extension {
+  stroke: var(--text-tertiary, #94a3b8);
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+  opacity: 0.65;
+  vector-effect: non-scaling-stroke;
+}
+
+.workbench-dimension-line {
+  stroke: var(--accent-primary, #3b82f6);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+  marker-start: url(#workbench-dimension-arrow);
+  marker-end: url(#workbench-dimension-arrow);
+}
+
+.workbench-move-guide-line {
+  stroke: var(--border-secondary, #64748b);
+  stroke-width: 1.2;
+  stroke-dasharray: 3 3;
+  opacity: 0.7;
+  vector-effect: non-scaling-stroke;
+}
+
+.workbench-move-dim-line {
+  stroke: var(--accent-primary, #3b82f6);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+/* Transform Handles */
+.workbench-transform-handle,
+.workbench-rotate-handle {
+  position: absolute;
+  left: 0;
+  top: 0;
+  padding: 0;
+  pointer-events: auto;
+  transform: translate3d(var(--overlay-x, 0), var(--overlay-y, 0), 0) translate(-50%, -50%);
+  will-change: transform;
+}
+
+.workbench-transform-handle {
+  z-index: 7;
+  width: 14px;
+  height: 14px;
+  background: var(--bg-primary, #1e293b);
+  border: 1.5px solid var(--accent-primary, #3b82f6);
+  border-radius: 2px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+  cursor: nwse-resize;
+  transform: translate3d(var(--overlay-x, 0), var(--overlay-y, 0), 0) translate(-50%, -50%)
+    rotate(var(--transform-handle-angle, 0deg));
+  transition:
+    background-color 0.15s,
+    border-color 0.15s,
+    transform 0.05s;
+}
+
+.workbench-transform-handle:hover {
+  background: var(--accent-primary, #3b82f6);
+  border-color: #ffffff;
+  transform: translate3d(var(--overlay-x, 0), var(--overlay-y, 0), 0) translate(-50%, -50%)
+    rotate(var(--transform-handle-angle, 0deg)) scale(1.25);
+}
+
+.workbench-transform-handle.corner {
+  width: 10px;
+  height: 10px;
+  background: var(--bg-elevated, #334155);
+  border-color: #ffffff;
+}
+
+.workbench-transform-handle.edge {
+  width: 8px;
+  height: 8px;
+  background: var(--accent-primary, #3b82f6);
+  border-color: var(--bg-primary, #1e293b);
+  cursor: pointer;
+}
+
+.workbench-transform-handle.height-top {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  cursor: ns-resize;
+  background: var(--accent-primary, #3b82f6);
+  border-color: #ffffff;
+}
+
+/* Lift Handle (Cone shape) */
+.workbench-transform-handle.height-lift {
+  width: 0;
+  height: 0;
+  background: transparent;
+  border: 0;
+  border-left: 7px solid transparent;
+  border-right: 7px solid transparent;
+  border-bottom: 14px solid var(--accent-primary, #3b82f6);
+  border-radius: 0;
+  box-shadow: none;
+  cursor: ns-resize;
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.4));
+}
+
+.workbench-transform-handle.height-lift:hover {
+  border-bottom-color: #ffffff;
+  transform: translate3d(var(--overlay-x, 0), var(--overlay-y, 0), 0) translate(-50%, -50%)
+    scale(1.2);
+}
+
+/* Translation arrows originate at the selected object's center. */
+.workbench-transform-handle.move {
+  width: 58px !important;
+  height: 18px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0;
+  background: transparent !important;
+  color: currentColor !important;
+  cursor: grab;
+  transform-origin: 100% 50%;
+  transform: translate3d(var(--overlay-x, 0), var(--overlay-y, 0), 0) translate(-100%, -50%)
+    rotate(var(--transform-handle-angle, 0deg));
+}
+
+.workbench-transform-handle.move::before {
+  inset: auto 11px auto 0;
+  top: 50%;
+  height: 3px;
+  border: 0;
+  border-radius: 999px;
+  background: currentColor;
+  transform: translateY(-50%);
+  box-shadow: 0 0 0 1px color-mix(in srgb, currentColor 18%, transparent);
+}
+
+.workbench-transform-handle.move::after {
+  inset: 50% 0 auto auto;
+  width: 0;
+  height: 0;
+  border-top: 7px solid transparent;
+  border-bottom: 7px solid transparent;
+  border-left: 12px solid currentColor;
+  transform: translateY(-50%);
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.35));
+}
+
+.workbench-axis-label,
+.workbench-scale-label {
+  position: absolute;
+  right: 17px;
+  top: 50%;
+  min-width: 13px;
+  padding: 2px 3px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--bg-primary, #0f172a) 80%, transparent);
+  color: currentColor;
+  font-size: 10px;
+  font-family: var(--font-mono, monospace);
+  font-weight: 800;
+  line-height: 1;
+  text-align: center;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+  transform: translateY(-50%) rotate(calc(var(--transform-handle-angle, 0deg) * -1));
+}
+
+.workbench-transform-handle.move-x {
+  color: var(--workbench-axis-x) !important;
+}
+
+.workbench-transform-handle.move-y {
+  color: var(--workbench-axis-y) !important;
+}
+
+.workbench-transform-handle.move-z {
+  color: var(--workbench-axis-z) !important;
+}
+
+.workbench-transform-handle.move:hover,
+.workbench-transform-handle.scale-axis:hover {
+  background: transparent !important;
+  border-color: transparent !important;
+  color: var(--workbench-axis-active) !important;
+}
+
+/* Scale uses four compact center controls: three axis squares and one
+ * centered uniform handle. */
+.workbench-transform-handle.scale-axis {
+  width: 38px !important;
+  height: 18px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0;
+  background: transparent !important;
+  color: currentColor !important;
+  cursor: nesw-resize;
+  transform-origin: 50% 50%;
+  transform: translate3d(var(--overlay-x, 0), var(--overlay-y, 0), 0) translate(-50%, -50%)
+    rotate(var(--transform-handle-angle, 0deg));
+}
+
+.workbench-transform-handle.scale-axis::before {
+  inset: 50% 4px;
+  height: 2px;
+  border: 0;
+  background: currentColor;
+  transform: translateY(-50%);
+}
+
+.workbench-transform-handle.scale-axis::after {
+  inset: 50% 0 auto auto;
+  width: 10px;
+  height: 10px;
+  border: 2px solid currentColor;
+  border-radius: 2px;
+  background: var(--bg-primary, #0f172a);
+  transform: translateY(-50%) rotate(45deg);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+
+.workbench-transform-handle.scale-x,
+.workbench-scale-label.scale-x {
+  color: var(--workbench-axis-x) !important;
+}
+
+.workbench-transform-handle.scale-y,
+.workbench-scale-label.scale-y {
+  color: var(--workbench-axis-y) !important;
+}
+
+.workbench-transform-handle.scale-z,
+.workbench-scale-label.scale-z {
+  color: var(--workbench-axis-z) !important;
+}
+
+.workbench-transform-handle.scale-uniform {
+  z-index: 8;
+  width: 18px !important;
+  height: 18px !important;
+  padding: 0 !important;
+  border: 2px solid var(--text-primary, #f8fafc) !important;
+  border-radius: 3px;
+  background: var(--bg-primary, #0f172a) !important;
+  cursor: nwse-resize;
+  transform: translate3d(var(--overlay-x, 0), var(--overlay-y, 0), 0) translate(-50%, -50%);
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.45);
+}
+
+.workbench-transform-handle.scale-uniform:hover,
+.workbench-transform-handle.scale-axis:hover {
+  filter: brightness(1.2);
+}
+
+/* Rotate Handles */
+.workbench-rotate-handle {
+  z-index: 6;
+  width: 138px !important;
+  height: 138px !important;
+  padding: 0 !important;
+  color: var(--accent-primary, #3b82f6) !important;
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 50%;
+  cursor: grab;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform: translate3d(var(--overlay-x, 0), var(--overlay-y, 0), 0) translate(-50%, -50%)
+    matrix(
+      var(--rotate-plane-a, 1),
+      var(--rotate-plane-b, 0),
+      var(--rotate-plane-c, 0),
+      var(--rotate-plane-d, 1),
+      0,
+      0
+    );
+  transition:
+    transform 0.15s,
+    color 0.15s;
+}
+
+.workbench-rotate-handle::after {
+  content: '';
+  position: absolute;
+  inset: 9px;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  box-shadow: 0 2px 8px color-mix(in srgb, currentColor 20%, transparent);
+}
+
+.workbench-rotate-handle:hover {
+  color: var(--workbench-axis-active) !important;
+  filter: brightness(1.18);
+}
+
+.workbench-rotate-handle-icon {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 16%, var(--bg-primary, #0f172a));
+  color: currentColor;
+  font-size: 10px;
+  font-family: var(--font-mono, monospace);
+  font-weight: 800;
+}
+
+.workbench-rotate-handle.rotate-x {
+  z-index: 5;
+  width: 168px !important;
+  height: 168px !important;
+  color: var(--workbench-axis-x) !important;
+}
+
+.workbench-rotate-handle.rotate-y {
+  z-index: 6;
+  width: 138px !important;
+  height: 138px !important;
+  color: var(--workbench-axis-y) !important;
+}
+
+.workbench-rotate-handle.rotate-z {
+  z-index: 7;
+  width: 108px !important;
+  height: 108px !important;
+  color: var(--workbench-axis-z) !important;
+}
+
+/* Protractor Rotation Wheel SVG */
+.workbench-rotation-protractor-plane {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: auto;
+  cursor: crosshair;
+  z-index: 8;
+}
+
+.workbench-rotation-protractor-outer {
+  fill: rgba(15, 23, 42, 0.65);
+  stroke: var(--accent-primary, #3b82f6);
+  stroke-width: 1.5;
+}
+
+.workbench-rotation-protractor-inner {
+  fill: rgba(15, 23, 42, 0.9);
+  stroke: var(--border-primary, rgba(148, 163, 184, 0.4));
+  stroke-width: 1;
+}
+
+.workbench-rotation-tick {
+  stroke: var(--text-tertiary, #94a3b8);
+  stroke-width: 1;
+}
+
+.workbench-rotation-tick.major {
+  stroke: var(--text-primary, #ffffff);
+  stroke-width: 1.5;
+}
+
+.workbench-rotation-zero-line {
+  stroke: var(--accent-primary, #3b82f6);
+  stroke-width: 1.5;
+  stroke-dasharray: 2 2;
+}
+
+.workbench-rotation-current-line {
+  stroke: #ef4444;
+  stroke-width: 2;
+}
+
+.workbench-rotation-zero-label {
+  fill: var(--text-secondary, #94a3b8);
+  font-size: 11px;
+  font-family: var(--font-sans, system-ui, sans-serif);
+  font-weight: 600;
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+
+/* Dimension Badges & Click-to-Edit Inputs */
+.workbench-dimension-label {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 7;
+  padding: 3px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--border-primary, rgba(148, 163, 184, 0.4));
+  background: var(--bg-elevated, rgba(30, 41, 59, 0.92));
+  color: var(--text-primary, #f8fafc);
+  font-size: 11px;
+  font-family: var(--font-mono, monospace);
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: auto;
+  cursor: pointer;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  transform: translate3d(var(--overlay-x, 0), var(--overlay-y, 0), 0) translate(-50%, -50%);
+  backdrop-filter: blur(6px);
+  transition:
+    border-color 0.15s,
+    background-color 0.15s,
+    color 0.15s,
+    transform 0.1s;
+}
+
+.workbench-dimension-label:hover {
+  background: var(--accent-primary, #3b82f6);
+  border-color: #ffffff;
+  color: #ffffff;
+  transform: translate3d(var(--overlay-x, 0), var(--overlay-y, 0), 0) translate(-50%, -50%)
+    scale(1.08);
+}
+
+.workbench-dimension-input,
+.workbench-rotation-edit {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 10;
+  padding: 3px 6px;
+  border-radius: 4px;
+  border: 1.5px solid var(--accent-primary, #3b82f6);
+  background: var(--bg-primary, #0f172a);
+  color: var(--text-primary, #f8fafc);
+  font-size: 12px;
+  font-family: var(--font-mono, monospace);
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: auto;
+  box-shadow:
+    0 0 0 3px rgba(59, 130, 246, 0.25),
+    0 4px 12px rgba(0, 0, 0, 0.5);
+  transform: translate3d(var(--overlay-x, 0), var(--overlay-y, 0), 0) translate(-50%, -50%);
+  outline: none;
+  width: 64px;
+  text-align: center;
+}
+
+.workbench-rotation-edit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 68px;
+}
+
+.workbench-rotation-edit input {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: right;
+  outline: none;
+}
+
+.workbench-rotation-edit span {
+  color: var(--text-tertiary, #94a3b8);
+}
+
+.workbench-rotation-readout {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 9;
+  padding: 4px 9px;
+  border-radius: 9999px;
+  background: var(--accent-primary, #3b82f6);
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  color: #ffffff;
+  font-size: 13px;
+  font-family: var(--font-mono, monospace);
+  font-weight: 700;
+  line-height: 1;
+  text-align: center;
+  pointer-events: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+  transform: translate3d(var(--overlay-x, 0), var(--overlay-y, 0), 0) translate(-50%, -50%);
+}
+
+/* Extend the hit target without hiding the selected geometry. */
+.workbench-transform-handle::before,
+.workbench-rotate-handle::before {
+  content: '';
+  position: absolute;
+  inset: -6px;
+}

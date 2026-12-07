@@ -1,0 +1,13 @@
+{
+  "name": "innotitan-workspace",
+  "private": true,
+  "description": "innotitan 的 JavaScript 部分：桌面端和它引用的 Web 界面源码。内核是 Rust（见 Cargo.toml）。",
+  "scripts": {
+    "desktop": "pnpm --filter innotitan-desktop dev",
+    "desktop:build": "pnpm --filter innotitan-desktop build",
+    "type-check": "pnpm --filter innotitan-desktop type-check"
+  },
+  "engines": {
+    "node": ">=22.12"
+  }
+}

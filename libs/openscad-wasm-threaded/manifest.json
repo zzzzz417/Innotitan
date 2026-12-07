@@ -1,0 +1,10 @@
+{
+  "enabled": true,
+  "verified": true,
+  "openScadWasmRef": "dc2ff913b4193b1ebfef863da3f7e84f8fbc1e11",
+  "openScadRef": "04834adb1ba3c9a6e4160747c91cbadbce9c37b3",
+  "entry": "openscad.js",
+  "wasm": "openscad.wasm",
+  "threadEnvironmentVariable": "OPENSCAD_MAX_THREADS",
+  "verification": "Run the browser benchmark/stress test and change verified to true only after geometry, cancellation, and thread participation checks pass."
+}

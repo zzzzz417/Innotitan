@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN" translate="no" class="notranslate">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; media-src 'self' data: blob: https:; connect-src 'self' data: blob: https: http: wss: ws:"
+    />
+    <meta name="google" content="notranslate" />
+    <title>INNO Studio</title>
+    <link rel="icon" href="./favicon-v5.ico" />
+    <meta name="theme-color" content="#f7f3ea" />
+    <script src="./boot.js"></script>
+  </head>
+  <body style="margin: 0; background: var(--pwa-bootstrap-bg, #f7f3ea)">
+    <div id="root"></div>
+    <script type="module" src="/src/renderer/bootstrap.ts"></script>
+  </body>
+</html>

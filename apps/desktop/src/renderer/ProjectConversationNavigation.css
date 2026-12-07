@@ -1,0 +1,119 @@
+.project-context-navigation {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  min-height: 32px;
+  padding: 0 12px;
+  margin-bottom: 4px;
+}
+.project-context-navigation__link {
+  padding: 6px 0;
+  border: 0;
+  background: none;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  line-height: 20px;
+  transition: color 120ms ease-out;
+}
+.project-context-navigation__link:hover,
+.project-context-navigation__link[aria-expanded='true'] {
+  color: var(--text-secondary);
+}
+.project-context-navigation__link:focus-visible,
+.project-context-dialog__close:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 3px;
+  border-radius: 3px;
+}
+.project-context-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgb(0 0 0 / 24%);
+  animation: project-backdrop-in 180ms ease-out both;
+}
+.project-context-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(480px, 100%);
+  height: min(440px, calc(100dvh - 48px));
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-primary);
+  border-radius: 12px;
+  background: var(--bg-secondary);
+  box-shadow: 0 16px 56px rgb(0 0 0 / 16%);
+  outline: none;
+  animation: project-dialog-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.project-context-dialog__header {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 12px;
+  padding: 18px 20px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.project-context-dialog__close {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  color: var(--text-tertiary);
+  transition:
+    color 120ms,
+    background-color 120ms;
+}
+.project-context-dialog__close:hover {
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+}
+.project-context-overlay[data-state='closing'] {
+  animation: project-backdrop-out 140ms ease-in both;
+}
+.project-context-overlay[data-state='closing'] .project-context-dialog {
+  animation: project-dialog-out 140ms ease-in both;
+}
+@keyframes project-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes project-backdrop-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes project-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes project-dialog-out {
+  to {
+    opacity: 0;
+    transform: translateY(5px) scale(0.99);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .project-context-overlay,
+  .project-context-dialog {
+    animation-duration: 0.01ms !important;
+  }
+  .project-context-navigation__link,
+  .project-context-dialog__close {
+    transition: none;
+  }
+}

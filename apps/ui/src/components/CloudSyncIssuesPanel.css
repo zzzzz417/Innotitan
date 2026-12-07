@@ -1,0 +1,200 @@
+.cloud-sync-control {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+/* All sync labels share one grid cell, so the button keeps the widest label's width. */
+.cloud-sync-label {
+  display: inline-grid;
+  justify-items: start;
+}
+
+.cloud-sync-label > * {
+  grid-area: 1 / 1;
+  white-space: nowrap;
+}
+
+.cloud-sync-label-sizer {
+  visibility: hidden;
+}
+
+.cloud-sync-panel {
+  position: fixed;
+  z-index: 1002;
+  display: flex;
+  flex-direction: column;
+  max-height: min(560px, calc(100vh - 32px));
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-lg);
+  background: var(--bg-primary);
+  box-shadow: 0 18px 48px color-mix(in srgb, var(--text-primary) 18%, transparent);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.cloud-sync-panel-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-3) var(--space-2);
+  border-bottom: 1px solid var(--border-secondary);
+}
+
+.cloud-sync-panel-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.cloud-sync-panel-subtitle {
+  margin: 2px 0 0;
+  color: var(--text-tertiary);
+}
+
+.cloud-sync-panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  overflow-y: auto;
+}
+
+.cloud-sync-panel-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.cloud-sync-panel-section-title {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.cloud-sync-issue-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-secondary);
+  border-left-width: 3px;
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+}
+
+.cloud-sync-issue-card[data-tone='error'] {
+  border-left-color: var(--color-error);
+}
+
+.cloud-sync-issue-card[data-tone='warning'] {
+  border-left-color: var(--color-warning);
+}
+
+.cloud-sync-issue-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.cloud-sync-issue-card[data-tone='error'] .cloud-sync-issue-heading > svg {
+  flex: none;
+  color: var(--color-error);
+}
+
+.cloud-sync-issue-card[data-tone='warning'] .cloud-sync-issue-heading > svg {
+  flex: none;
+  color: var(--color-warning);
+}
+
+.cloud-sync-issue-project {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cloud-sync-issue-title {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.cloud-sync-issue-project + .cloud-sync-issue-title::before {
+  content: '·';
+  margin-right: var(--space-1);
+  color: var(--text-tertiary);
+}
+
+.cloud-sync-issue-description {
+  margin: 0;
+  color: var(--text-secondary);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.cloud-sync-issue-meta {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: 11px;
+}
+
+.cloud-sync-issue-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin-left: calc(var(--space-2) * -1);
+}
+
+.cloud-sync-issue-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cloud-sync-issue-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  color: var(--text-secondary);
+}
+
+.cloud-sync-issue-row > svg {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.cloud-sync-issue-row .cloud-sync-issue-project {
+  flex: 0 1 auto;
+  color: var(--text-primary);
+}
+
+.cloud-sync-issue-row-message,
+.cloud-sync-issue-row > button {
+  margin-left: auto;
+}
+
+.cloud-sync-issue-row-message {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cloud-sync-panel-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--border-secondary);
+}

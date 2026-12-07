@@ -1,0 +1,82 @@
+.preview-action-groups {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.preview-action-group,
+.preview-camera-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  padding: 3px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 8%);
+}
+
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) and
+  (background-color: color-mix(in srgb, red 50%, transparent)) {
+  .preview-action-group,
+  .preview-camera-controls {
+    background: color-mix(in srgb, var(--bg-elevated) 80%, transparent);
+    -webkit-backdrop-filter: blur(12px) saturate(140%);
+    backdrop-filter: blur(12px) saturate(140%);
+  }
+}
+
+.preview-action-group:empty {
+  display: none;
+}
+
+.preview-action-group {
+  pointer-events: auto;
+}
+
+.preview-action-group--modeling {
+  margin-left: auto;
+}
+
+.preview-action-group > button {
+  flex-shrink: 0;
+  padding-inline: 12px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.preview-action-group > button[aria-expanded='true'] {
+  color: var(--accent-primary) !important;
+}
+
+.preview-camera-controls {
+  width: max-content;
+  gap: 4px;
+  justify-content: center;
+  max-width: calc(100% - 24px);
+}
+
+.preview-camera-controls__group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.preview-camera-controls__zoom {
+  padding-left: 4px;
+  border-left: 1px solid var(--border-subtle);
+}
+
+@media (pointer: coarse) {
+  .preview-action-group > button,
+  .preview-camera-controls button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}

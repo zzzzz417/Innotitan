@@ -1,0 +1,37 @@
+.project-package-dialog {
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  border: 1px solid var(--border-primary);
+  border-radius: 10px;
+  width: min(520px, calc(100vw - 32px));
+  padding: 24px;
+  max-height: 85dvh;
+  overflow: auto;
+}
+.project-package-dialog::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+.project-package-dialog h2 {
+  font-size: 18px;
+  font-weight: 600;
+  margin: 0 0 16px;
+}
+.project-package-dialog p {
+  font-size: 13px;
+  line-height: 1.7;
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+.project-package-dialog__hint {
+  color: var(--text-secondary);
+}
+.project-package-dialog__error {
+  color: var(--error-color, #dc322f);
+}
+.project-package-dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+}

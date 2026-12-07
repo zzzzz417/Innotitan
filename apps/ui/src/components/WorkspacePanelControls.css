@@ -1,0 +1,97 @@
+.workspace-panel-controls {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  padding: 0 12px 0 0;
+  border-right: 1px solid var(--border-subtle);
+}
+
+.workspace-panel-controls__button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background-color 120ms,
+    color 120ms;
+}
+
+.workspace-panel-controls__button:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.workspace-panel-controls__button[aria-expanded='true'] {
+  background: color-mix(in srgb, var(--accent-primary) 12%, var(--bg-primary));
+  color: var(--accent-primary);
+}
+
+.workspace-panel-controls__button:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 1px;
+}
+
+.workspace-panel-controls__button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Keep the panel labels when the header is compact; secondary actions still
+   have accessible labels and tooltips when only their icons are visible. */
+@media (max-width: 1199px) {
+  .workspace-web-header [data-testid='render-button'] > span > span {
+    display: none;
+  }
+}
+
+@media (max-width: 1023px) {
+  .workspace-web-header {
+    gap: 4px;
+  }
+
+  .workspace-web-header .workspace-header-brand {
+    padding-inline: 8px;
+  }
+
+  .workspace-web-header .workspace-header-brand img {
+    width: 96px;
+  }
+
+  .workspace-web-header .web-menubar__trigger {
+    padding-inline: 6px;
+  }
+
+  .workspace-web-header .workspace-header-actions {
+    gap: 4px;
+    padding-inline: 8px;
+  }
+
+  .workspace-web-header .workspace-header-optional-label {
+    display: none;
+  }
+}
+
+@media (max-width: 1023px) {
+  .workspace-panel-controls {
+    padding-right: 6px;
+    gap: 2px;
+  }
+  .workspace-panel-controls__button {
+    padding-inline: 6px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .workspace-panel-controls__button {
+    transition: none;
+  }
+}

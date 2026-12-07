@@ -1,0 +1,198 @@
+.community-publish-shell.community-publish-wide {
+  max-width: 920px;
+}
+.community-publication-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
+}
+.community-publication-media {
+  min-width: 0;
+  padding: 24px;
+  border-right: 1px solid var(--border-subtle);
+  background: var(--bg-primary);
+}
+.community-publication-media-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.community-publication-theme {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-secondary);
+}
+.community-publication-theme button {
+  padding: 4px 10px;
+  border-radius: 5px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.community-publication-theme button[aria-pressed='true'] {
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+}
+.community-publication-theme button:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+.community-publication-images {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.community-publication-image {
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+  background: var(--bg-secondary);
+}
+.community-publication-image-cover,
+.community-publication-image:only-child {
+  grid-column: 1 / -1;
+}
+.community-publication-image-note {
+  margin-top: 12px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.community-publication-image-status {
+  display: flex;
+  min-height: 270px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  text-align: center;
+  color: var(--text-secondary);
+}
+.community-publication-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+  padding: 24px;
+}
+@media (max-width: 640px) {
+  .community-publication-content {
+    display: flex;
+    flex-direction: column;
+  }
+  .community-publication-media {
+    padding: 18px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .community-publication-fields {
+    padding: 18px;
+  }
+  .community-publication-image-cover img,
+  .community-publication-image:only-child img {
+    max-height: 200px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .community-publish-shell .animate-spin {
+    animation: none;
+  }
+}
+
+.community-publication-footer button {
+  white-space: nowrap;
+}
+@media (max-width: 380px) {
+  .community-publication-footer {
+    gap: 4px;
+    padding-inline: 12px;
+  }
+  .community-publication-footer button {
+    gap: 4px;
+    padding-inline: 7px;
+    font-size: 12px;
+  }
+}
+
+.community-introduction-upload {
+  display: grid;
+  gap: 10px;
+}
+.community-introduction-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.community-introduction-heading span {
+  color: var(--text-tertiary);
+  font-weight: 400;
+}
+.community-introduction-picker {
+  position: relative;
+  display: inline-flex;
+  padding: 7px 12px;
+  border: 1px solid var(--border-primary);
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  overflow: hidden;
+}
+.community-introduction-picker input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+  width: 100%;
+}
+.community-introduction-picker:has(input:disabled) {
+  opacity: 0.5;
+}
+.community-introduction-picker:focus-within {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+.community-introduction-thumbnails {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(80px, 1fr));
+  gap: 8px;
+}
+.community-introduction-thumbnails figure {
+  min-width: 0;
+  margin: 0;
+  position: relative;
+}
+.community-introduction-thumbnails img {
+  width: 100%;
+  aspect-ratio: 4/3;
+  object-fit: contain;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-primary);
+  border-radius: 6px;
+}
+.community-introduction-thumbnails button {
+  position: absolute;
+  right: 4px;
+  top: 4px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 4px;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+}
+.community-introduction-thumbnails figcaption {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  color: var(--text-secondary);
+  margin-top: 4px;
+}

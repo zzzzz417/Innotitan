@@ -1,0 +1,141 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import react from '@vitejs/plugin-react';
+import { defineConfig, type Plugin } from 'vite';
+import { openscadWasmAsset } from '../ui/vite-plugins/openscadWasmAsset';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const uiSrc = path.resolve(here, '../ui/src');
+const renderer = path.resolve(here, 'src/renderer') + path.sep;
+const sidebar = path.resolve(here, 'src/renderer/WorkspaceSidebar.web.tsx');
+const sidebarCloud = path.resolve(here, 'src/renderer/sidebarCloudProjects.desktop.ts');
+
+/** 桌面端替换掉的 Web 界面模块：`apps/ui/src` 下的模块 → 替换文件。 */
+const replacements = {
+  aiConversationService: 'src/renderer/aiConversationService.desktop.ts',
+  aiService: 'src/renderer/aiService.web.ts',
+  aiStream: 'src/renderer/aiStream.web.ts',
+  conversationHistory: 'src/renderer/ConversationHistory.web.tsx',
+  layoutStore: 'src/renderer/layoutStore.web.ts',
+  localAutoSave: 'src/renderer/localAutoSave.desktop.ts',
+  panelComponents: 'src/renderer/PanelComponents.web.tsx',
+  platform: 'src/renderer/platform.web.ts',
+  projectDeletion: 'src/renderer/projectDeletion.web.ts',
+  saveToCloudButton: 'src/renderer/SaveToCloudButton.desktop.tsx',
+  workspaceSidebar: 'src/renderer/WorkspaceSidebar.web.tsx',
+  useAiAgent: 'src/renderer/useAiAgent.desktop.ts',
+  useAutoSave: 'src/renderer/useAutoSave.desktop.ts',
+};
+
+/**
+ * Web 端覆盖层（src/renderer/*.web.ts）里去掉云同步的模块：其他 `.web` 文件引用它们时换成桌面版。
+ * 桌面版自己引用 `.web` 原文件（复用其中的函数）不换。
+ */
+const webReplacements: Record<string, string> = {
+  './aiConversationService.web': 'src/renderer/aiConversationService.desktop.ts',
+  './localAutoSave.web': 'src/renderer/localAutoSave.desktop.ts',
+  './useAiAgent.web': 'src/renderer/useAiAgent.desktop.ts',
+  './useAutoSave.web': 'src/renderer/useAutoSave.desktop.ts',
+};
+
+/**
+ * 和 apps/web 的 `webUiOverrides` 规则一致：`@ui/...` 的引用在哪里都替换（替换文件自己引用原模块除外）；
+ * apps/ui 内部的相对引用只按这些后缀替换（同目录的 `./localAutoSave` 这类不替换）。
+ */
+function uiOverrides(): Plugin {
+  const file = Object.fromEntries(
+    Object.entries(replacements).map(([key, value]) => [key, path.resolve(here, value)])
+  ) as Record<keyof typeof replacements, string>;
+  const byAlias: Record<string, keyof typeof replacements> = {
+    '@ui/services/aiConversationService': 'aiConversationService',
+    '@ui/services/aiService': 'aiService',
+    '@ui/services/localAutoSave': 'localAutoSave',
+    '@ui/stores/layoutStore': 'layoutStore',
+    '@ui/components/ConversationHistory': 'conversationHistory',
+    '@ui/components/WorkspaceSidebar': 'workspaceSidebar',
+    '@ui/platform': 'platform',
+    '@ui/services/projectDeletion': 'projectDeletion',
+    '@ui/components/SaveToCloudButton': 'saveToCloudButton',
+    '@ui/hooks/useAiAgent': 'useAiAgent',
+    '@ui/hooks/useAutoSave': 'useAutoSave',
+  };
+  const bySuffix: Array<[keyof typeof replacements, string[], string[]]> = [
+    // Web 端的云同步队列（aiConversationSyncManager）同目录引用原模块；桌面端没有云端，也换掉。
+    ['aiConversationService', ['/services/aiConversationService'], ['./aiConversationService']],
+    ['aiService', ['/services/aiService'], []],
+    ['aiStream', ['/services/aiStream'], []],
+    ['localAutoSave', ['/services/localAutoSave'], []],
+    ['projectDeletion', ['/services/projectDeletion'], []],
+    ['layoutStore', ['/stores/layoutStore'], []],
+    ['platform', ['/platform', '/platform/index'], ['./platform', '../platform']],
+    ['panelComponents', ['/components/panels/PanelComponents'], ['./components/panels/PanelComponents']],
+    ['conversationHistory', ['/components/ConversationHistory'], ['./ConversationHistory']],
+    ['saveToCloudButton', ['/components/SaveToCloudButton'], ['./components/SaveToCloudButton']],
+    ['workspaceSidebar', ['/components/WorkspaceSidebar'], ['./components/WorkspaceSidebar']],
+    ['useAiAgent', [], ['./hooks/useAiAgent']],
+    ['useAutoSave', [], ['./hooks/useAutoSave']],
+  ];
+  return {
+    name: 'desktop-ui-overrides',
+    enforce: 'pre',
+    resolveId(source, importer) {
+      const from = importer?.split('?')[0] ?? '';
+      if (source === '@ui/services/cloudProjectService' && from === sidebar) return sidebarCloud;
+      const web = webReplacements[source.replace(/\.tsx?$/, '')];
+      if (web && from.startsWith(renderer)) {
+        const target = path.resolve(here, web);
+        return target === from ? null : target;
+      }
+      const aliased = byAlias[source];
+      if (aliased) return file[aliased] === from ? null : file[aliased];
+      if (!from.includes('/apps/ui/src/')) return null;
+      const bare = source.replace(/\.tsx?$/, '');
+      for (const [key, suffixes, exact] of bySuffix) {
+        if (exact.includes(source) || suffixes.some((suffix) => bare.endsWith(suffix))) return file[key];
+      }
+      return null;
+    },
+  };
+}
+
+// 界面由主进程通过 app:// 协议加载 dist/renderer。
+export default defineConfig({
+  root: here,
+  base: './',
+  plugins: [uiOverrides(), react()],
+  define: {
+    'import.meta.env.VITE_FRONTEND_GIT_SHA': JSON.stringify('desktop'),
+  },
+  resolve: {
+    alias: {
+      '@ui': uiSrc,
+      '@bindings': path.resolve(here, '../../bindings'),
+    },
+    // apps/ui 和 apps/desktop 各有一份 node_modules，同一个库只能有一份实例。
+    dedupe: ['react', 'react-dom', 'three', 'monaco-editor', 'sonner', 'posthog-js'],
+  },
+  optimizeDeps: {
+    include: [
+      'replicad',
+      'replicad-opencascadejs',
+      'three/examples/jsm/math/ConvexHull.js',
+      'openscad-wasm',
+      'occt-import-js',
+      'saxes',
+    ],
+    exclude: ['web-tree-sitter'],
+  },
+  assetsInclude: ['**/*.wasm'],
+  worker: {
+    format: 'es',
+    plugins: () => [openscadWasmAsset()],
+  },
+  build: {
+    outDir: path.resolve(here, 'dist/renderer'),
+    emptyOutDir: true,
+    target: 'chrome140',
+    chunkSizeWarningLimit: 16384,
+    sourcemap: false,
+  },
+  server: { fs: { allow: [path.resolve(here, '../..')] } },
+});

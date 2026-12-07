@@ -1,0 +1,34 @@
+.aero-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.aero-panel details {
+  display: grid;
+  gap: 8px;
+}
+.aero-panel summary {
+  cursor: pointer;
+  font-size: 12px;
+  margin-bottom: 8px;
+}
+.aero-panel input[type='range'] {
+  width: 100%;
+  accent-color: var(--color-accent, #268bd2);
+}
+.aero-panel .production-field {
+  min-width: 0;
+}
+.aero-legend {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+}
+.aero-legend i {
+  display: block;
+  flex: 1;
+  height: 8px;
+  background: linear-gradient(90deg, #222bd9, #22d9d3, #36d922, #d9d322, #d92222);
+  border-radius: 2px;
+}

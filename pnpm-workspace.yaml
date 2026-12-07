@@ -1,0 +1,13 @@
+# 桌面端（apps/desktop）和它引用的 Web 界面源码（apps/ui、packages/shared）。
+packages:
+  - apps/desktop
+  - apps/ui
+  - packages/shared
+
+allowBuilds:
+  electron: true
+  esbuild: true
+  # 这几个的安装脚本用不上（捐赠提示、原生 Node 绑定；界面用的是 WASM）。
+  core-js: false
+  tesseract.js: false
+  tree-sitter-openscad: false

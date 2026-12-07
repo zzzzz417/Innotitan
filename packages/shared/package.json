@@ -1,0 +1,44 @@
+{
+  "name": "shared",
+  "version": "0.4.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch",
+    "type-check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "typescript": "~5.8.3"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./modeling": {
+      "types": "./dist/modelingContracts.d.ts",
+      "import": "./dist/modelingContracts.js",
+      "default": "./dist/modelingContracts.js"
+    },
+    "./projectModeling": {
+      "types": "./dist/projectModeling.d.ts",
+      "import": "./dist/projectModeling.js",
+      "default": "./dist/projectModeling.js"
+    },
+    "./starterProject": {
+      "types": "./dist/starterProject.d.ts",
+      "import": "./dist/starterProject.js",
+      "default": "./dist/starterProject.js"
+    }
+  },
+  "files": [
+    "dist"
+  ]
+}

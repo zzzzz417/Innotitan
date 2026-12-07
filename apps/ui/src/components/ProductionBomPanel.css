@@ -1,0 +1,125 @@
+.production-bom-table-scroll {
+  overflow-x: auto;
+  max-width: 100%;
+}
+.production-bom-table {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 350px;
+  table-layout: fixed;
+  font-size: 12px;
+}
+.production-bom-table th {
+  text-align: left;
+  font-weight: 600;
+  color: var(--text-secondary);
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.production-bom-table td {
+  padding: 8px 4px;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.production-bom-table td:first-child {
+  width: 18%;
+}
+.production-bom-table td:nth-child(2) {
+  width: 37%;
+}
+.production-bom-table td:nth-child(3) {
+  width: 17%;
+}
+.production-bom-table td:nth-child(4) {
+  width: 20%;
+}
+.production-bom-table input {
+  width: 100%;
+  min-width: 0;
+}
+.production-bom-table td:nth-child(3) input + input {
+  margin-top: 4px;
+}
+.production-bom-evidence {
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+.production-bom-evidence summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+}
+.production-bom-evidence a {
+  display: block;
+  margin-block: 6px;
+  color: var(--accent-primary);
+}
+.production-bom-evidence textarea {
+  width: 100%;
+  min-height: 70px;
+  resize: vertical;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  padding: 6px;
+  font: inherit;
+}
+.production-bom-evidence label {
+  display: block;
+  margin-top: 8px;
+}
+.production-bom-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  font-size: 12px;
+}
+.production-bom-totals strong {
+  flex-basis: 100%;
+}
+.production-bom-proposal {
+  border: 1px solid var(--border-subtle);
+  padding: 12px;
+  border-radius: 6px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.production-bom-proposal h4 {
+  margin: 0;
+}
+
+.production-bom-table th:first-child {
+  width: 18%;
+}
+.production-bom-table th:nth-child(2) {
+  width: 37%;
+}
+.production-bom-table th:nth-child(3) {
+  width: 17%;
+}
+.production-bom-table th:nth-child(4) {
+  width: 20%;
+}
+.production-bom-table th:last-child {
+  width: 8%;
+  font-size: 0;
+}
+.production-bom-table td:last-child {
+  padding-inline: 0;
+}
+.production-bom-specification {
+  width: 100%;
+  min-height: 66px;
+  resize: vertical;
+  padding: 6px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font: inherit;
+  line-height: 1.5;
+}
+.production-bom-specification:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 1px;
+}
