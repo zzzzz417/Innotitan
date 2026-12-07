@@ -213,13 +213,13 @@ InnoCAD 的 Web 端继续保留。桌面端另走一条路：
 
 | 事项 | 决定 | 说明 |
 |---|---|---|
-| 界面 | 本地打包的 Web UI，放在本仓库 `apps/desktop` | 以 Web 端为模板新建，按需搬模块（3D 预览、编辑器、对话组件），不整体复制；暂不与 Web 端同步。不再加载远程网页：系统控件好定制，可离线，远程页面也不能借桥操作本地文件。 |
-| 项目 | 本地目录，每段对话绑定一个项目目录 | 保持内核现在的做法，不另设项目登记，也不采用"打开文件夹 → 新建对话"。 |
-| 对话记录 | 内核管理，存 `~/.innotitan/sessions/` | 客户端通过 `thread/*` 方法列出、新建、恢复，不自己存。 |
+| 界面 | 整套搬 Web 端界面（2026-12-06 改） | CAD 仓库 `apps/ui` 原样放在 `apps/ui`，`apps/web` 的覆盖层放在 `apps/desktop/src/renderer`，Vite 插件按 Web 端同样的规则替换模块。只去掉云同步（项目和对话的上传、云端列表），社区、分享、计费、统计照留，`/api` 由主进程代理到后端。本地打包，不加载远程网页。 |
+| 项目 | 先固定一个工作区 `~/.innotitan/projects`（2026-12-06 改） | Web 端的整棵项目文件树原样存在这个目录里（入口 `.scad` 就是一个项目），文件 ID、渲染目标记在 `projects/.innotitan/desktop.json`。界面的修改防抖写盘，内核改的文件按 `project/filesChanged` 读回。 |
+| 对话记录 | 界面存 `~/.innotitan/conversations/<对话>.json`，内核会话存 `~/.innotitan/sessions/`（2026-12-06 改） | 对话记录是 Web 端的消息格式（图片内联），按项目文件分；每段对话记着对应的内核会话 ID，第一次发消息时 `thread/start`（`renderTarget` 是这个项目的入口文件），重启后 `thread/resume`。删对话时 `thread/delete`。 |
 | 渲染 | 桌面端统一用 Electron 渲染；纯 CLI 用内置原生 OpenSCAD | 内核的 `RenderBackend` 只有 `render`（网格和诊断）和 `snapshot`（PNG）两个操作，app-server 增加客户端渲染后端，通过反向请求交给 Electron（同 STEP 校验）；缓存、诊断解析、几何分析、工具逻辑留在内核。客户端在 `initialize` 声明渲染能力，否则用原生 OpenSCAD。桌面安装包不再带原生 OpenSCAD。 |
 | 凭据 | 统一存 `~/.innotitan/auth.json`，内核负责登录和刷新（同 Codex） | 终端和桌面端登录一次。Electron 现有的 `DesktopAuth` 和加密存储不再使用，界面调内核的账号方法。刷新令牌要加文件锁，刷新前重读文件（`exec` 可能和桌面端同时运行）。以后可选存系统钥匙串。 |
 | 协议 | 保持内核自己的格式，不向 Web 的 `Message` 对齐 | 新界面直接用 `bindings/` 的类型。加协议版本号，`initialize` 时核对。 |
-| 进程 | Electron 单实例，只启一个内核进程 | 多个项目窗口共用一个 app-server，每个对话绑定自己的项目目录，通知按 `threadId` 分发到窗口。内核崩溃时主进程重启它，窗口用 `thread/resume` 恢复，只丢正在跑的一轮。 |
+| 进程 | Electron 单实例、单窗口，只启一个内核进程 | 内核崩溃时主进程重启它，下一轮 `thread/resume` 恢复，只丢正在跑的一轮。 |
 | 计费、用量 | 后端 | 不变。 |
 
 ### 由此要补的内核能力
@@ -245,7 +245,22 @@ InnoCAD 的 Web 端继续保留。桌面端另走一条路：
 | 客户端渲染 | `capabilities.render` 时用 `ClientRenderer`：`render/run`、`render/snapshot`，超时 180 秒，放弃时发 `$/cancelRequest`。只读的渲染工具（截图、几何检查、零件量测）中断时直接放弃；改文件和规格的工具跑完再停。 |
 | 报告导出 | `modeling/report`。 |
 
-还没做：设置读写（`settings.json` 的档位、OpenSCAD 路径）。M2 的完成标准"脚本模拟一次完整桌面会话"由端到端测试代替，等 M3 接上 Electron 再实测。
+还没做：设置读写（`settings.json` 的档位、OpenSCAD 路径）。M2 的完成标准"脚本模拟一次完整桌面会话"由端到端测试代替，M3 的 Electron 端到端测试已实测。
+
+### M3 进度（2026-12-06）
+
+第一版自己写的界面已换成整套 Web 端界面（见第 7 节）。`pnpm test:e2e` 用假后端实测两次启动：进工作区发一句话 → 内核写 `projects/main.scad` → 界面里的 OpenSCAD WASM 渲染、three.js 截图回给模型 → 回答显示，对话存进 `conversations/`；重开应用，对话恢复，再问一句还是同一个内核会话，模型看得到上一轮。
+
+| 部分 | 做法 |
+|---|---|
+| 主进程 | 起一个 `innotitan app-server`，崩溃按退避重启。`app://bundle` 加载界面，带跨源隔离头（多线程 OpenSCAD 要用），`/api/*` 用 `net.fetch` 代理到内核的后端地址。替沙箱里的界面读写工作区和对话文件。 |
+| 登录 | preload 暴露 Web 端认的桌面登录桥 `window.innocadDesktop`，令牌来自内核 `account/session`（只给访问令牌，刷新令牌不出内核；被拒的令牌交回来时内核刷新）。只有令牌的 `auth.json` 由内核向 `/api/sso/userinfo` 补用户信息。 |
+| 对话 | Web 端的 `useAiAgent` 不改，替换它的 `startAiStream`：`desktop/agentStream.ts` 把内核一轮的 `item/*`、`turn/*` 通知翻成 AI SDK 的流事件，工具卡片、提问卡片（`item/tool/requestUserInput`）、用量都照用 Web 端的。模型、工具、重试都在内核；界面这边的重试和空回复追问不再发给内核。改文件的工具结果换成 Web 端的 `{status, message, verification}`，界面的完成检查认得。 |
+| 渲染 | 内核的 `render/run`、`render/snapshot` 用 Web 端的 OpenSCAD worker（多线程、带字体）和离屏 three.js。 |
+
+内核为此补的：每段对话自己的渲染目标（`thread/start` 的 `renderTarget`，记在会话文件里）、`thread/delete`、`account/session`、没登录时也能 `initialize`（档位在开对话时再取）。
+
+还没做：内核看得到整个工作区（Web 端的模型只看当前项目文件），同一时间整个工作区只能跑一轮；Web 端每轮附带的界面上下文（单位、选中的零件等）没有传给内核；侧栏的“历史版本”是云端功能，桌面端为空；用户上传图片之外，对话里的生成图片还按 Web 端存在浏览器 IndexedDB；STEP 导出校验、打包签名。
 
 ## 8. 分阶段计划
 
