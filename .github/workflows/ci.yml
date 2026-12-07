@@ -1,0 +1,97 @@
+# 推送到 main 和每个 PR：编译、检查、测试内核和桌面端。发版见 release.yml。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  kernel:
+    name: 内核
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: 测试
+        run: cargo test --workspace --locked
+
+      - name: 编译
+        run: cargo build --release --locked -p innotitan-cli
+
+  desktop:
+    name: 桌面端
+    # 端到端测试要真的开 Electron 窗口（WebGL 截图），macOS 的 runner 有图形环境。
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.18.0
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 类型检查
+        run: pnpm type-check
+
+      - name: 主进程单元测试
+        run: pnpm --filter innotitan-desktop test
+
+      - name: 编译内核和界面
+        run: |
+          cargo build --locked -p innotitan-cli
+          pnpm desktop:build
+
+      - name: 端到端测试
+        env:
+          # 临时目录放到 runner 的目录里，失败时能把截图和页面输出传上来。
+          TMPDIR: ${{ runner.temp }}/e2e
+        run: |
+          mkdir -p "$TMPDIR"
+          node apps/desktop/tests/e2e.mjs
+
+      - name: 上传端到端测试的截图
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e
+          path: |
+            ${{ runner.temp }}/e2e/innotitan-e2e-*/*.png
+            ${{ runner.temp }}/e2e/innotitan-e2e-*/*.txt
+          if-no-files-found: ignore
+
+      - name: 上传编译结果
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-dist
+          path: apps/desktop/dist
+          if-no-files-found: error
