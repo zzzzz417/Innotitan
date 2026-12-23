@@ -7,7 +7,7 @@ use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, KeyboardEnhancementFlags,
     PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
-use crossterm::style::{Print, PrintStyledContent, StyledContent};
+use crossterm::style::{PrintStyledContent, StyledContent};
 use crossterm::terminal::{
     self, BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen,
     disable_raw_mode, enable_raw_mode,
@@ -106,7 +106,7 @@ fn capture_wheel() -> io::Result<()> {
     #[cfg(windows)]
     return execute!(io::stdout(), crossterm::event::EnableMouseCapture);
     #[cfg(not(windows))]
-    execute!(io::stdout(), Print("\x1b[?1000h\x1b[?1006h"))
+    execute!(io::stdout(), crossterm::style::Print("\x1b[?1000h\x1b[?1006h"))
 }
 
 fn restore() {

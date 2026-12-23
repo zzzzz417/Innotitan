@@ -12,6 +12,21 @@ crates/
 bindings/              由协议类型生成的 TypeScript 类型
 ```
 
+## 安装
+
+在 GitHub Release 里下载对应平台的命令行，解压后把 `innotitan` 放进 PATH：
+
+| 系统 | 文件 |
+|---|---|
+| macOS | `innotitan-cli-<版本>-macos-arm64.tar.gz`（Apple 芯片）、`-macos-x64.tar.gz`（Intel） |
+| Linux | `-linux-x64.tar.gz`、`-linux-arm64.tar.gz`（静态链接，不挑发行版） |
+| Windows | `-windows-x64.zip`、`-windows-arm64.zip` |
+
+命令行没有签名。macOS 提示无法验证开发者时，运行 `xattr -d com.apple.quarantine innotitan`。
+桌面端的安装包（`Innotitan-*`）在同一个 Release 里，自带内核，不用另装命令行。
+
+发版：推送 `v` 开头的 tag（如 `v0.3.0`），版本号跟 tag 走，见 `.github/workflows/release.yml`。
+
 ## 使用
 
 先在 `~/.innotitan/auth.json` 里填模型服务的密钥，见下文[配置](#配置)。
