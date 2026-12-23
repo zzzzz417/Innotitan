@@ -33,6 +33,7 @@ import { initializePwaChromeSync } from './pwaChrome.web';
 import { WebDialogHost } from './dialogService.web';
 import '@ui/index.css';
 import './web.css';
+import './desktop.css';
 import { desktopBridge, installKernelState, waitForKernel } from './desktop/kernel';
 import { loadConversationRecords } from './aiConversationService.desktop';
 import { installDiskWatcher, loadWorkspaceSnapshot, startWorkspaceSync } from './desktop/workspace';
