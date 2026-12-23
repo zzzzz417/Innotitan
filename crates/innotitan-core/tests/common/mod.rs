@@ -15,6 +15,7 @@ const MODELS: &str = r#"{"data":[{"id":"test-model","display_name":"测试模型
 pub enum Reply {
     Sse(Vec<Value>),
     Status(u16, &'static str),
+    Json(Value),
 }
 
 #[derive(Debug, Clone)]
@@ -88,6 +89,13 @@ pub async fn start_model(replies: Vec<Reply>) -> (String, Arc<Mutex<Vec<Recorded
 
                 let reply = replies.lock().unwrap().next().expect("假模型服务的脚本用完了");
                 let response = match reply {
+                    Reply::Json(value) => {
+                        let body = value.to_string();
+                        format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    }
                     Reply::Status(status, body) => format!(
                         "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                         body.len()

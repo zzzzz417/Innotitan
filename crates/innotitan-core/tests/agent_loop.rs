@@ -600,3 +600,43 @@ async fn requests_in_a_turn_are_append_only() {
     let history = requests[4].body["messages"].to_string();
     assert!(history.contains("tool_result") && !history.contains("\"thinking\""), "{history}");
 }
+
+fn search_reply() -> Reply {
+    Reply::Json(json!({
+        "content": [
+            {"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {"query": "Pi 5"}},
+            {"type": "web_search_tool_result", "tool_use_id": "s1", "content": [{"type": "web_search_result", "url": "https://example.com/pi5", "title": "Pi 5"}]},
+            {"type": "text", "text": "孔距 58 × 49 mm"}
+        ],
+        "stop_reason": "end_turn"
+    }))
+}
+
+/// 联网搜索单独发请求，只把答案和来源交回主对话；服务不支持时如实告诉模型。
+#[tokio::test]
+async fn web_search_uses_the_model_service() {
+    let dir = tempfile::tempdir().unwrap();
+    let openscad = fake_openscad(dir.path());
+    let (base, recorded) = start_model(vec![
+        call("call_1", "web_search", json!({"query": "树莓派 5 孔距"})),
+        search_reply(),
+        call("call_2", "web_search", json!({"query": "再查一次"})),
+        Reply::Status(400, r#"{"error":{"message":"unknown tool type"}}"#),
+        answer("查到了。"),
+    ])
+    .await;
+    let mut agent = agent(&base, &dir.path().join("project"), openscad);
+    let outcome = agent.run_turn("做个树莓派外壳", &CancellationToken::new(), &mut |_| {}).await;
+    assert_eq!(outcome.status, TurnStatus::Completed, "{:?}", outcome.error);
+    let requests = recorded.lock().unwrap().clone();
+    assert!(tool_names(&requests[0].body).iter().any(|n| n == "web_search"));
+    assert!(system(&requests[0].body).contains("Web search:"));
+    let search = &requests[1].body;
+    assert_eq!(search["tools"][0]["type"], "web_search_20250305");
+    assert_eq!(search["messages"], json!([{"role": "user", "content": "树莓派 5 孔距"}]));
+    let found: Value = serde_json::from_str(&tool_output(&requests[2].body, "call_1")).unwrap();
+    assert_eq!(found["answer"], "孔距 58 × 49 mm");
+    assert_eq!(found["sources"][0]["url"], "https://example.com/pi5");
+    assert!(!requests[2].body.to_string().contains("server_tool_use"));
+    assert!(tool_output(&requests[4].body, "call_2").contains("may not support web search"));
+}

@@ -2,7 +2,7 @@
 
 use crossterm::style::{Color, ContentStyle, Stylize};
 use innotitan_core::protocol::{AskAnswer, AskQuestion, Item, ToolCallStatus, Usage};
-use innotitan_core::tools::{ask_user, vision};
+use innotitan_core::tools::{ask_user, vision, web_search};
 use serde_json::Value;
 
 use super::text::{Line, bold, colored, dim, plain, styled, wrap};
@@ -95,6 +95,7 @@ pub fn tool_label(name: &str, arguments: &str) -> String {
         "set_measurement_unit" => "设置单位",
         "analyze_reference_images" => "分析参考图",
         "compare_reference_to_render" => "对比参考图",
+        web_search::NAME => "联网搜索",
         ask_user::NAME => "提问",
         other => other,
     };
@@ -132,6 +133,13 @@ pub fn tool(item: &Item, width: usize) -> Vec<Line> {
         "replace_file" | "create_file" => {
             let content = value["new_content"].as_str().or(value["content"].as_str()).unwrap_or("");
             out.push(vec![dim(format!("  {} 行", content.lines().count()))]);
+        }
+        web_search::NAME => {
+            let result: Value = serde_json::from_str(output).unwrap_or_default();
+            for source in result["sources"].as_array().into_iter().flatten().take(3) {
+                let url = truncate(source["url"].as_str().unwrap_or(""), 160);
+                out.extend(wrap(&vec![dim(format!("  {url}"))], width, 2));
+            }
         }
         _ if vision::NAMES.contains(&name.as_str()) && output.contains(vision::SAVED_TO) => {
             let path = output.rsplit_once(vision::SAVED_TO).map_or("", |(_, path)| path);

@@ -50,6 +50,9 @@ pub struct AnthropicSettings {
     /// 能不能看图。不写时看模型支不支持。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub images: Option<bool>,
+    /// 设为 false 关掉联网搜索。默认开，用模型服务自带的搜索。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web_search: Option<bool>,
     /// 不认识的字段原样保留。
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -88,6 +91,7 @@ pub struct Direct {
     /// 用户指定的，优先于模型列表里的能力。
     pub thinking: Option<bool>,
     pub images: Option<bool>,
+    pub web_search: bool,
 }
 
 impl AnthropicSettings {
@@ -108,6 +112,7 @@ impl AnthropicSettings {
             effort: text(&self.effort),
             thinking: self.thinking,
             images: self.images,
+            web_search: self.web_search.unwrap_or(true),
         })
     }
 }
