@@ -10,7 +10,9 @@ pnpm install                   # 在仓库根目录（pnpm 工作区：apps/desk
 pnpm desktop                   # 构建并启动
 ```
 
-第一次用要在 `~/.innotitan/auth.json` 里填模型服务的密钥（见仓库根目录 README 的“配置”）。没填时启动页会提示，填好后自动进入；菜单“文件 → 打开配置目录”可以直接打开所在目录。进入之后再改密钥或模型，要重启应用。
+第一次用要在 `~/.innotitan/auth.json` 里填模型服务的密钥（见仓库根目录 README 的“配置”）。没填时启动页会提示，填好后自动进入；菜单“文件 → 打开配置目录”可以直接打开所在目录。进入之后再改密钥或地址，要重启应用。
+
+模型在输入框旁边选，每段对话各记各的；新对话用上次选的，没选过用默认模型（设置 → AI 里可以改回默认）。
 
 内核可执行文件按顺序找：环境变量 `INNOTITAN_BIN`、打包后的 `resources/bin`、仓库的 `target/debug/innotitan`。内核日志在 Electron 的日志目录下的 `kernel.log`。
 
@@ -30,7 +32,7 @@ pnpm desktop:dist                        # 输出到 apps/desktop/release/
 
 都在数据目录（`INNOTITAN_HOME`，默认 `~/.innotitan`），和命令行共用：
 
-- `auth.json`：模型服务的地址、密钥和模型名，内核读。
+- `auth.json`：模型服务的地址和密钥，内核读。
 - `projects/`：工作区。Web 端的项目文件树原样存在这里，一个入口 `.scad` 就是一个项目；`projects/.innotitan/desktop.json` 记文件 ID 和渲染目标。
 - `conversations/`：对话记录，一段对话一个文件（Web 端的消息格式），记着对应的内核会话。
 - `sessions/`：内核会话。
@@ -46,7 +48,7 @@ pnpm desktop:dist                        # 输出到 apps/desktop/release/
   - `desktop/agentStream.ts`：把内核一轮的通知翻成 `useAiAgent` 读的 AI SDK 流。
   - `desktop/renderHost.ts`：内核的 `render/run`、`render/snapshot` 用 Web 端的 OpenSCAD worker 和离屏 three.js 做。
   - `aiConversationService.desktop.ts`、`useAiAgent.desktop.ts`、`localAutoSave.desktop.ts`、`useAutoSave.desktop.ts`：替换 Web 端对应模块，去掉云同步。
-  - `LoginButton`、`AnnouncementCenter`、`communityAvailability`、`WelcomeTemplateBrowser` 的 `.desktop` 版：去掉依赖后端的入口。`apps/ui` 本身不改，方便以后同步 Web 端。
+  - `LoginButton`、`AnnouncementCenter`、`communityAvailability`、`WelcomeTemplateBrowser` 的 `.desktop` 版：去掉依赖后端的入口。`ModelSelector`、`AiSettings` 的 `.desktop` 版：从模型列表里选，不是后台的档位。`apps/ui` 本身不改，方便以后同步 Web 端。
 
 ## 检查
 
