@@ -650,8 +650,11 @@ impl Server {
         let thread_id = params.thread_id.clone();
         let id = turn_id.clone();
         let job = Box::pin(async move {
+            // 这一轮的结束通知，等记录存好再发。
+            let held: Arc<Mutex<Option<Event>>> = Arc::default();
             let turn = {
                 let (server, slot, thread_id, id) = (server.clone(), slot.clone(), thread_id.clone(), id.clone());
+                let ending = held.clone();
                 async move {
                     let mut thread = slot.thread.lock().await;
                     if let Some(model) = model {
@@ -661,6 +664,14 @@ impl Server {
                     server.scan_files(&slot.project_root, false);
                     let mut emit = |event: Event| {
                         let done = matches!(event, Event::ItemCompleted { item: Item::ToolCall { .. } });
+                        let ended = matches!(
+                            event,
+                            Event::TurnCompleted { .. } | Event::TurnFailed { .. } | Event::TurnInterrupted { .. }
+                        );
+                        if ended && let Ok(mut slot) = ending.lock() {
+                            *slot = Some(event);
+                            return;
+                        }
                         server.send(&Notification::thread_event(&thread_id, &event));
                         if done {
                             server.scan_files(&slot.project_root, true);
@@ -680,9 +691,15 @@ impl Server {
             if let Err(error) = tokio::spawn(turn).await
                 && error.is_panic()
             {
+                held.lock().map(|mut event| event.take()).ok();
                 server.turn_panicked(&thread_id, id, error.into_panic());
             }
+            // 记录存好了才说这一轮结束：客户端收到后马上查列表或开下一轮，看到的是最新状态。
+            // 拿着锁发，下一轮的通知不会插到前面。
             if let Ok(mut running) = slot.running.lock() {
+                if let Some(event) = held.lock().ok().and_then(|mut event| event.take()) {
+                    server.send(&Notification::thread_event(&thread_id, &event));
+                }
                 *running = None;
             }
             server.scan_files(&slot.project_root, true);
