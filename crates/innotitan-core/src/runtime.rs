@@ -1,4 +1,4 @@
-//! 把配置、档位、渲染器和会话存储接到一起：开新对话、恢复对话、每轮结束后落盘。
+//! 把模型、渲染器和会话存储接到一起：开新对话、恢复对话、每轮结束后落盘。
 //! `exec` 和 `app-server` 共用。
 
 use std::path::{Path, PathBuf};
@@ -14,7 +14,8 @@ use crate::render::Renderer;
 use crate::anthropic::Direct;
 use crate::model::{ModelClient, ModelError};
 use crate::session::{SessionError, SessionStore, StoredThread};
-use crate::tiers::{DEFAULT_MAX_AGENT_STEPS, Tier, ToolLimits};
+use crate::limits::{DEFAULT_MAX_AGENT_STEPS, ToolLimits};
+use crate::models::{DEFAULT_MODEL, ModelCatalog, ModelInfo};
 use crate::modeling::storage::ModelingStore;
 use crate::tools::Toolbox;
 use crate::tools::reference::ReferenceImage;
@@ -31,21 +32,20 @@ pub enum RuntimeError {
 
 pub struct Runtime {
     client: ModelClient,
+    catalog: ModelCatalog,
     renderer: Arc<Renderer>,
     store: SessionStore,
-    tier: Tier,
     /// 内核数据目录（`~/.innotitan`）。
     home: PathBuf,
 }
 
 impl Runtime {
     pub fn new(direct: Direct, renderer: Renderer, home: &Path) -> Result<Self, RuntimeError> {
-        let tier = Tier::new(&direct);
         Ok(Self {
-            client: ModelClient::new(direct)?,
+            client: ModelClient::new(direct, ModelInfo::unknown(DEFAULT_MODEL))?,
+            catalog: ModelCatalog::default(),
             renderer: Arc::new(renderer),
             store: SessionStore::new(home),
-            tier,
             home: home.to_path_buf(),
         })
     }
@@ -63,38 +63,55 @@ impl Runtime {
         &self.store
     }
 
-    /// 唯一的档位，来自配置的模型。
-    pub fn tier(&self) -> &Tier {
-        &self.tier
+    /// 能选的模型，第一个是默认的。
+    pub async fn models(&self) -> Vec<ModelInfo> {
+        self.catalog.list(&self.client.http, &self.client.direct).await
     }
 
-    fn agent(&self, project_root: &Path, tier: &Tier, thread: Thread) -> Result<Agent, RuntimeError> {
+    /// 用户选的模型，ID 不在列表里也行。
+    pub fn model(&self, id: &str) -> ModelInfo {
+        self.catalog.find(id)
+    }
+
+    /// 算上 auth.json 里的 `images` 设置。
+    pub fn supports_images(&self, model: &ModelInfo) -> bool {
+        self.client.direct.supports_images(model)
+    }
+
+    /// `id` 给了就用它，没给用默认的。先取一次列表，才知道模型的能力。
+    async fn pick(&self, id: Option<&str>) -> ModelInfo {
+        let models = self.models().await;
+        match id {
+            Some(id) => self.model(id),
+            None => models.into_iter().next().unwrap_or_else(|| ModelInfo::unknown(DEFAULT_MODEL)),
+        }
+    }
+
+    fn agent(&self, project_root: &Path, model: ModelInfo, thread: Thread) -> Result<Agent, RuntimeError> {
         let project = Project::open(project_root)
             .map_err(|e| RuntimeError::Project(project_root.display().to_string(), e.to_string()))?;
         let config = AgentConfig {
-            model: tier.model_id(),
             max_steps: DEFAULT_MAX_AGENT_STEPS,
             tool_limits: ToolLimits::default(),
             retry: RetryPolicy::default(),
             context: ContextBudget::default(),
-            images: tier.supports_images,
         };
         let mut toolbox = Toolbox::new(project, self.renderer.clone());
         // 建模规格台账放在本机数据目录，按项目和渲染目标分开（Web 端存在浏览器本地存储）。
         toolbox.set_modeling_store(ModelingStore::new(self.home.join("modeling")));
-        Ok(Agent::new(self.client.clone(), toolbox, config, thread))
+        Ok(Agent::new(self.client.with_model(model), toolbox, config, thread))
     }
 
     /// 开新对话。会话文件在第一轮结束时才写，没说过话的对话不留记录。
     /// `render_target` 给了就是这段对话自己的渲染目标（同一个目录里有多个入口文件时用），
-    /// 不改项目的默认目标。
-    pub fn start_thread(
+    /// 不改项目的默认目标。`model` 不给就用默认模型。
+    pub async fn start_thread(
         &self,
         project_root: &Path,
         render_target: Option<&str>,
+        model: Option<&str>,
     ) -> Result<ManagedThread, RuntimeError> {
-        let tier = self.tier.clone();
-        let mut agent = self.agent(project_root, &tier, Thread::new())?;
+        let mut agent = self.agent(project_root, self.pick(model).await, Thread::new())?;
         let project_root = agent.toolbox.project.root().to_path_buf();
         let mut saved_render_target = None;
         if let Some(target) = render_target {
@@ -107,30 +124,34 @@ impl Runtime {
             // 没指定时沿用项目默认值，不用单独记。
             saved_render_target = agent.toolbox.project.render_target().map(str::to_string);
         }
-        Ok(ManagedThread { agent, project_root, tier, saved: false, saved_epoch: None, saved_render_target })
+        Ok(ManagedThread { agent, project_root, saved: false, saved_epoch: None, saved_render_target })
     }
 
     /// 恢复对话：`query` 是完整 ID、唯一前缀或 `last`（`project` 下最近的对话）。
-    pub fn resume_thread(
+    /// `model` 不给就接着用这段对话上次的模型。
+    pub async fn resume_thread(
         &self,
         query: &str,
         project: Option<&Path>,
+        model: Option<&str>,
     ) -> Result<ManagedThread, RuntimeError> {
         let project = project.map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()));
         let thread_id = self.store.resolve(query, project.as_deref())?;
         let stored = self.store.load(&thread_id)?;
-        let tier = self.tier.clone();
-        let StoredThread { thread_id, project_root, epoch, model, render_target, turns, .. } = stored;
-        let same_model = model.as_deref() == Some(tier.model_id().as_str());
+        let StoredThread { thread_id, project_root, epoch, model: stored_model, render_target, turns, .. } = stored;
+        // 以前版本记的是 `tier-low` 这样的档位，当作没选过。
+        let previous = stored_model.as_deref().filter(|m| !m.starts_with("tier-"));
+        let chosen = self.pick(model.or(previous)).await;
+        let same_model = stored_model.as_deref() == Some(chosen.id.as_str());
         let thread_epoch = epoch.clone().filter(|_| same_model).unwrap_or_else(new_id);
         let thread = Thread::restore(thread_id, thread_epoch, turns);
-        let mut agent = self.agent(&project_root, &tier, thread)?;
+        let mut agent = self.agent(&project_root, chosen, thread)?;
         if let Some(target) = &render_target {
             // 记录的路径无效（手改过文件）就用项目默认值。
             let _ = agent.toolbox.project.use_render_target(target);
         }
         let saved_render_target = agent.toolbox.project.render_target().map(str::to_string);
-        Ok(ManagedThread { agent, project_root, tier, saved: true, saved_epoch: epoch, saved_render_target })
+        Ok(ManagedThread { agent, project_root, saved: true, saved_epoch: epoch, saved_render_target })
     }
 }
 
@@ -138,7 +159,6 @@ impl Runtime {
 pub struct ManagedThread {
     pub agent: Agent,
     pub project_root: PathBuf,
-    pub tier: Tier,
     /// 会话文件已经有 `thread` 头。
     saved: bool,
     /// 会话文件里最近的 epoch。
@@ -174,7 +194,7 @@ impl ManagedThread {
             self.saved = true;
         }
         if self.saved_epoch.as_deref() != Some(thread.selection_epoch.as_str()) {
-            store.append_epoch(&thread.id, &thread.selection_epoch, &self.agent.config.model)?;
+            store.append_epoch(&thread.id, &thread.selection_epoch, &self.agent.model().id)?;
             self.saved_epoch = Some(thread.selection_epoch.clone());
         }
         let target = self.agent.toolbox.project.render_target().map(str::to_string);

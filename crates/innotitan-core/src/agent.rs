@@ -24,7 +24,8 @@ use crate::model::{
     ModelClient, ModelRequest, Role, StreamDelta, ToolResult, TypedItem,
 };
 use crate::policy::{self, PolicyOptions, ToolChoice, ToolEvent};
-use crate::tiers::ToolLimits;
+use crate::limits::ToolLimits;
+use crate::models::ModelInfo;
 use crate::tools::ask_user::{self, AskRequest, UserPrompter};
 use crate::tools::reference::{self, ReferenceImage, ReferenceTurn, VisualContext};
 use crate::tools::step::{self, StepRequest, StepValidator};
@@ -56,14 +57,10 @@ impl RetryPolicy {
 
 #[derive(Debug, Clone)]
 pub struct AgentConfig {
-    /// 档位模型 ID，形如 `tier-low`。
-    pub model: String,
     pub max_steps: u32,
     pub tool_limits: ToolLimits,
     pub retry: RetryPolicy,
     pub context: ContextBudget,
-    /// 档位能看图：提供截图、正交视图和剖面工具。
-    pub images: bool,
 }
 
 /// 一段对话。`id` 整个对话不变；换模型时换 epoch。
@@ -286,10 +283,22 @@ impl Agent {
         self.step_validator = validator;
     }
 
-    /// 本轮能不能带这些图：档位要支持看图。
-    pub fn check_images(&self, images: &[ReferenceImage]) -> Result<(), String> {
-        if !images.is_empty() && !self.config.images {
-            return Err("当前模型不支持看图，不能附带参考图。请在 auth.json 里换成能看图的模型（images 不要设为 false），或去掉图片。".into());
+    /// 换模型（下一轮起生效）；真换了才开新的 epoch。
+    pub fn set_model(&mut self, model: ModelInfo) {
+        if self.client.model().id != model.id {
+            self.thread.selection_epoch = new_id();
+        }
+        self.client = self.client.with_model(model);
+    }
+
+    pub fn model(&self) -> &ModelInfo {
+        self.client.model()
+    }
+
+    /// 本轮能不能带这些图；`supports_images` 是这一轮要用的模型能不能看图。
+    pub fn check_images(supports_images: bool, images: &[ReferenceImage]) -> Result<(), String> {
+        if !images.is_empty() && !supports_images {
+            return Err("当前模型不支持看图，不能附带参考图。请换一个能看图的模型，或去掉图片。".into());
         }
         if images.len() > reference::MAX_REFERENCE_IMAGES {
             return Err(format!("一轮最多附带 {} 张参考图。", reference::MAX_REFERENCE_IMAGES));
@@ -305,11 +314,11 @@ impl Agent {
     /// 本轮可用的能力。
     pub fn caps(&self) -> ToolCaps {
         ToolCaps {
-            images: self.config.images,
+            images: self.client.supports_images(),
             ask_user: self.prompter.is_some(),
             modeling: self.toolbox.has_modeling(),
             step_export: self.step_validator.is_some(),
-            reference_images: self.config.images && self.reference.is_some(),
+            reference_images: self.client.supports_images() && self.reference.is_some(),
         }
     }
 
@@ -349,7 +358,7 @@ impl Agent {
         emit(Event::TurnStarted { turn_id: turn_id.clone() });
         self.toolbox.begin_turn(&turn_id);
         self.toolbox.set_user_request(user_text);
-        let image_error = self.check_images(&images).err();
+        let image_error = Self::check_images(self.client.supports_images(), &images).err();
         let images = if image_error.is_some() { Vec::new() } else { images };
 
         // 每轮先加载项目上下文（同时登记读取覆盖，允许直接 replace_file）。
@@ -358,7 +367,7 @@ impl Agent {
         let design_state = design_state::latest(&self.thread.turns, &[]);
         let (reference_images, has_new_reference_images) =
             active_reference_images(&self.thread.turns, &images, design_state.as_ref());
-        self.reference = (!reference_images.is_empty() && self.config.images)
+        self.reference = (!reference_images.is_empty() && self.client.supports_images())
             .then(|| ReferenceTurn { images: reference_images, latest_analysis: None });
         let turn_context = [
             format!("Current measurement unit: {unit} ({}) — all displayed dimensions use this unit.", unit_label(&unit)),
@@ -707,7 +716,7 @@ impl Agent {
             status,
             error: error.clone(),
             usage: state.usage,
-            model: self.config.model.clone(),
+            model: self.client.model().id.clone(),
             started_at,
             completed_at: now_ms(),
         };

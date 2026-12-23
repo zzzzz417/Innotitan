@@ -16,10 +16,10 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use innotitan_core::VERSION;
-use innotitan_core::agent::new_id;
+use innotitan_core::agent::{Agent, new_id};
 use innotitan_core::history::TurnRecord;
 use innotitan_core::runtime::{ManagedThread, Runtime, RuntimeError};
-use innotitan_core::tiers::Tier;
+use innotitan_core::models::ModelInfo as Model;
 use innotitan_core::tools::ask_user::{AskAnswer, AskRequest, BoxFuture, Selections, UserPrompter};
 use innotitan_core::tools::reference::ReferenceImage;
 use innotitan_core::tools::step::{StepRequest, StepValidator};
@@ -35,7 +35,7 @@ use innotitan_core::protocol::rpc::{
     RenderRunParams, RenderRunResult, RenderSnapshotParams, RenderSnapshotResult, RenderView, ProjectFileInfo, ProjectFileReadParams, ProjectFileReadResult, ProjectFileWriteParams,
     ProjectFileWriteResult, ProjectFilesChangedNotification, ProjectFilesListParams, ProjectFilesListResult, InitializeParams, PROTOCOL_VERSION, InitializeResult, Notification, REQUEST_USER_INPUT, RequestUserInputParams,
     RequestUserInputResult, Response, RpcError, ServerInfo, ServerRequest, ThreadInfo,
-    ThreadDeleteParams, ThreadDeleteResult, ThreadListParams, ThreadListResult, ThreadResult, ThreadResumeParams, ThreadResumeResult, ThreadStartParams, ThreadSummary, TierInfo, TiersListResult, TurnInterruptParams, TurnInterruptResult,
+    ThreadDeleteParams, ThreadDeleteResult, ThreadListParams, ThreadListResult, ThreadResult, ThreadResumeParams, ThreadResumeResult, ThreadStartParams, ThreadSummary, ModelInfo, ModelsListResult, TurnInterruptParams, TurnInterruptResult,
     TurnStartParams, TurnStartResult, TurnView, UserImage, VALIDATE_STEP_EXPORT, ValidateStepExportParams,
     error_code,
 };
@@ -333,19 +333,12 @@ fn json<T: Serialize>(value: T) -> Handled {
     serde_json::to_value(value).map_err(|e| fail(error_code::INTERNAL_ERROR, e.to_string()))
 }
 
-fn tier_info(tier: &Tier) -> TierInfo {
-    TierInfo {
-        code: tier.code.clone(),
-        label: tier.label.clone(),
-        description: tier.description.clone(),
-        supports_images: tier.supports_images,
-    }
-}
-
-fn tiers_result(tier: &Tier) -> TiersListResult {
-    TiersListResult {
-        tiers: vec![tier_info(tier)],
-        default_tier: Some(tier.code.clone()),
+async fn models_result(runtime: &Runtime) -> ModelsListResult {
+    let models = runtime.models().await;
+    let info = |m: &Model| ModelInfo { id: m.id.clone(), name: m.name.clone(), supports_images: runtime.supports_images(m) };
+    ModelsListResult {
+        default_model: models.first().map(|m| m.id.clone()).unwrap_or_default(),
+        models: models.iter().map(info).collect(),
     }
 }
 
@@ -353,7 +346,7 @@ fn thread_info(thread: &ManagedThread) -> ThreadInfo {
     ThreadInfo {
         thread_id: thread.id().to_string(),
         project_root: thread.project_root.display().to_string(),
-        tier: thread.tier.code.clone(),
+        model: thread.agent.model().id.clone(),
         render_target: thread.agent.toolbox.project.render_target().map(str::to_string),
     }
 }
@@ -456,7 +449,7 @@ impl Server {
     async fn handle(self: &Arc<Self>, method: &str, raw: Value) -> Handled {
         match method {
             "initialize" => self.initialize(params(raw)?).await,
-            "tiers/list" => json(tiers_result(self.runtime()?.tier())),
+            "models/list" => json(models_result(&*self.runtime()?).await),
             "thread/start" => self.thread_start(params(raw)?).await,
             "thread/resume" => self.thread_resume(params(raw)?).await,
             "thread/list" => self.thread_list(params(raw)?),
@@ -498,12 +491,9 @@ impl Server {
                 self.runtime.get_or_init(|| async { runtime }).await.clone()
             }
         };
-        let tiers = tiers_result(runtime.tier());
         json(InitializeResult {
             server_info: ServerInfo { name: "innotitan".into(), version: VERSION.into() },
             protocol_version: PROTOCOL_VERSION,
-            tiers: tiers.tiers,
-            default_tier: tiers.default_tier,
             renderer: runtime.renderer().describe(),
         })
     }
@@ -513,7 +503,8 @@ impl Server {
         let thread = runtime.start_thread(
             std::path::Path::new(&params.project_root),
             params.render_target.as_deref(),
-        )?;
+            None,
+        ).await?;
         let info = thread_info(&thread);
         self.insert(thread);
         json(ThreadResult { thread: info })
@@ -531,7 +522,7 @@ impl Server {
                 turns: thread.agent.thread.turns.iter().map(turn_view).collect(),
             });
         }
-        let thread = runtime.resume_thread(&id, None)?;
+        let thread = runtime.resume_thread(&id, None, None).await?;
         let result = ThreadResumeResult {
             thread: thread_info(&thread),
             turns: thread.agent.thread.turns.iter().map(turn_view).collect(),
@@ -572,7 +563,7 @@ impl Server {
             if slot.running.lock().map(|r| r.is_some()).unwrap_or(false) {
                 return Err(fail(error_code::PROJECT_BUSY, "这段对话正在运行，先中断再删除"));
             }
-            // 等手里拿着对话的操作（换档位、恢复）结束。
+            // 等手里拿着对话的操作（恢复等）结束。
             drop(slot.thread.lock().await);
             if let Ok(mut threads) = self.threads.lock() {
                 threads.remove(&id);
@@ -617,8 +608,13 @@ impl Server {
             .map_err(|e| fail(error_code::INVALID_PARAMS, e))?;
         let slot = self.slot(&params.thread_id)?;
         // 对话没在跑时锁是空的；拿不到就交给这一轮自己报错。
-        if let Ok(thread) = slot.thread.try_lock() {
-            thread.agent.check_images(&images).map_err(|e| fail(error_code::INVALID_PARAMS, e))?;
+        let model = params.model.as_deref().map(str::trim).filter(|m| !m.is_empty()).map(|id| runtime.model(id));
+        let supports_images = match &model {
+            Some(model) => Some(runtime.supports_images(model)),
+            None => slot.thread.try_lock().ok().map(|thread| thread.agent.caps().images),
+        };
+        if let Some(supports_images) = supports_images {
+            Agent::check_images(supports_images, &images).map_err(|e| fail(error_code::INVALID_PARAMS, e))?;
         }
         let cancel = CancellationToken::new();
         {
@@ -644,6 +640,9 @@ impl Server {
                 let (server, slot, thread_id, id) = (server.clone(), slot.clone(), thread_id.clone(), id.clone());
                 async move {
                     let mut thread = slot.thread.lock().await;
+                    if let Some(model) = model {
+                        thread.agent.set_model(model);
+                    }
                     // 从这一轮开始算：之前外部的修改不算模型改的。
                     server.scan_files(&slot.project_root, false);
                     let mut emit = |event: Event| {

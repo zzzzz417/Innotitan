@@ -25,7 +25,10 @@ fn fake_openscad(dir: &Path) -> std::path::PathBuf {
 
 fn configure(home: &Path, base: &str, images: bool) {
     std::fs::create_dir_all(home).unwrap();
-    let auth = json!({"anthropic": {"baseUrl": base, "apiKey": "sk-test", "model": "test-model", "images": images}});
+    let mut auth = json!({"anthropic": {"baseUrl": base, "apiKey": "sk-test"}});
+    if !images {
+        auth["anthropic"]["images"] = json!(false);
+    }
     std::fs::write(home.join("auth.json"), auth.to_string()).unwrap();
 }
 
@@ -125,13 +128,11 @@ async fn threads_run_persist_and_resume_across_processes() {
 
     let init = server.call("initialize", json!({"clientInfo": {"name": "test", "version": "1"}})).await;
     assert_eq!(init["serverInfo"]["name"], "innotitan");
-    assert_eq!(init["defaultTier"], "direct");
-    assert_eq!(init["tiers"], json!([{"code": "direct", "label": "test-model", "description": "直连", "supportsImages": true}]));
     assert!(init["renderer"].as_str().unwrap().contains("fake-openscad"));
 
     let started = server.call("thread/start", json!({"projectRoot": project})).await;
     let thread_id = started["thread"]["threadId"].as_str().unwrap().to_string();
-    assert_eq!(started["thread"]["tier"], "direct");
+    assert_eq!(started["thread"]["model"], "test-model");
     assert_eq!(started["thread"]["renderTarget"], "main.scad");
     // 没说过话的对话不留记录。
     assert_eq!(server.call("thread/list", json!({})).await["threads"], json!([]));
@@ -201,8 +202,56 @@ async fn initialize_asks_for_a_key_and_recovers() {
     let failed = server.read().await;
     assert!(failed["error"]["message"].as_str().unwrap().contains("没有配置模型服务"), "{failed}");
     configure(&home, "http://127.0.0.1:1", true);
-    assert_eq!(server.call("initialize", json!({})).await["defaultTier"], "direct");
+    server.call("initialize", json!({})).await;
     server.shutdown().await;
+}
+
+/// 不选用默认模型；turn/start 换模型后这段对话一直用它，重启后也是。
+#[tokio::test]
+async fn models_are_listed_and_chosen_per_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("project");
+    let openscad = fake_openscad(dir.path());
+    let (base, recorded) = start_model((0..4).map(|_| answer("好")).collect()).await;
+    let mut server = Server::start(&home, &base, &openscad);
+    server.call("initialize", json!({})).await;
+    assert_eq!(
+        server.call("models/list", json!({})).await,
+        json!({"defaultModel": "test-model", "models": [
+            {"id": "test-model", "name": "测试模型", "supportsImages": true},
+            {"id": "blind-model", "name": "blind-model", "supportsImages": false},
+        ]})
+    );
+    let thread = server.call("thread/start", json!({"projectRoot": project})).await["thread"]["threadId"].clone();
+    server.call("turn/start", json!({"threadId": thread, "text": "一"})).await;
+    server.until_turn_ends().await;
+
+    // 换成不能看图的模型：带图被拒绝，不带图照常。
+    let image = json!({"filename": "a.png", "mediaType": "image/png", "data": "iVBORw0KGgo="});
+    server.send("turn/start", json!({"threadId": thread, "text": "二", "model": "blind-model", "images": [image]})).await;
+    let rejected = server.read().await;
+    assert!(rejected["error"]["message"].as_str().unwrap().contains("不支持看图"), "{rejected}");
+    server.call("turn/start", json!({"threadId": thread, "text": "二", "model": "blind-model"})).await;
+    server.until_turn_ends().await;
+    server.call("turn/start", json!({"threadId": thread, "text": "三"})).await;
+    server.until_turn_ends().await;
+    server.shutdown().await;
+
+    let mut server = Server::start(&home, &base, &openscad);
+    server.call("initialize", json!({})).await;
+    let resumed = server.call("thread/resume", json!({"threadId": thread})).await;
+    assert_eq!(resumed["thread"]["model"], "blind-model");
+    // 列表里没有的 ID 也能用。
+    server.call("turn/start", json!({"threadId": thread, "text": "四", "model": "custom"})).await;
+    server.until_turn_ends().await;
+    server.shutdown().await;
+
+    let requests = recorded.lock().unwrap().clone();
+    let used: Vec<_> = requests.iter().map(|r| r.body["model"].as_str().unwrap()).collect();
+    assert_eq!(used, ["test-model", "blind-model", "blind-model", "custom"]);
+    assert!(tool_names(&requests[0].body).contains(&"get_preview_screenshot".to_string()));
+    assert!(!tool_names(&requests[1].body).contains(&"get_preview_screenshot".to_string()));
 }
 
 fn ask_call(call_id: &str) -> common::Reply {
@@ -387,8 +436,8 @@ async fn protocol_version_and_one_turn_per_project() {
     let id = server.send("initialize", json!({"protocolVersion": 999})).await;
     let rejected = server.read().await;
     assert_eq!((rejected["id"].as_u64(), rejected["error"]["code"].as_i64()), (Some(id), Some(-32005)), "{rejected}");
-    let init = server.call("initialize", json!({"protocolVersion": 2, "capabilities": {"askUser": true}})).await;
-    assert_eq!(init["protocolVersion"], 2);
+    let init = server.call("initialize", json!({"protocolVersion": 3, "capabilities": {"askUser": true}})).await;
+    assert_eq!(init["protocolVersion"], 3);
 
     let first = server.call("thread/start", json!({"projectRoot": project})).await["thread"]["threadId"].clone();
     let second = server.call("thread/start", json!({"projectRoot": project})).await["thread"]["threadId"].clone();

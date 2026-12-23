@@ -1,4 +1,4 @@
-//! 凭据文件 `auth.json`：模型服务的地址、密钥和模型。
+//! 凭据文件 `auth.json`：模型服务的地址和密钥。
 
 use std::path::Path;
 

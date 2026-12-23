@@ -14,8 +14,9 @@ use innotitan_core::anthropic::AnthropicSettings;
 use innotitan_core::render::{NativeOpenScad, Renderer};
 use innotitan_core::project::Project;
 use innotitan_core::protocol::{Event, Item, ToolCallStatus};
+use innotitan_core::models::ModelInfo;
 use innotitan_core::model::{InputItem, ModelClient};
-use innotitan_core::tiers::ToolLimits;
+use innotitan_core::limits::ToolLimits;
 use innotitan_core::tools::Toolbox;
 use innotitan_core::tools::ask_user::{AskQuestion, AskAnswer, AskRequest, Selections, UserPrompter};
 use futures_util::future::BoxFuture;
@@ -60,10 +61,9 @@ MESH
 
 fn agent(base: &str, project_dir: &std::path::Path, openscad: std::path::PathBuf) -> Agent {
     let settings: AnthropicSettings =
-        serde_json::from_value(json!({"baseUrl": base, "apiKey": "sk-test", "model": "test-model"})).unwrap();
+        serde_json::from_value(json!({"baseUrl": base, "apiKey": "sk-test"})).unwrap();
     let toolbox = Toolbox::new(Project::open(project_dir).unwrap(), Arc::new(Renderer::new(Arc::new(NativeOpenScad::new(openscad)))));
     let config = AgentConfig {
-        model: "tier-direct".into(),
         max_steps: 10,
         tool_limits: ToolLimits::default(),
         retry: RetryPolicy {
@@ -72,9 +72,8 @@ fn agent(base: &str, project_dir: &std::path::Path, openscad: std::path::PathBuf
             max_delay: std::time::Duration::from_millis(20),
         },
         context: ContextBudget::default(),
-        images: false,
     };
-    Agent::new(ModelClient::new(settings.resolve().unwrap()).unwrap(), toolbox, config, Thread::new())
+    Agent::new(ModelClient::new(settings.resolve().unwrap(), ModelInfo { images: false, ..ModelInfo::unknown("test-model") }).unwrap(), toolbox, config, Thread::new())
 }
 
 #[tokio::test]
@@ -148,7 +147,7 @@ async fn full_turn_writes_model_and_reports_geometry() {
     assert_eq!(record, &outcome.record);
     assert_eq!(record.status, TurnStatus::Completed);
     assert_eq!(record.user_text, "做一个 10mm 的立方体");
-    assert_eq!(record.model, "tier-direct");
+    assert_eq!(record.model, "test-model");
     assert_eq!(record.items.len(), 5);
     let display: Vec<&str> = record.display.iter().map(|i| match i {
         Item::ToolCall { .. } => "tool",
@@ -203,7 +202,7 @@ async fn context_overflow_forces_compaction_then_retries() {
             status: TurnStatus::Completed,
             error: None,
             usage: Default::default(),
-            model: "tier-direct".into(),
+            model: "test-model".into(),
             started_at: 0,
             completed_at: 0,
         })
@@ -320,7 +319,7 @@ async fn kernel_tools_ask_and_record_design_state() {
     .await;
 
     let mut agent = agent(&base, &project_dir, openscad);
-    agent.config.images = true;
+    agent.set_model(ModelInfo::unknown("test-model"));
     let prompter = Arc::new(FakePrompter {
         asked: Default::default(),
         answer: Some(vec![AskAnswer::Option { index: 1 }, AskAnswer::Custom { text: "磁吸".into() }]),
@@ -504,7 +503,7 @@ async fn reference_images_run_isolated_analysis() {
     assert!(outcome.error.unwrap().contains("不支持看图"));
     agent.thread.turns.clear();
 
-    agent.config.images = true;
+    agent.set_model(ModelInfo::unknown("test-model"));
     let outcome = agent.run_turn_with_id("t1".into(), "照着做", vec![image], &CancellationToken::new(), &mut |_| {}).await;
     assert_eq!(outcome.status, TurnStatus::Completed, "{:?}", outcome.error);
     let requests = recorded.lock().unwrap().clone();

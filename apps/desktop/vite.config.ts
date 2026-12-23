@@ -14,6 +14,7 @@ const sidebarCloud = path.resolve(here, 'src/renderer/sidebarCloudProjects.deskt
 const replacements = {
   aiConversationService: 'src/renderer/aiConversationService.desktop.ts',
   aiService: 'src/renderer/aiService.web.ts',
+  aiSettings: 'src/renderer/AiSettings.desktop.tsx',
   aiStream: 'src/renderer/aiStream.web.ts',
   announcementCenter: 'src/renderer/AnnouncementCenter.desktop.tsx',
   communityAvailability: 'src/renderer/communityAvailability.desktop.ts',
@@ -21,6 +22,7 @@ const replacements = {
   layoutStore: 'src/renderer/layoutStore.web.ts',
   localAutoSave: 'src/renderer/localAutoSave.desktop.ts',
   loginButton: 'src/renderer/LoginButton.desktop.tsx',
+  modelSelector: 'src/renderer/ModelSelector.desktop.tsx',
   panelComponents: 'src/renderer/PanelComponents.web.tsx',
   platform: 'src/renderer/platform.web.ts',
   projectDeletion: 'src/renderer/projectDeletion.web.ts',
@@ -81,6 +83,9 @@ function uiOverrides(): Plugin {
     ['communityAvailability', ['/services/communityAvailability'], []],
     ['loginButton', ['/components/LoginButton'], ['./LoginButton']],
     ['welcomeTemplateBrowser', [], ['./WelcomeTemplateBrowser']],
+    // 模型从模型服务的列表里选，不是后台配的档位。
+    ['aiSettings', [], ['./AiSettings']],
+    ['modelSelector', [], ['./ModelSelector']],
     ['useAiAgent', [], ['./hooks/useAiAgent']],
     ['useAutoSave', [], ['./hooks/useAutoSave']],
   ];

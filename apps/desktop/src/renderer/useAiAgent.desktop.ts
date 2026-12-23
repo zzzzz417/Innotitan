@@ -7,6 +7,7 @@ import type { startAiStream } from '@ui/services/aiStream';
 import { useProjectStore } from '@ui/stores/projectStore';
 import { useWorkspaceStore } from '@ui/stores/workspaceStore';
 import { useAuthSession } from '@ui/stores/authStore';
+import { defaultModel } from './desktop/modelPreference';
 import { messagesToModelMessages } from '@ui/utils/aiMessages';
 import { getConversationTitle, type AttachmentStore, type Message } from '@ui/types/aiChat';
 import { serializeConversationMessages } from '@ui/utils/conversationPersistence';
@@ -151,6 +152,7 @@ export function useAiAgent(options: UseAiAgentOptions = {}): UseAiAgentReturn {
       ...options.testOverrides,
       // 桌面端没有登录。
       requireAuth: false,
+      getServerManagedDefaultModel: defaultModel,
       createModel: createKernelModel,
       startAiStream: startKernelStream as unknown as typeof startAiStream,
       messagesToModelMessages: messagesToModelMessagesForKernel as typeof messagesToModelMessages,

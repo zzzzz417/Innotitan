@@ -18,7 +18,7 @@ import {
   type IpcMainInvokeEvent,
   type MenuItemConstructorOptions,
 } from 'electron';
-import type { RenderRunParams, RpcError } from '@bindings/index';
+import type { ModelsListResult, RenderRunParams, RpcError } from '@bindings/index';
 import {
   IPC,
   type Envelope,
@@ -304,20 +304,33 @@ function withHeaders(response: Response, extra: Record<string, string>): Respons
 }
 
 /**
- * 界面（Web 端）按同源请求 `/api/...`。桌面端没有后端，只在本地答模型列表（内核配置的那个模型），
+ * 界面（Web 端）按同源请求 `/api/...`。桌面端没有后端，只答模型列表（内核从模型服务取的），
  * 其他一律 404，不往外发。
  */
-function localApi(request: Request, url: URL): Response {
+async function localApi(request: Request, url: URL): Promise<Response> {
   const reply = (status: number, message: string, data: unknown = null) =>
     Response.json({ code: status, message, data }, { status, headers: { 'Cross-Origin-Resource-Policy': 'same-origin' } });
   if (request.method !== 'GET' || url.pathname !== '/api/ai/tiers') return reply(404, '桌面端没有这个功能');
   const state = kernel.current;
   if (state.status !== 'ready') return reply(503, state.status === 'failed' ? state.message : '内核没有准备好');
-  const { defaultTier, tiers } = state.init;
+  let list: ModelsListResult;
+  try {
+    list = (await kernel.request('models/list', {})) as ModelsListResult;
+  } catch (error) {
+    return reply(503, error instanceof Error ? error.message : String(error));
+  }
+  // Web 端按“档位”选模型：一个模型就是一个档位，代码是模型 ID。
   return reply(200, 'ok', {
     revision: 0,
-    defaultTierCode: defaultTier,
-    tiers: tiers.map((tier) => ({ ...tier, responseType: 'openai-responses', supportsWebSearch: false })),
+    defaultTierCode: list.defaultModel,
+    tiers: list.models.map(({ id, name, supportsImages }) => ({
+      code: id,
+      label: name,
+      description: id,
+      responseType: 'openai-responses',
+      supportsImages,
+      supportsWebSearch: false,
+    })),
   });
 }
 

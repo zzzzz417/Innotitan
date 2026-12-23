@@ -15,6 +15,7 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 use crate::anthropic::{self, Direct};
+use crate::models::ModelInfo;
 
 use crate::sse::{SseFrame, SseParser};
 
@@ -497,21 +498,36 @@ impl Default for Watchdog {
 
 #[derive(Clone)]
 pub struct ModelClient {
-    http: reqwest::Client,
-    direct: Arc<Direct>,
+    pub http: reqwest::Client,
+    pub direct: Arc<Direct>,
+    model: Arc<ModelInfo>,
     pub watchdog: Watchdog,
 }
 
 impl ModelClient {
     /// 不跟随重定向，免得把密钥带到别的主机。
-    pub fn new(direct: Direct) -> Result<Self, ModelError> {
+    pub fn new(direct: Direct, model: ModelInfo) -> Result<Self, ModelError> {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(format!("innotitan/{}", crate::VERSION))
             .build()
             .map_err(|e| ModelError::new(ErrorClass::Other, None, e.to_string()))?;
-        Ok(Self { http, direct: Arc::new(direct), watchdog: Watchdog::default() })
+        Ok(Self { http, direct: Arc::new(direct), model: Arc::new(model), watchdog: Watchdog::default() })
+    }
+
+    /// 同一个服务，换个模型。
+    pub fn with_model(&self, model: ModelInfo) -> Self {
+        Self { model: Arc::new(model), ..self.clone() }
+    }
+
+    pub fn model(&self) -> &ModelInfo {
+        &self.model
+    }
+
+    /// 当前模型能不能看图。
+    pub fn supports_images(&self) -> bool {
+        self.direct.supports_images(&self.model)
     }
 
     /// 发一步请求并读完整个流。`on_delta` 收到流式增量；`cancel` 被触发时立即返回取消错误。
@@ -530,7 +546,7 @@ impl ModelClient {
                 .post(direct.url())
                 .header("accept", "text/event-stream")
                 .header("anthropic-version", anthropic::API_VERSION)
-                .json(&direct.body(request, replay_thinking));
+                .json(&direct.body(&self.model, request, replay_thinking));
             let sent = tokio::select! {
                 _ = cancel.cancelled() => return Err(ModelError::cancelled()),
                 sent = tokio::time::timeout(self.watchdog.first_data, direct.authorize(builder).send()) => sent,

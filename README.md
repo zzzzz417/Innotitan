@@ -19,8 +19,10 @@ bindings/              由协议类型生成的 TypeScript 类型
 
 ```bash
 innotitan config                                   # 查看生效的配置
+innotitan models                                   # 列出能选的模型
 innotitan exec -C ./demo "做一个 20mm 的立方体"
 innotitan exec -C ./demo --resume last "改成 30mm"  # 接着这个项目最近的会话
+innotitan exec -C ./demo -m claude-sonnet-5-6 "..." # 换个模型
 innotitan exec -C ./demo --json "..."              # 输出协议事件
 innotitan exec -C ./demo --image ref.png "照着图做"  # 附参考图（可重复，最多 4 张，模型要能看图）
 innotitan sessions -C ./demo                       # 列出会话（--all 列全部）；sessions show <ID> 查看内容
@@ -33,7 +35,7 @@ innotitan app-server                               # JSON-RPC 服务，供桌面
 ### 会话和上下文
 
 每段对话存成 `<配置目录>/sessions/<会话 ID>.jsonl`（只追加，权限 0600），`exec` 结束时会打印会话 ID。
-`--resume` 接受完整 ID、唯一前缀或 `last`。
+`--resume` 接受完整 ID、唯一前缀或 `last`，不带 `-m` 时接着用上次的模型。
 
 回放历史时按 Web 端的规则压缩：最近 7 轮完整回放，更早的折叠成一段摘要；不回放思考过程；
 历史里改代码的工具调用只保留路径和长度（文件当前内容每轮都会重新给模型）。模型服务报上下文超长时
@@ -88,8 +90,9 @@ OpenSCAD 的标准错误，诊断由内核解析）；`render/snapshot` 多一�
 
 其他方法：
 
-- `initialize` 可带 `protocolVersion`（现在是 2），和服务端不一致时报 `-32005`，结果里有服务端的 `protocolVersion`。
+- `initialize` 可带 `protocolVersion`（现在是 3），和服务端不一致时报 `-32005`，结果里有服务端的 `protocolVersion`。
 - `initialize` 时读配置，没填模型服务的密钥就报错，错误信息里写着该改哪个文件；填好后再发一次 `initialize` 即可，不用重启。
+- 模型：`models/list` 返回 `{models, defaultModel}`；`turn/start` 带 `model` 就从这一轮起换模型，之后不带也一直用它，重启后也是。
 - 项目文件：`project/files/list`、`project/files/read`（带 `revision`）、`project/files/write`（带
   `expectedRevision` 时对不上报 `-32006`）。模型或客户端改了文件后推 `project/filesChanged`。
 - `modeling/report {threadId}`：最近一次规格验收报告的 HTML。
@@ -113,17 +116,19 @@ printf '%s\n' \
 {
   "anthropic": {
     "baseUrl": "https://api.anthropic.com",
-    "apiKey": "...",
-    "model": "claude-opus-5-6"
+    "apiKey": "..."
   }
 }
 ```
 
 - `baseUrl` 可以换成兼容 Anthropic 协议的网关；网关用 `Authorization: Bearer` 时把 `apiKey` 换成 `authToken`。
-- 可选：`maxTokens`（默认 64000）、`effort`（`low` 到 `max`，不写用模型默认）、`thinking`（默认 `true`，
-  模型或网关不支持自适应思考时设 `false`）、`images`（默认 `true`，模型不能看图时设 `false`）。
+- 模型不写在这里，用的时候选：命令行 `-m`，桌面端在输入框旁边选。没选就用默认的 `claude-opus-5-6`，
+  服务里没有它时用列表的第一个。列表从模型服务的 `/v1/models` 取，取不到时用内置的几个；
+  命令行可以直接写列表里没有的模型 ID。
+- 可选：`maxTokens`（默认 64000）、`effort`（`low` 到 `max`，不写用模型默认）、`thinking` 和 `images`
+  （要不要自适应思考、能不能看图；不写时按模型列表里的能力，对所有模型生效）。
 - 没有联网搜索。系统提示词用内置的 `core/system_prompt.md`（取自 CAD 仓库的默认版），不含后台改过的内容。
-- 旧版文件里的 `origin`、`tokenSource`、`session` 不再使用，留着也不影响。
+- 旧版文件里的 `origin`、`tokenSource`、`session` 和 `anthropic.model` 不再使用，留着也不影响。
 
 `settings.json` 只有一项，不写时自动找：
 
@@ -156,7 +161,8 @@ OpenSCAD 藏在 `RenderBackend` 接口后面（`core/render/`），现在用系�
 | `core/edit.rs` | `apply_edit` 的精确替换 | `resolveExactReplacement` |
 | `core/render/` | 渲染接口、缓存和诊断；`native.rs` 调系统 OpenSCAD | `render.rs`、`renderService.ts` |
 | `core/mesh.rs` | OFF 网格几何分析 | `utils/meshAnalysis.ts` |
-| `core/tiers.rs` | 模型信息和预算 | `aiTierCatalog.ts` |
+| `core/models.rs` | 模型列表、默认模型 | `aiTierCatalog.ts` |
+| `core/limits.rs` | 一轮的步数和工具预算 | `aiToolBudget.ts` |
 | `core/config.rs`、`auth.rs` | 配置文件、模型服务的密钥 | — |
 | `protocol/rpc.rs` | app-server 的 JSON-RPC 消息和方法参数 | — |
 | `cli/app_server.rs` | app-server：请求分发、并行对话、通知写出、向客户端提问、项目文件、客户端渲染 | — |

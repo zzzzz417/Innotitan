@@ -35,8 +35,8 @@ interface TurnInfo {
 
 /** useAiAgent 的 turnId → 这一轮属于哪段对话。 */
 const turns = new Map<string, TurnInfo>();
-/** createModel 返回的模型 → turnId（startAiStream 只拿得到模型）。 */
-const models = new WeakMap<object, { turnId: string | null }>();
+/** createModel 返回的模型 → 模型 ID 和 turnId（startAiStream 只拿得到模型）。 */
+const models = new WeakMap<object, { modelId: string | null; turnId: string | null }>();
 /** 每段对话最近一条用户消息（useAiAgent 把消息转给模型前记下）。 */
 const inputs = new Map<string, { text: string; images: UserImage[] }>();
 /** 这次运行里内核已经加载的会话。 */
@@ -71,10 +71,11 @@ export function recordKernelInput(sessionId: string, messages: Message[], attach
   inputs.set(sessionId, { text, images });
 }
 
-/** 包一层 createModel：记下这一轮的 ID。 */
+/** 包一层 createModel：记下模型 ID（界面里是 `tier-<模型 ID>`）和这一轮的 ID。 */
 export const createKernelModel: ModelFactory = (config, usageContext, dynamicContext) => {
   const model = createModel(config, usageContext, dynamicContext);
-  models.set(model as object, { turnId: usageContext?.turnId ?? null });
+  const modelId = config.model.startsWith('tier-') ? config.model.slice(5) : null;
+  models.set(model as object, { modelId, turnId: usageContext?.turnId ?? null });
   return model;
 };
 
@@ -141,8 +142,8 @@ async function ensureThread(info: TurnInfo): Promise<string> {
   return threadId;
 }
 
-async function startTurn(threadId: string, text: string, images: UserImage[]): Promise<string> {
-  const params = { threadId, text, ...(images.length ? { images } : {}) };
+async function startTurn(threadId: string, text: string, images: UserImage[], modelId: string | null): Promise<string> {
+  const params = { threadId, text, ...(modelId ? { model: modelId } : {}), ...(images.length ? { images } : {}) };
   try {
     return (await call('turn/start', params)).turnId;
   } catch (error) {
@@ -302,7 +303,7 @@ export async function startKernelStream(args: StreamArgs): Promise<{ fullStream:
     stepOpen = false;
     out.push({
       type: 'finish-step',
-      response: { id: turnId ?? '', timestamp: new Date(), modelId: 'kernel' },
+      response: { id: turnId ?? '', timestamp: new Date(), modelId: model.modelId ?? 'kernel' },
       usage: toUsage(usage),
       finishReason,
       rawFinishReason: finishReason,
@@ -442,7 +443,7 @@ export async function startKernelStream(args: StreamArgs): Promise<{ fullStream:
   }
   out.push({ type: 'start' } as Part);
   try {
-    turnId = await startTurn(threadId, input.text, input.images);
+    turnId = await startTurn(threadId, input.text, input.images, model.modelId);
   } catch (error) {
     end([{ type: 'error', error: turnError(describeStartError(error)) } as Part]);
     return { fullStream };

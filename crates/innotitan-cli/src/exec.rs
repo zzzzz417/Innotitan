@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use innotitan_core::agent::new_id;
+use innotitan_core::agent::{Agent, new_id};
 use innotitan_core::history::TurnStatus;
 use innotitan_core::tools::reference::ReferenceImage;
 use serde_json::json;
@@ -18,12 +18,13 @@ pub struct ExecArgs {
     pub prompt: String,
     pub project: PathBuf,
     pub resume: Option<String>,
+    pub model: Option<String>,
     pub images: Vec<PathBuf>,
     pub json: bool,
 }
 
 pub async fn run(args: ExecArgs) -> Result<i32> {
-    let ExecArgs { prompt, project, resume, images, json } = args;
+    let ExecArgs { prompt, project, resume, model, images, json } = args;
     let images = images.iter().map(|path| read_image(path)).collect::<Result<Vec<_>>>()?;
     // 提示词从标准输入读时，标准输入不能再用来回答提问。
     let interactive = !json && prompt != "-";
@@ -40,11 +41,11 @@ pub async fn run(args: ExecArgs) -> Result<i32> {
 
     let runtime = runtime(&load_config()?, None)?;
     let mut thread = match &resume {
-        Some(query) => runtime.resume_thread(query, Some(&project))?,
-        None => runtime.start_thread(&project, None)?,
+        Some(query) => runtime.resume_thread(query, Some(&project), model.as_deref()).await?,
+        None => runtime.start_thread(&project, None, model.as_deref()).await?,
     };
 
-    if let Err(message) = thread.agent.check_images(&images) {
+    if let Err(message) = Agent::check_images(thread.agent.caps().images, &images) {
         bail!(message);
     }
 
@@ -61,7 +62,7 @@ pub async fn run(args: ExecArgs) -> Result<i32> {
             "params": {
                 "threadId": thread.id(),
                 "projectRoot": thread.project_root,
-                "tier": thread.tier.code,
+                "model": thread.agent.model().id,
                 "resumed": resume.is_some(),
             }
         });
@@ -77,7 +78,7 @@ pub async fn run(args: ExecArgs) -> Result<i32> {
             "项目 {}，渲染目标 {}，模型 {}{resumed}",
             project.root().display(),
             project.render_target().unwrap_or("（无）"),
-            thread.tier.label
+            thread.agent.model().name
         );
     }
 

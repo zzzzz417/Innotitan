@@ -59,6 +59,25 @@
     }
     restoredImages = document.querySelectorAll('img[src^="data:image/"]').length;
   }
+  // 第一次换个模型：Radix 的下拉框用键盘操作最稳。
+  let chosen = '';
+  if (!reopen) {
+    const trigger = await until(() => document.querySelector('[aria-label="选择模型"]'), 10000);
+    if (!trigger) return '没有模型选择框';
+    const press = (node, key) => node.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    const before = trigger.innerText.trim();
+    trigger.focus();
+    press(trigger, 'Enter');
+    const option = await until(
+      () => [...document.querySelectorAll('[role="option"]')].find((o) => o.innerText.includes('模型乙')),
+      5000
+    );
+    if (!option) return '模型列表没有打开';
+    option.focus();
+    press(option, 'Enter');
+    await until(() => document.querySelector('[aria-label="选择模型"]')?.innerText.includes('模型乙'), 5000);
+    chosen = `${before} → ${document.querySelector('[aria-label="选择模型"]')?.innerText.trim()}`;
+  }
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(composer, prompt);
   composer.dispatchEvent(new Event('input', { bubbles: true }));
   await wait(300);
@@ -75,5 +94,5 @@
   }
   // 等对话和项目文件写盘（防抖 1 秒）。
   await wait(3000);
-  return reopen ? `${document.body.innerText}\nE2E-IMAGES: ${restoredImages}` : `${document.body.innerText}\nE2E-BOOT: ${boot}`;
+  return reopen ? `${document.body.innerText}\nE2E-IMAGES: ${restoredImages}` : `${document.body.innerText}\nE2E-MODEL: ${chosen}\nE2E-BOOT: ${boot}`;
 })();

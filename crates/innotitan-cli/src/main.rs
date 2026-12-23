@@ -30,6 +30,9 @@ enum Command {
         /// 接着已有的会话：会话 ID、唯一前缀，或 last（这个项目最近的会话）
         #[arg(long, value_name = "ID")]
         resume: Option<String>,
+        /// 用哪个模型（`innotitan models` 列出能选的）；不给时新对话用默认模型，接着的会话用上次的
+        #[arg(short = 'm', long, value_name = "ID")]
+        model: Option<String>,
         /// 附带参考图（PNG、JPEG、WebP、GIF），可重复，最多 4 张；模型要支持看图
         #[arg(long = "image", value_name = "PATH")]
         images: Vec<PathBuf>,
@@ -37,6 +40,8 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// 列出能选的模型
+    Models,
     /// 列出保存的会话，或查看一段会话
     Sessions {
         #[command(subcommand)]
@@ -75,13 +80,14 @@ enum SessionsAction {
 async fn main() {
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::Exec { prompt, project, resume, images, json } => {
-            exec::run(exec::ExecArgs { prompt, project, resume, images, json }).await
+        Command::Exec { prompt, project, resume, model, images, json } => {
+            exec::run(exec::ExecArgs { prompt, project, resume, model, images, json }).await
         }
         Command::Sessions { action: Some(SessionsAction::Show { id }), .. } => sessions::show(id),
         Command::Sessions { action: None, project, all, json } => sessions::list(project, all, json),
         Command::AppServer => app_server::run().await,
         Command::Render { project } => info::render(project).await,
+        Command::Models => info::models().await,
         Command::Config => info::show_config(),
     };
     match result {
