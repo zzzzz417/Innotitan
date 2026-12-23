@@ -302,16 +302,63 @@ kernel.on('notification', (method, params) => {
   if (completed.loginId !== loginId) return;
   loginId = null;
   if (completed.success) {
+    // 本机回环回调不会唤起应用，自己把窗口带到前面。
+    if (win?.isMinimized()) win.restore();
+    win?.show();
     void refreshAuth().then(() => win?.webContents.reload());
   }
 });
 
+/** 内核优先自己监听本机回环回调；后端还不支持时用 innocad:// 回调，由 handleProtocolCallback 转给内核。 */
 async function startLogin(): Promise<void> {
   await kernelReady();
-  const started = (await kernel.request('account/login/start', {})) as { loginId: string; browserUrl: string };
+  const started = (await kernel.request('account/login/start', { mode: 'callback', preferLoopback: true })) as {
+    loginId: string;
+    browserUrl: string;
+  };
   loginId = started.loginId;
   if (!isExternalUrl(started.browserUrl)) throw new Error('登录地址无效');
   await shell.openExternal(started.browserUrl);
+}
+
+const LOGIN_PROTOCOL = 'innocad';
+
+function extractCallbackUrl(argv: readonly string[]): string | undefined {
+  return argv.find((arg) => arg.startsWith(`${LOGIN_PROTOCOL}://`));
+}
+
+function registerProtocolClient(): void {
+  if (process.defaultApp && process.argv.length >= 2) {
+    app.setAsDefaultProtocolClient(LOGIN_PROTOCOL, process.execPath, [resolve(process.argv[1])]);
+  } else {
+    app.setAsDefaultProtocolClient(LOGIN_PROTOCOL);
+  }
+}
+
+/**
+ * SSO 直接跳回来的回调都带 `state`。终端 `innotitan login` 轮询登录时，后端页面也会打开
+ * `innocad://auth/callback?request_id=…&ticket=…`，那是给终端的，桌面端不管。
+ */
+function isLoginCallback(url: string): boolean {
+  try {
+    return new URL(url).searchParams.has('state');
+  } catch {
+    return false;
+  }
+}
+
+async function handleProtocolCallback(url: string): Promise<void> {
+  if (!url.startsWith(`${LOGIN_PROTOCOL}://`) || !isLoginCallback(url)) return;
+  if (win && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  }
+  try {
+    await kernelReady();
+    await kernel.request('account/login/callback', { url });
+  } catch (error) {
+    console.error('处理登录回调失败:', error);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -473,7 +520,15 @@ let quitting = false;
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  app.on('open-url', (event, url) => {
+    event.preventDefault();
+    void handleProtocolCallback(url);
+  });
+
+  app.on('second-instance', (_event, argv) => {
+    const callbackUrl = extractCallbackUrl(argv);
+    if (callbackUrl && !isLoginCallback(callbackUrl)) return;
+    if (callbackUrl) void handleProtocolCallback(callbackUrl);
     if (!win) {
       createWindow();
       return;
@@ -499,11 +554,14 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   void app.whenReady().then(() => {
+    registerProtocolClient();
     kernelLog = createWriteStream(join(app.getPath('logs'), 'kernel.log'), { flags: 'a' });
     serveRenderer();
     registerIpc();
     buildMenu();
     kernel.start();
     createWindow();
+    const initialCallback = extractCallbackUrl(process.argv);
+    if (initialCallback) void handleProtocolCallback(initialCallback);
   });
 }

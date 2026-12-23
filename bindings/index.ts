@@ -1,10 +1,14 @@
 // 由 `cargo test -p innotitan-protocol` 生成，不要手改。
 
 import type { AccessSession } from "./AccessSession";
+import type { AccountLoginCallbackParams } from "./AccountLoginCallbackParams";
+import type { AccountLoginCallbackResult } from "./AccountLoginCallbackResult";
 import type { AccountLoginCancelParams } from "./AccountLoginCancelParams";
 import type { AccountLoginCancelResult } from "./AccountLoginCancelResult";
 import type { AccountLoginCompletedNotification } from "./AccountLoginCompletedNotification";
+import type { AccountLoginMode } from "./AccountLoginMode";
 import type { AccountLoginProgressNotification } from "./AccountLoginProgressNotification";
+import type { AccountLoginStartParams } from "./AccountLoginStartParams";
 import type { AccountLoginStartResult } from "./AccountLoginStartResult";
 import type { AccountLogoutResult } from "./AccountLogoutResult";
 import type { AccountReadResult } from "./AccountReadResult";
@@ -70,7 +74,7 @@ import type { UserInfo } from "./UserInfo";
 import type { ValidateStepExportParams } from "./ValidateStepExportParams";
 import type { ValidateStepExportResult } from "./ValidateStepExportResult";
 
-export type { AccessSession, AccountLoginCancelParams, AccountLoginCancelResult, AccountLoginCompletedNotification, AccountLoginProgressNotification, AccountLoginStartResult, AccountLogoutResult, AccountReadResult, AccountSessionParams, AccountSessionResult, AccountUpdatedNotification, AskAnswer, AskOption, AskQuestion, CancelRequestParams, ClientCapabilities, ClientInfo, DeltaKind, Event, InitializeParams, InitializeResult, Item, ModelingReportParams, ModelingReportResult, ProjectFileInfo, ProjectFileReadParams, ProjectFileReadResult, ProjectFileWriteParams, ProjectFileWriteResult, ProjectFilesChangedNotification, ProjectFilesListParams, ProjectFilesListResult, RenderCamera, RenderRunParams, RenderRunResult, RenderSnapshotParams, RenderSnapshotResult, RenderView, RequestUserInputParams, RequestUserInputResult, RpcError, ServerInfo, StepTiming, ThreadDeleteParams, ThreadDeleteResult, ThreadInfo, ThreadListParams, ThreadListResult, ThreadResult, ThreadResumeParams, ThreadResumeResult, ThreadSetTierParams, ThreadStartParams, ThreadSummary, TierInfo, TiersListResult, ToolCallStatus, ToolImage, TurnInterruptParams, TurnInterruptResult, TurnStartParams, TurnStartResult, TurnStatus, TurnView, Usage, UserImage, UserInfo, ValidateStepExportParams, ValidateStepExportResult };
+export type { AccessSession, AccountLoginCallbackParams, AccountLoginCallbackResult, AccountLoginCancelParams, AccountLoginCancelResult, AccountLoginCompletedNotification, AccountLoginMode, AccountLoginProgressNotification, AccountLoginStartParams, AccountLoginStartResult, AccountLogoutResult, AccountReadResult, AccountSessionParams, AccountSessionResult, AccountUpdatedNotification, AskAnswer, AskOption, AskQuestion, CancelRequestParams, ClientCapabilities, ClientInfo, DeltaKind, Event, InitializeParams, InitializeResult, Item, ModelingReportParams, ModelingReportResult, ProjectFileInfo, ProjectFileReadParams, ProjectFileReadResult, ProjectFileWriteParams, ProjectFileWriteResult, ProjectFilesChangedNotification, ProjectFilesListParams, ProjectFilesListResult, RenderCamera, RenderRunParams, RenderRunResult, RenderSnapshotParams, RenderSnapshotResult, RenderView, RequestUserInputParams, RequestUserInputResult, RpcError, ServerInfo, StepTiming, ThreadDeleteParams, ThreadDeleteResult, ThreadInfo, ThreadListParams, ThreadListResult, ThreadResult, ThreadResumeParams, ThreadResumeResult, ThreadSetTierParams, ThreadStartParams, ThreadSummary, TierInfo, TiersListResult, ToolCallStatus, ToolImage, TurnInterruptParams, TurnInterruptResult, TurnStartParams, TurnStartResult, TurnStatus, TurnView, Usage, UserImage, UserInfo, ValidateStepExportParams, ValidateStepExportResult };
 
 /** app-server 的请求：方法名 → 参数和结果。 */
 export type ClientRequests = {
@@ -84,7 +88,8 @@ export type ClientRequests = {
   "turn/start": { params: TurnStartParams; result: TurnStartResult };
   "turn/interrupt": { params: TurnInterruptParams; result: TurnInterruptResult };
   "account/read": { params: Record<string, never>; result: AccountReadResult };
-  "account/login/start": { params: Record<string, never>; result: AccountLoginStartResult };
+  "account/login/start": { params: AccountLoginStartParams; result: AccountLoginStartResult };
+  "account/login/callback": { params: AccountLoginCallbackParams; result: AccountLoginCallbackResult };
   "account/login/cancel": { params: AccountLoginCancelParams; result: AccountLoginCancelResult };
   "account/logout": { params: Record<string, never>; result: AccountLogoutResult };
   "account/session": { params: AccountSessionParams; result: AccountSessionResult };

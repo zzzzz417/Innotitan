@@ -89,7 +89,7 @@ OpenSCAD 的标准错误，诊断由内核解析）；`render/snapshot` 多一�
 其他方法：
 
 - `initialize` 可带 `protocolVersion`（现在是 1），和服务端不一致时报 `-32005`，结果里有服务端的 `protocolVersion`。
-- 账号：`account/read`；`account/login/start` 返回 `browserUrl`，客户端用浏览器打开，之后推
+- 账号：`account/read`；`account/login/start {mode?, preferLoopback?}` 返回 `browserUrl`，客户端用浏览器打开，之后推
   `account/login/progress`、`account/login/completed`，成功时再推 `account/updated`；`account/login/cancel`、
   `account/logout`。凭据和 `innotitan login` 共用 `~/.innotitan/auth.json`，多个进程同时刷新时用文件锁串行。
 - 项目文件：`project/files/list`、`project/files/read`（带 `revision`）、`project/files/write`（带
@@ -135,6 +135,8 @@ printf '%s\n' \
 - 也可以不写文件，用环境变量：`INNOTITAN_API_BASE`、`INNOTITAN_ACCESS_TOKEN`、`INNOTITAN_REFRESH_TOKEN`、`INNOTITAN_TOKEN_SOURCE`。这时刷新只在内存里，不落盘。
 
 - `innotitan login` 走后端的桌面登录接口（需要后端开启 `SSO_DESKTOP_LOGIN_ENABLED`），写入 `tokenSource: desktop`。
+  后端支持本机回环回调时，浏览器登录完直接跳回 `http://127.0.0.1:<端口>/callback`；后端不支持、SSH 登录、
+  加了 `--no-browser` 或浏览器打不开时，改为轮询后端，网址可以在任意机器的浏览器里打开。
 
 项目目录没有 `.scad` 文件时会创建带起始代码的 `main.scad`。渲染目标记在 `<项目>/.innotitan/project.json`；
 设备 ID 记在 `<配置目录>/device-id`。
@@ -150,7 +152,7 @@ OpenSCAD 藏在 `RenderBackend` 接口后面（`core/render/`），现在用系�
 | `core/history.rs` | 按轮保存的历史和回放压缩 | `aiMessages.ts` 的 `messagesToModelMessages` |
 | `core/session.rs` | 会话文件读写、列表、按前缀查找 | — |
 | `core/runtime.rs` | 开新对话、恢复对话、每轮落盘（`exec` 和 `app-server` 共用） | — |
-| `core/login.rs` | 桌面登录事务（PKCE） | `backend/src/sso/desktopLoginRoutes.ts` |
+| `core/login.rs`、`loopback.rs` | 桌面登录（PKCE）：轮询事务、本机回环回调、应用协议回调 | `backend/src/sso/desktopLoginRoutes.ts` |
 | `core/tools/mod.rs` | 文件和建模工具，按档位能力组装工具列表 | `aiService.ts` 的 `buildTools` |
 | `core/tools/vision.rs` | 截图、三视图拼图、剖面 | `aiService.ts`、`studioTooling.ts` |
 | `core/tools/web_search.rs` | 独立的原生搜索请求、来源整理 | `aiService.ts` 的 `buildAgentWebSearchTools` |

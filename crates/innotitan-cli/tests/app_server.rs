@@ -9,7 +9,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 #[path = "../../innotitan-core/tests/common/mod.rs"]
@@ -557,6 +557,256 @@ async fn account_login_and_logout_through_the_kernel() {
     assert!(paths.contains(&"/api/sso/desktop/sessions/req2/cancel"), "{paths:?}");
     let logout = requests.iter().find(|r| r.path == "/api/sso/logout").unwrap();
     assert_eq!(logout.header("authorization"), Some("Bearer a1"));
+}
+
+/// 协议回调模式（innocad://auth/callback）：直接拼出 SSO 授权 URL，回调后走 /api/sso/desktop/exchange。
+#[tokio::test]
+async fn account_callback_login_exchanges_code_through_the_kernel() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let openscad = fake_openscad(dir.path());
+    let far = 4_000_000_000_000u64;
+    let (base, recorded) = start_backend(vec![
+        tiers(),
+        ok(json!({
+            "requestId": "req_cb",
+            "browserUrl": "http://localhost:5173/api/sso/desktop/login?request_id=req_cb",
+            "appCallbackUri": "innocad://auth/callback",
+            "clientId": "cad2AppTest",
+            "ssoLoginUrl": "https://ssologin.example.com/",
+            "expiresAt": far
+        })),
+        ok(json!({})),
+        ok(json!({"accessToken": "cb_a1", "refreshToken": "cb_r1", "accessTokenExpireAt": far, "user": {"userId": "9", "username": "cb_user"}})),
+    ])
+    .await;
+
+    let mut server = Server::spawn(&home, &base, &openscad, None);
+    server.call("initialize", json!({})).await;
+
+    let started = server.call("account/login/start", json!({"mode": "callback"})).await;
+    let login_id = started["loginId"].as_str().unwrap().to_string();
+    let browser_url = started["browserUrl"].as_str().unwrap();
+    assert!(browser_url.starts_with("https://ssologin.example.com/?"), "{browser_url}");
+    assert!(browser_url.contains("client_id=cad2AppTest"), "{browser_url}");
+    assert!(browser_url.contains("redirect_uri=innocad%3A%2F%2Fauth%2Fcallback"), "{browser_url}");
+    assert!(browser_url.contains("code_challenge_method=S256"), "{browser_url}");
+
+    // 不属于这次登录的回调（伪造的 state、终端轮询登录的票据）报错，但不打断它。
+    for forged in ["innocad://auth/callback?code=x&state=forged", "innocad://auth/callback?request_id=r&ticket=t"] {
+        let id = server.send("account/login/callback", json!({"url": forged})).await;
+        let message = server.read().await;
+        assert_eq!((message["id"].as_u64(), &message["error"]["code"]), (Some(id), &json!(-32602)), "{message}");
+    }
+    assert_eq!(server.call("account/read", json!({})).await["pendingLoginId"], login_id.as_str());
+
+    let callback_url = format!("innocad://auth/callback?code=auth_code_123&state={login_id}");
+    let id = server.send("account/login/callback", json!({"url": callback_url})).await;
+    let mut messages = [server.read().await, server.read().await, server.read().await];
+    messages.sort_by_key(|m| m.get("id").is_some());
+    assert_eq!(messages[0]["method"], "account/login/completed");
+    assert_eq!(messages[0]["params"]["success"], true);
+    assert_eq!(messages[0]["params"]["user"]["userId"], "9");
+    assert_eq!(messages[1]["method"], "account/updated");
+    assert_eq!(messages[1]["params"]["loggedIn"], true);
+    assert_eq!(messages[2]["id"], id);
+    assert_eq!(messages[2]["result"]["loginId"], login_id);
+
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(home.join("auth.json")).unwrap()).unwrap();
+    assert_eq!(file["tokenSource"], "desktop");
+    assert_eq!(file["session"]["accessToken"], "cb_a1");
+    server.shutdown().await;
+
+    let requests = recorded.lock().unwrap().clone();
+    let exchange = requests.iter().find(|r| r.path == "/api/sso/desktop/exchange").unwrap();
+    let body = &exchange.body;
+    assert_eq!(body["code"], "auth_code_123");
+    assert_eq!(body["clientId"], "cad2AppTest");
+    assert_eq!(body["redirectUri"], "innocad://auth/callback");
+}
+
+/// 支持回环回调的后端建的事务。
+fn loopback_created(id: &str) -> Reply {
+    ok(json!({
+        "requestId": id,
+        "browserUrl": format!("https://cad.example.com/login?request_id={id}"),
+        "appCallbackUri": "innocad://auth/callback",
+        "loopbackCallbackUris": ["http://127.0.0.1/callback"],
+        "clientId": "cad2AppTest",
+        "ssoLoginUrl": "https://ssologin.example.com/",
+        "expiresAt": 4_000_000_000_000u64
+    }))
+}
+
+fn session_reply(token: &str) -> Reply {
+    ok(json!({"accessToken": token, "refreshToken": "r", "accessTokenExpireAt": 4_000_000_000_000u64,
+        "user": {"userId": "9", "username": "lo_user"}}))
+}
+
+/// 从授权地址里取回调端口和 state，顺便检查参数。
+fn loopback_target(authorize_url: &str) -> (u16, String) {
+    assert!(authorize_url.starts_with("https://ssologin.example.com/?"), "{authorize_url}");
+    assert!(authorize_url.contains("code_challenge_method=S256"), "{authorize_url}");
+    let param = |name: &str| {
+        authorize_url.split(['?', '&']).find_map(|p| p.strip_prefix(&format!("{name}="))).unwrap().to_string()
+    };
+    let redirect = param("redirect_uri");
+    let port = redirect.strip_prefix("http%3A%2F%2F127.0.0.1%3A").and_then(|r| r.strip_suffix("%2Fcallback")).unwrap();
+    (port.parse().unwrap(), param("state"))
+}
+
+async fn browse(port: u16, target: &str) -> String {
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    stream.write_all(format!("GET {target} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\n\r\n").as_bytes()).await.unwrap();
+    let mut response = String::new();
+    tokio::time::timeout(Duration::from_secs(20), stream.read_to_string(&mut response)).await.unwrap().unwrap();
+    response
+}
+
+/// 本机回环回调：内核自己收授权码并兑换；空连接、伪造的 state、别的路径都不影响。
+#[tokio::test]
+async fn loopback_login_through_the_kernel() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let openscad = fake_openscad(dir.path());
+    let (base, recorded) = start_backend(vec![
+        tiers(),
+        loopback_created("lo1"),
+        ok(json!({})),
+        session_reply("lo_a1"),
+        loopback_created("lo2"),
+        ok(json!({})),
+        loopback_created("lo3"),
+        ok(json!({})),
+    ])
+    .await;
+    let mut server = Server::spawn(&home, &base, &openscad, None);
+    server.call("initialize", json!({})).await;
+
+    let start = json!({"mode": "callback", "preferLoopback": true});
+    let started = server.call("account/login/start", start.clone()).await;
+    let (port, state) = loopback_target(started["browserUrl"].as_str().unwrap());
+    let _idle = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    for bad in ["/callback?code=x&state=forged".to_string(), format!("/other?code=x&state={state}"), "/favicon.ico".into()] {
+        assert!(browse(port, &bad).await.starts_with("HTTP/1.1 400"), "{bad}");
+    }
+    let page = browse(port, &format!("/callback?code=lo_code&state={state}")).await;
+    assert!(page.starts_with("HTTP/1.1 200") && page.contains("登录成功"), "{page}");
+    let completed = server.read().await;
+    assert_eq!(completed["method"], "account/login/completed");
+    assert_eq!(completed["params"]["success"], true, "{completed}");
+    assert_eq!(completed["params"]["loginId"], started["loginId"]);
+    assert_eq!(server.read().await["method"], "account/updated");
+    assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err(), "登录完还在监听");
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(home.join("auth.json")).unwrap()).unwrap();
+    assert_eq!(file["session"]["accessToken"], "lo_a1");
+
+    // SSO 返回错误：这次登录失败，原因转义后显示。
+    let started = server.call("account/login/start", start.clone()).await;
+    let (port, state) = loopback_target(started["browserUrl"].as_str().unwrap());
+    let page = browse(port, &format!("/callback?error=%3Cb%3Edenied&state={state}")).await;
+    assert!(page.starts_with("HTTP/1.1 400") && page.contains("&lt;b&gt;denied"), "{page}");
+    assert_eq!(server.read().await["params"]["success"], false);
+
+    // 取消。
+    let started = server.call("account/login/start", start).await;
+    let id = server.send("account/login/cancel", json!({"loginId": started["loginId"]})).await;
+    let mut messages = [server.read().await, server.read().await];
+    messages.sort_by_key(|m| m.get("id").is_some());
+    assert_eq!(messages[0]["params"]["error"], "登录已取消");
+    assert_eq!((messages[1]["id"].as_u64(), &messages[1]["result"]), (Some(id), &json!({"cancelled": true})));
+    server.shutdown().await;
+
+    let requests = recorded.lock().unwrap().clone();
+    let exchange = &requests.iter().find(|r| r.path == "/api/sso/desktop/exchange").unwrap().body;
+    assert_eq!(exchange["code"], "lo_code");
+    let redirect = exchange["redirectUri"].as_str().unwrap();
+    assert!(redirect.starts_with("http://127.0.0.1:") && redirect.ends_with("/callback"), "{redirect}");
+}
+
+/// 假的 `open` / `xdg-open`：把网址写进文件，按 `exit` 退出。
+fn fake_browser(dir: &Path, exit: i32) -> std::path::PathBuf {
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for name in ["open", "xdg-open"] {
+        let path = bin.join(name);
+        let url = dir.join("url");
+        std::fs::write(&path, format!("#!/bin/sh\nprintf '%s' \"$1\" > '{0}.tmp'\n/bin/mv '{0}.tmp' '{0}'\nexit {exit}\n", url.display())).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    bin
+}
+
+fn login_command(home: &Path, base: &str, path: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_innotitan"));
+    command
+        .arg("login")
+        .env("INNOTITAN_HOME", home)
+        .env("INNOTITAN_API_BASE", base)
+        .env("PATH", path)
+        .env_remove("INNOTITAN_ACCESS_TOKEN")
+        .env_remove("INNOTITAN_REFRESH_TOKEN")
+        .env_remove("SSH_CONNECTION")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    command
+}
+
+#[tokio::test]
+async fn cli_login_uses_loopback() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let bin = fake_browser(dir.path(), 0);
+    let (base, _) = start_backend(vec![loopback_created("c1"), ok(json!({})), session_reply("cli_a1")]).await;
+    let child = login_command(&home, &base, &bin).spawn().unwrap();
+    let url = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Ok(url) = std::fs::read_to_string(dir.path().join("url")) {
+                return url;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let (port, state) = loopback_target(&url);
+    let page = browse(port, &format!("/callback?code=c&state={state}")).await;
+    assert!(page.contains("登录成功"), "{page}");
+    let output = child.wait_with_output().await.unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(home.join("auth.json")).unwrap()).unwrap();
+    assert_eq!(file["session"]["accessToken"], "cli_a1");
+}
+
+/// `--no-browser`、SSH、浏览器打不开：都走轮询，打印能在别的机器上打开的网址。
+#[tokio::test]
+async fn cli_login_falls_back_to_polling() {
+    for case in ["no-browser", "ssh", "broken"] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let bin = fake_browser(dir.path(), if case == "broken" { 1 } else { 0 });
+        let mut replies = vec![loopback_created("p1")];
+        if case == "broken" {
+            // 先试了回环：取消那个事务，另建一个。
+            replies.extend([ok(json!({})), loopback_created("p2")]);
+        }
+        replies.extend([ok(json!({"phase": "approved", "ticket": "tk"})), session_reply("poll_a1"), ok(json!({}))]);
+        let (base, _) = start_backend(replies).await;
+        let mut command = login_command(&home, &base, &bin);
+        match case {
+            "no-browser" => _ = command.arg("--no-browser"),
+            "ssh" => _ = command.env("SSH_CONNECTION", "1.2.3.4 1 5.6.7.8 22"),
+            _ => {}
+        }
+        let output = tokio::time::timeout(Duration::from_secs(20), command.output()).await.unwrap().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{case}: {stderr}");
+        assert!(stderr.contains("https://cad.example.com/login?request_id=p"), "{case}: {stderr}");
+        let file: Value = serde_json::from_str(&std::fs::read_to_string(home.join("auth.json")).unwrap()).unwrap();
+        assert_eq!(file["session"]["accessToken"], "poll_a1", "{case}");
+    }
 }
 
 fn tool_call(call_id: &str, name: &str, arguments: Value) -> Reply {

@@ -15,7 +15,8 @@
 //! | `turn/start` | [`TurnStartParams`] | [`TurnStartResult`] |
 //! | `turn/interrupt` | [`TurnInterruptParams`] | [`TurnInterruptResult`] |
 //! | `account/read` | 无 | [`AccountReadResult`] |
-//! | `account/login/start` | 无 | [`AccountLoginStartResult`] |
+//! | `account/login/start` | [`AccountLoginStartParams`] | [`AccountLoginStartResult`] |
+//! | `account/login/callback` | [`AccountLoginCallbackParams`] | [`AccountLoginCallbackResult`] |
 //! | `account/login/cancel` | [`AccountLoginCancelParams`] | [`AccountLoginCancelResult`] |
 //! | `account/logout` | 无 | [`AccountLogoutResult`] |
 //! | `account/session` | [`AccountSessionParams`] | [`AccountSessionResult`] |
@@ -49,7 +50,8 @@
 //! 登录由内核做（凭据在 `~/.innotitan/auth.json`，和 `innotitan login` 共用）：`account/login/start`
 //! 返回浏览器网址，客户端打开它；之后服务端推 `account/login/progress`，最后推
 //! `account/login/completed`，成功时再推 `account/updated`。退出登录也推 `account/updated`。
-//! 同一时间只有一次登录，再次 start 会取消上一次。
+//! 同一时间只有一次登录，再次 start 会取消上一次。`mode: callback` 时客户端收到应用协议回调后用
+//! `account/login/callback` 转给内核；不属于这次登录的回调报 `INVALID_PARAMS`，登录接着等。
 //!
 //! 项目文件按对话访问（`threadId` 决定项目目录）。读返回 `revision`，写时带上 `expectedRevision`，
 //! 文件在这之间被改过就报 `FILE_CONFLICT`。正在跑的一轮可能改到这个文件时（渲染目标就是它，
@@ -493,6 +495,45 @@ pub struct AccountReadResult {
     pub pending_login_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "lowercase")]
+pub enum AccountLoginMode {
+    /// 事务轮询模式（默认，适合 CLI）。
+    #[default]
+    Poll,
+    /// 应用协议回调模式（如 `innocad://auth/callback`，适合桌面端直接唤起 SSO）。
+    Callback,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountLoginStartParams {
+    #[serde(default)]
+    #[ts(optional)]
+    pub mode: Option<AccountLoginMode>,
+    /// 优先用内核自己监听的本机回环回调（浏览器和内核在同一台机器上时）；后端不支持或端口
+    /// 被占用时按 `mode` 来。
+    #[serde(default)]
+    #[ts(optional)]
+    pub prefer_loopback: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountLoginCallbackParams {
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountLoginCallbackResult {
+    pub login_id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 #[serde(rename_all = "camelCase")]
@@ -850,7 +891,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("turn/start", "TurnStartParams", "TurnStartResult"),
     ("turn/interrupt", "TurnInterruptParams", "TurnInterruptResult"),
     ("account/read", "Record<string, never>", "AccountReadResult"),
-    ("account/login/start", "Record<string, never>", "AccountLoginStartResult"),
+    ("account/login/start", "AccountLoginStartParams", "AccountLoginStartResult"),
+    ("account/login/callback", "AccountLoginCallbackParams", "AccountLoginCallbackResult"),
     ("account/login/cancel", "AccountLoginCancelParams", "AccountLoginCancelResult"),
     ("account/logout", "Record<string, never>", "AccountLogoutResult"),
     ("account/session", "AccountSessionParams", "AccountSessionResult"),
@@ -887,7 +929,9 @@ pub fn typescript_index() -> String {
         "TurnView", "TurnStartParams", "TurnStartResult", "TurnInterruptParams", "TurnInterruptResult",
         "ToolImage", "ClientCapabilities", "AskQuestion", "AskOption", "AskAnswer", "RequestUserInputParams",
         "RequestUserInputResult", "UserImage", "ValidateStepExportParams", "ValidateStepExportResult",
-        "AccountReadResult", "AccountLoginStartResult", "AccountLoginCancelParams", "AccountLoginCancelResult",
+        "AccountReadResult", "AccountLoginMode", "AccountLoginStartParams", "AccountLoginStartResult",
+        "AccountLoginCallbackParams", "AccountLoginCallbackResult", "AccountLoginCancelParams",
+        "AccountLoginCancelResult",
         "AccountLogoutResult", "AccountLoginProgressNotification", "AccountLoginCompletedNotification",
         "AccountUpdatedNotification", "ProjectFilesListParams", "ProjectFileInfo", "ProjectFilesListResult",
         "ProjectFileReadParams", "ProjectFileReadResult", "ProjectFileWriteParams", "ProjectFileWriteResult",
