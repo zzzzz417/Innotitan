@@ -424,6 +424,12 @@ export async function startKernelStream(args: StreamArgs): Promise<{ fullStream:
     if (request.method !== 'item/tool/requestUserInput' || request.params.threadId !== threadId) return;
     void askUser(request, partId(request.params.itemId), asking.signal);
   });
+  // 内核中途退出时不会再有 turn/* 通知：在这里结束这一轮，收起提问卡片。会话在磁盘上，内核重启后能接着聊。
+  const stopState = desktopBridge().onKernelState((state) => {
+    if (finished || state.status === 'ready') return;
+    asking.abort();
+    end([{ type: 'error', error: turnError('内核意外退出，这一轮中断了。内核会自动重启，稍后可以接着聊。') } as Part]);
+  });
   const interrupt = () => {
     asking.abort();
     void call('turn/interrupt', { threadId }).catch(() => undefined);
@@ -434,6 +440,7 @@ export async function startKernelStream(args: StreamArgs): Promise<{ fullStream:
   function cleanup() {
     stopNotes();
     stopRequests();
+    stopState();
     signal.removeEventListener('abort', interrupt);
   }
 

@@ -55,7 +55,7 @@ pnpm desktop:dist                        # 输出到 apps/desktop/release/
 ```sh
 pnpm type-check
 pnpm test       # 主进程单元测试（假内核）
-pnpm test:e2e   # 假模型服务 + 真内核 + 真 Electron：两次启动，没填密钥的提示、建模、对话保存和恢复
+pnpm test:e2e   # 假模型服务 + 真内核 + 真 Electron：两次启动，没填密钥的提示、建模、对话保存和恢复；再起一次走提问、编译失败、停止、模型报错、内核崩溃
 ```
 
 开发自测：`INNOTITAN_DESKTOP_SMOKE=图片路径`（可加 `_SCRIPT`、`_WAIT`）启动后截图退出；`INNOTITAN_DESKTOP_USER_DATA=目录` 把界面的浏览器存储放到别处。
