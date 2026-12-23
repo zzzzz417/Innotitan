@@ -6,6 +6,7 @@
 > 后端档位、Responses 接口、联网搜索都删了；桌面端不登录，社区、公告、个人模板、反馈、计费入口去掉。模型在使用时选，不写在配置里。协议版本升到 3。
 > 下文涉及登录、档位和后端接口的部分是之前的设计，留作以后接回时参考；对应代码在 `main` 的 `3a0955a`。
 > 渲染接口 `RenderBackend` 改成独立 crate `innotitan-render` 里的 `RenderEngine`，下文的旧名字指的就是它。
+> 命令行不带子命令时进入交互界面（TUI，`crates/innotitan-cli/src/tui/`），直接用内核的 `Runtime`，不经过 app-server。
 > 现状以 [README.md](../README.md) 为准。
 
 ## 1. 目标
