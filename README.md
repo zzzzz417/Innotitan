@@ -147,7 +147,7 @@ printf '%s\n' \
   命令行可以直接写列表里没有的模型 ID。
 - 可选：`maxTokens`（默认 64000）、`effort`（`low` 到 `max`，不写用模型默认）、`thinking` 和 `images`
   （要不要自适应思考、能不能看图；不写时按模型列表里的能力，对所有模型生效）。
-- 没有联网搜索。系统提示词用内置的 `core/system_prompt.md`（取自 CAD 仓库的默认版），不含后台改过的内容。
+- 没有联网搜索。系统提示词用内置的 `core/system_prompt.md`（由 CAD 仓库的默认版改写），不含后台改过的内容。
 - 旧版文件里的 `origin`、`tokenSource`、`session` 和 `anthropic.model` 不再使用，留着也不影响。
 
 `settings.json` 只有一项，不写时自动找：

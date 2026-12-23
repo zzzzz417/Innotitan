@@ -17,10 +17,24 @@ pub const MIN_PART_LAYOUT_GAP: f64 = 5.0;
 const BUILD_PLATE_TOLERANCE: f64 = 0.01;
 
 pub const GUIDANCE: &str = r#"Multi-part modeling policy:
-- When a physical design has 2 or more detachable parts, declare exactly one top-level dropdown preceded by // @studio {"role":"model_mode"}: model_mode = "assembly"; // [assembly, parts]. Do not add it to single-part models.
-- Put every physical part in its own module. Assembly mode positions the finished product; parts mode places every part independently on Z=0, watertight, non-manifold-free, with at least 5 model units of bounding-box clearance.
+- Prefer an assembly of separate parts for a complex object: one whose real counterpart is built from several pieces, has moving, removable or replaceable parts, holds internal components, or cannot be printed well in one piece (an enclosure with a lid, a case with panels, a machine, a vehicle, furniture with drawers). Split where the real product would be split, and give every part a reason: function, access, motion or printability. Keep a simple object, or one the user wants in one piece, as a single part.
+- When a physical design has 2 or more detachable parts, declare exactly one output control before all modules, as these three lines. Do not add it to single-part models.
+  /* [Output] */
+  // @studio {"role":"model_mode","label":{"zh-CN":"输出模式","en":"Output mode"},"optionLabels":{"assembly":{"zh-CN":"装配模式","en":"Assembly"},"parts":{"zh-CN":"拆件模式","en":"Parts"}}}
+  model_mode = "assembly"; // [assembly:Assembly, parts:Parts]
+- Put every physical part in its own module with its complete real geometry, in its own local frame. Both branches must call these same modules and differ only in translate/rotate and color. Never write simplified stand-ins (such as plain cubes) for parts mode: that passes the layout check but gives the user parts they cannot use.
+- Design how the parts connect: seats, screw bosses, tabs and slots, rails, pins or snap fits. Derive both sides of a joint from the same parameters plus a clearance. In the assembly every part must rest on or engage another part; nothing floats.
+- Give each part a distinct color() in the assembly branch so the user can tell the parts apart. Pattern:
+  if (model_mode == "assembly") {
+      color("SteelBlue") base();
+      color("Orange") translate([0, 0, base_height]) lid();
+  } else {
+      base();
+      translate([width + 10, 0, lid_height]) rotate([180, 0, 0]) lid();
+  }
+- Assembly mode positions the finished product; parts mode places every part independently on Z=0, watertight, free of non-manifold edges, with at least 5 model units of bounding-box clearance. Do not connect parts with hidden bridges or merge them into one shell.
 - Model each moving part in its own local frame with its joint axis through the origin (for example a hinge along X through [0,0,0]). Assembly placement then reduces to translate to the joint, then rotate, and chained parts nest the next joint inside that transform instead of accumulating hand-computed offsets.
-- Before completion, inspect_geometry with model_mode="assembly" and model_mode="parts" (request both in the same step, together with any views you need). The parts-mode result must explicitly PASS; fix and repeat if it fails. In assembly mode, a warning that a shell's surface stays far from every other shell means that part is detached from its joint: fix its placement transform."#;
+- Before completion, inspect_geometry with model_mode="assembly" and model_mode="parts" (request both in the same step, together with any views you need). The parts-mode result must explicitly PASS; fix and repeat if it fails. In assembly mode, a warning that a shell's surface stays far from every other shell means that part is detached from its joint: fix its placement transform. Parts that touch in the assembly may be reported as one shell, and the closed space inside a lidded box as an internal void; both are expected there. Judge each part's own solidity in parts mode."#;
 
 /// 一个 `model_mode` 参数。
 #[derive(Debug, Clone, PartialEq)]

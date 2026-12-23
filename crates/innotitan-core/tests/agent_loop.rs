@@ -131,7 +131,7 @@ async fn full_turn_writes_model_and_reports_geometry() {
     assert_eq!(first.header("x-api-key"), Some("sk-test"));
     assert_eq!(first.header("authorization"), None);
     assert_eq!(first.body["model"], "test-model");
-    assert!(system(&first.body).starts_with("## OpenSCAD Code Generator"));
+    assert!(system(&first.body).starts_with(include_str!("../src/system_prompt.md").trim_end()));
     assert!(system(&first.body).contains("Available tools for this turn: get_project_context"));
     let user = texts(&first.body);
     assert_eq!(user[0], "做一个 10mm 的立方体");
@@ -390,7 +390,7 @@ async fn optional_tools_follow_capabilities() {
     }
     assert!(names.iter().any(|n| n == "update_design_state"));
     let dynamic = system(&requests[0].body);
-    assert!(dynamic.contains("Image evidence tools are unavailable for this model tier."));
+    assert!(dynamic.contains("Image evidence tools are unavailable for this model."));
     assert!(!dynamic.contains("Clarification:"));
 }
 

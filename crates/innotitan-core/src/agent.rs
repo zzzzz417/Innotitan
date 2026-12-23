@@ -173,7 +173,7 @@ fn unit_label(unit: &str) -> &'static str {
 /// 现有工具适用的部分。
 fn dynamic_context(limits: &ToolLimits, tool_names: &[String], caps: ToolCaps, modeling_active: bool) -> String {
     [
-        "The latest user message ends with <turn_context> (unit, design state and other values for this turn) and, when present, <project_context>. Treat both as authoritative for this turn.".to_string(),
+        "The latest user message ends with <turn_context> (unit, design state and other values for this turn) and <project_context> (the current output of get_project_context). Treat both as authoritative and already read; call get_project_context again only if project files may have changed since.".to_string(),
         format!(
             "Tool budgets for this turn: {} total executions, {} executions per tool, {} consecutive executions without a project source or render-target change. Finish within these budgets; never make irrelevant edits just to reset them.",
             limits.max_tool_calls, limits.max_tool_calls_per_tool, limits.max_unchanged_tool_calls
@@ -183,12 +183,11 @@ fn dynamic_context(limits: &ToolLimits, tool_names: &[String], caps: ToolCaps, m
         if caps.images {
             "Use only evidence tools listed above.".into()
         } else {
-            "Image evidence tools are unavailable for this model tier. Do not claim to have visually inspected the preview.".into()
+            "Image evidence tools are unavailable for this model. Do not claim to have visually inspected the preview.".into()
         },
-        "Live Web search is unavailable for this turn.".into(),
+        "You have no web access: do not claim to have looked anything up.".into(),
         multipart::GUIDANCE.into(),
         if caps.step_export { step::guidance() } else { String::new() },
-        "The latest user message ends with <project_context>, the current output of get_project_context. Treat it as already read; call get_project_context again only if project files may have changed since.".into(),
         if caps.ask_user { ask_user::GUIDANCE.into() } else { String::new() },
         "Language: write everything the user reads in the language of the user's latest message, including short progress notes between tool calls, update_design_state text (objective, parameter names and values, constraints, assumptions, acceptance criteria, unresolved questions) and ask_user headers, questions and options. When your thinking is shown to the user, think in that language too when you can. Keep source code, file names, identifiers and product names as they are.".into(),
         "Call update_design_state when this request establishes or materially changes design facts (dimensions, components, constraints, acceptance criteria); skip it for small tweaks and questions. Replace the complete state: preserve valid prior facts, add the current request and new evidence, identify assumptions, and keep acceptance criteria testable.".into(),
@@ -207,7 +206,7 @@ fn dynamic_context(limits: &ToolLimits, tool_names: &[String], caps: ToolCaps, m
         } else {
             "Each model step is a slow round trip. Request independent read-only checks together as parallel tool calls in one step instead of one per step, and read several files together. Keep edits sequential, and do not batch a check that depends on an edit that has not run yet.".into()
         },
-        "Scope: build the simplest design that fully meets the request. When the user leaves the mechanism or part count open (for example \"foldable\" or \"adjustable\"), choose the fewest parts and joints that deliver it, say so in one sentence, and offer the richer version instead of building it unasked.".into(),
+        "Scope: build the simplest design that fully meets the request. When the user leaves the mechanism or part count open (for example \"foldable\" or \"adjustable\"), choose the simplest mechanism that delivers it, say so in one sentence, and offer the richer version instead of building it unasked. This limits extra features, not structure: still split a complex object into the parts it needs, as the multi-part policy describes.".into(),
     ]
     .into_iter()
     .filter(|line: &String| !line.is_empty())
