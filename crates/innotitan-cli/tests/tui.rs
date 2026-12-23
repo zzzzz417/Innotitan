@@ -1,0 +1,352 @@
+//! 交互界面的端到端测试：在伪终端里启动真的 `innotitan`，按键操作，用终端模拟器看屏幕。
+//! 模型服务和 OpenSCAD 都是假的。
+
+#![cfg(unix)]
+
+use std::io::{Read, Write};
+use std::num::NonZero;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use serde_json::json;
+
+#[path = "../../innotitan-core/tests/common/mod.rs"]
+mod common;
+use common::{Reply, answer, call, start_model, texts, tool_output};
+
+const CTRL_C: &str = "\x03";
+const ESC: &str = "\x1b";
+const DOWN: &str = "\x1b[B";
+const PAGE_DOWN: &str = "\x1b[6~";
+const WHEEL_UP: &str = "\x1b[<64;5;5M";
+
+fn cells(count: u16) -> NonZero<u16> {
+    NonZero::new(count).unwrap()
+}
+
+struct Terminal {
+    child: Box<dyn Child + Send + Sync>,
+    master: Box<dyn MasterPty + Send>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    parser: Arc<Mutex<vt100::Parser>>,
+}
+
+impl Terminal {
+    fn start(dir: &Path, args: &[&str]) -> Self {
+        let size = PtySize { rows: 30, cols: 80, pixel_width: 0, pixel_height: 0 };
+        let pair = native_pty_system().openpty(size).unwrap();
+        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_innotitan"));
+        command.cwd(dir.join("project"));
+        command.args(args);
+        command.env("INNOTITAN_HOME", dir.join("home"));
+        command.env("OPENSCAD_BIN", dir.join("openscad"));
+        command.env("TERM", "xterm-256color");
+        // 找不到看图程序，`/shot` 就不会真的弹出窗口。
+        command.env("PATH", "");
+        let child = pair.slave.spawn_command(command).unwrap();
+        let parser = Arc::new(Mutex::new(vt100::Parser::new(cells(30), cells(80), 1000)));
+        let writer = Arc::new(Mutex::new(pair.master.take_writer().unwrap()));
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        std::thread::spawn({
+            let (parser, writer) = (parser.clone(), writer.clone());
+            move || {
+                let mut buffer = [0; 4096];
+                while let Ok(count @ 1..) = reader.read(&mut buffer) {
+                    parser.lock().unwrap().process(&buffer[..count]);
+                    // 回答“支不支持键盘增强”的查询，不然程序要等到超时。
+                    if buffer[..count].windows(3).any(|w| w == b"\x1b[c") {
+                        writer.lock().unwrap().write_all(b"\x1b[?62c").unwrap();
+                    }
+                }
+            }
+        });
+        Self { child, master: pair.master, writer, parser }
+    }
+
+    fn send(&self, keys: &str) {
+        self.writer.lock().unwrap().write_all(keys.as_bytes()).unwrap();
+    }
+
+    fn screen(&self) -> String {
+        self.parser.lock().unwrap().screen().contents()
+    }
+
+    fn wait(&self, what: &str, ready: impl Fn(&str) -> bool) -> String {
+        let started = Instant::now();
+        loop {
+            let screen = self.screen();
+            if ready(&screen) {
+                return screen;
+            }
+            assert!(started.elapsed() < Duration::from_secs(15), "没等到「{what}」：\n{screen}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn see(&self, text: &str) -> String {
+        self.wait(text, |screen| screen.contains(text))
+    }
+
+    /// 输入一段话，等它显示出来再回车。
+    fn say(&self, text: &str) {
+        self.send(text);
+        self.see(text);
+        self.send("\r");
+    }
+
+    fn quit(mut self) -> String {
+        self.send(CTRL_C);
+        self.see("再按一次 Ctrl+C 退出");
+        self.send(CTRL_C);
+        let started = Instant::now();
+        while self.child.try_wait().unwrap().is_none() {
+            assert!(started.elapsed() < Duration::from_secs(15), "没有退出：\n{}", self.screen());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(self.child.wait().unwrap().success());
+        std::thread::sleep(Duration::from_millis(100));
+        self.screen()
+    }
+}
+
+async fn setup(replies: Vec<Reply>) -> (tempfile::TempDir, Arc<Mutex<Vec<common::Recorded>>>) {
+    let (base, requests) = start_model(replies).await;
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["home", "project"] {
+        std::fs::create_dir(dir.path().join(name)).unwrap();
+    }
+    let auth = json!({"anthropic": {"baseUrl": base, "apiKey": "sk-test"}});
+    std::fs::write(dir.path().join("home/auth.json"), auth.to_string()).unwrap();
+    std::fs::write(dir.path().join("project/main.scad"), "size = 20;\ncube(size);\n").unwrap();
+    let openscad = dir.path().join("openscad");
+    let mesh = "OFF\\n4 4 0\\n0 0 0\\n9 0 0\\n0 9 0\\n0 0 9\\n3 0 2 1\\n3 0 1 3\\n3 0 3 2\\n3 1 2 3\\n";
+    std::fs::write(&openscad, format!("#!/bin/sh\nprintf '{mesh}' > \"$3\"\n")).unwrap();
+    std::fs::set_permissions(&openscad, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (dir, requests)
+}
+
+fn question() -> Reply {
+    let input = json!({"questions": [{
+        "header": "尺寸", "question": "外形多大？",
+        "options": [{"label": "100×60", "recommended": true}, {"label": "80×50"}]
+    }]});
+    call("ask_1", "ask_user", input)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn edits_a_model_and_resumes_the_session() {
+    let edit = json!({"file_path": "main.scad", "old_string": "size = 20;", "new_string": "size = 30;"});
+    let (dir, requests) = setup(vec![
+        call("edit_1", "apply_edit", edit),
+        answer("改好了，边长 **30** mm。"),
+        answer("还是 30。"),
+    ])
+    .await;
+
+    let terminal = Terminal::start(dir.path(), &[]);
+    terminal.see("描述想做的模型");
+    terminal.say("改成 30mm");
+    let screen = terminal.see("完成 · 2 步");
+    for text in ["› 改成 30mm", "● 修改 main.scad", "- size = 20;", "+ size = 30;", "改好了，边长 30 mm。"] {
+        assert!(screen.contains(text), "缺少 {text}：\n{screen}");
+    }
+    assert_eq!(std::fs::read_to_string(dir.path().join("project/main.scad")).unwrap(), "size = 30;\ncube(size);\n");
+
+    // 内置命令不发给模型。
+    terminal.say("/render");
+    terminal.see("Bounding box: 9 × 9 × 9");
+    terminal.say("/shot 30 20");
+    terminal.see("shot.png");
+    assert!(std::fs::read(dir.path().join("project/.innotitan/shot.png")).unwrap().starts_with(b"\x89PNG"));
+    let screen = terminal.quit();
+    assert!(screen.contains("继续这段对话：innotitan --resume"), "{screen}");
+    // 全屏界面收起来了，终端原来的内容还在。
+    assert!(!screen.contains("改好了") && screen.contains("已创建默认配置"), "{screen}");
+
+    let terminal = Terminal::start(dir.path(), &["--resume"]);
+    let screen = terminal.see("已有 1 轮");
+    assert!(screen.contains("› 改成 30mm") && screen.contains("+ size = 30;"), "{screen}");
+    terminal.say("现在多大");
+    terminal.see("还是 30。");
+    terminal.quit();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(texts(&requests[2].body).iter().any(|text| text.contains("改成 30mm")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn answers_questions_and_interrupts() {
+    let (dir, requests) = setup(vec![question(), answer("按 80×50 做。"), question(), answer("收到。")]).await;
+    let terminal = Terminal::start(dir.path(), &[]);
+    terminal.see("描述想做的模型");
+
+    // 换模型。
+    terminal.say("/model");
+    terminal.see("选择模型");
+    terminal.send(DOWN);
+    terminal.send("\r");
+    terminal.see("之后用 blind-model");
+
+    // 选第二项。
+    terminal.say("做个盒子");
+    terminal.see("外形多大？");
+    terminal.send("2");
+    let screen = terminal.see("按 80×50 做。");
+    assert!(screen.contains("? 尺寸：80×50"), "{screen}");
+
+    // 提问时中断，再接着说。
+    terminal.see("完成 · 2 步");
+    terminal.say("再做一个");
+    terminal.wait("第二次提问", |screen| screen.contains("Esc 中断") && screen.contains("外形多大？"));
+    terminal.send(ESC);
+    terminal.see("已中断");
+    terminal.say("算了");
+    terminal.see("收到。");
+    terminal.quit();
+
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[0].body["model"], "blind-model");
+    assert!(tool_output(&requests[1].body, "ask_1").contains("80×50"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn edits_multiline_input_and_survives_resizing() {
+    let (dir, requests) = setup(vec![answer("好。")]).await;
+    let terminal = Terminal::start(dir.path(), &[]);
+    terminal.see("描述想做的模型");
+
+    // 粘贴多行不会直接发出去；@ 补全文件名。
+    terminal.send("\x1b[200~第一行\n第二行\x1b[201~");
+    terminal.see("第二行");
+    terminal.send(" @mai");
+    terminal.see("› main.scad");
+    terminal.send("\t");
+    terminal.see("第二行 main.scad");
+
+    for (rows, cols) in [(30, 50), (12, 90)] {
+        terminal.parser.lock().unwrap().screen_mut().set_size(cells(rows), cells(cols));
+        terminal.master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).unwrap();
+        let rule = "─".repeat(usize::from(cols) - 1);
+        terminal.wait("新宽度的输入框", |screen| {
+            // 输入框固定在最下面。
+            let lines: Vec<&str> = screen.lines().map(str::trim_end).collect();
+            lines.iter().filter(|line| **line == rule).count() == 2 && lines[usize::from(rows) - 2] == rule
+        });
+    }
+    terminal.send("\r");
+    terminal.see("好。");
+    terminal.see("完成 · 1 步");
+    terminal.quit();
+    let requests = requests.lock().unwrap();
+    assert!(texts(&requests[0].body).iter().any(|text| text.contains("第一行\n第二行 main.scad")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn folds_long_pastes_and_attaches_dropped_images() {
+    let (dir, requests) = setup(vec![answer("看到了。")]).await;
+    // 1×1 的 PNG。
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let path = dir.path().join("ref.png");
+    std::fs::write(&path, base64::engine::general_purpose::STANDARD.decode(png).unwrap()).unwrap();
+    let terminal = Terminal::start(dir.path(), &[]);
+    terminal.see("描述想做的模型");
+
+    let long: Vec<String> = (1..=40).map(|n| format!("尺寸{n}")).collect();
+    terminal.send(&format!("\x1b[200~{}\x1b[201~", long.join("\r")));
+    let screen = terminal.see("[粘贴 #1，40 行]");
+    assert!(!screen.contains("尺寸40"), "{screen}");
+    terminal.send(&format!("\x1b[200~{}\x1b[201~", path.display()));
+    terminal.see("图片 ref.png");
+    terminal.send(" 照着做");
+    terminal.see("行] 照着做");
+    terminal.send("\r");
+    let screen = terminal.see("看到了。");
+    assert!(screen.contains("› 尺寸1") && screen.contains("…另 30 行") && screen.contains("附 1 张参考图"), "{screen}");
+    // 翻历史拿回来的还是折叠的。
+    terminal.send("\x1b[A");
+    terminal.see("› [粘贴 #1，40 行] 照着做");
+    // 输入框不为空时，第一次 Ctrl+C 只清空它。
+    terminal.send("\x03");
+    terminal.see("描述想做的模型");
+    terminal.quit();
+
+    let body = &requests.lock().unwrap()[0].body;
+    assert!(texts(body).iter().any(|text| text.contains(&format!("{} 照着做", long.join("\n")))));
+    assert!(common::blocks(body).iter().any(|block| block["type"] == "image"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scrolls_through_the_transcript() {
+    let long: Vec<String> = (1..=60).map(|n| format!("第{n}行")).collect();
+    let (dir, _) = setup(vec![answer(&long.join("\n")), answer("新的回答。")]).await;
+    let terminal = Terminal::start(dir.path(), &[]);
+    terminal.see("描述想做的模型");
+    terminal.say("说长一点");
+    let screen = terminal.see("完成 · 1 步");
+    assert!(screen.contains("第60行") && !screen.contains("第1行"), "{screen}");
+
+    // 滚轮往上翻到头，输入框还在底部。
+    for _ in 0..30 {
+        terminal.send(WHEEL_UP);
+    }
+    let screen = terminal.see("› 说长一点");
+    assert!(screen.contains("第1行") && screen.contains("下面还有") && screen.contains("描述想做的模型"), "{screen}");
+    terminal.send(PAGE_DOWN);
+    let screen = terminal.wait("下一页", |screen| !screen.contains("› 说长一点"));
+    assert!(screen.contains("下面还有"), "{screen}");
+
+    // 发消息回到最新。
+    terminal.say("继续");
+    let screen = terminal.see("新的回答。");
+    assert!(!screen.contains("下面还有"), "{screen}");
+    terminal.quit();
+}
+
+/// 一轮进行中退出：先中断，会话照样存下来。
+#[tokio::test(flavor = "multi_thread")]
+async fn quitting_mid_turn_saves_the_session() {
+    let (dir, _) = setup(vec![question()]).await;
+    let terminal = Terminal::start(dir.path(), &[]);
+    terminal.see("描述想做的模型");
+    terminal.say("做个盒子");
+    terminal.see("外形多大？");
+    let screen = terminal.quit();
+    assert!(screen.contains("innotitan --resume"), "{screen}");
+    let terminal = Terminal::start(dir.path(), &["--resume"]);
+    let screen = terminal.see("已有 1 轮");
+    assert!(screen.contains("› 做个盒子") && screen.contains("已中断"), "{screen}");
+    terminal.quit();
+}
+
+/// 当前目录没有模型时先问，不答应就什么都不建。
+#[tokio::test(flavor = "multi_thread")]
+async fn asks_before_creating_a_project_in_place() {
+    let (dir, _) = setup(vec![]).await;
+    let model = dir.path().join("project/main.scad");
+    std::fs::remove_file(&model).unwrap();
+    let mut terminal = Terminal::start(dir.path(), &[]);
+    terminal.see("[y/N]");
+    terminal.send("\r");
+    terminal.see("没有改动");
+    assert!(!terminal.child.wait().unwrap().success());
+    assert!(!model.exists());
+
+    let terminal = Terminal::start(dir.path(), &[]);
+    terminal.see("[y/N]");
+    terminal.send("y\r");
+    terminal.see("描述想做的模型");
+    assert!(model.exists());
+    terminal.quit();
+}
+
+#[test]
+fn refuses_to_run_without_a_terminal() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_innotitan")).output().unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("要在终端里运行"));
+}

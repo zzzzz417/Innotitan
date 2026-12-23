@@ -5,6 +5,7 @@ mod exec;
 mod info;
 mod printer;
 mod sessions;
+mod tui;
 
 use std::path::PathBuf;
 
@@ -12,10 +13,17 @@ use clap::{Parser, Subcommand};
 use innotitan_core::VERSION;
 
 #[derive(Parser)]
-#[command(name = "innotitan", version = VERSION, about = "InnoCAD Agent 内核")]
+#[command(
+    name = "innotitan",
+    version = VERSION,
+    about = "InnoCAD Agent 内核。不带子命令时进入交互界面",
+    args_conflicts_with_subcommands = true
+)]
 struct Cli {
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
+    #[command(flatten)]
+    tui: tui::TuiArgs,
 }
 
 #[derive(Subcommand)]
@@ -81,7 +89,10 @@ enum SessionsAction {
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
-    let result = match cli.command {
+    let Some(command) = cli.command else {
+        finish(tui::run(cli.tui).await)
+    };
+    finish(match command {
         Command::Exec { prompt, project, resume, model, images, json } => {
             exec::run(exec::ExecArgs { prompt, project, resume, model, images, json }).await
         }
@@ -91,7 +102,10 @@ async fn main() {
         Command::Render { project, shot } => info::render(project, shot).await,
         Command::Models => info::models().await,
         Command::Config => info::show_config(),
-    };
+    })
+}
+
+fn finish(result: anyhow::Result<i32>) -> ! {
     match result {
         Ok(code) => std::process::exit(code),
         Err(error) => {

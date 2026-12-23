@@ -99,7 +99,7 @@ pub async fn run(args: ExecArgs) -> Result<i32> {
 }
 
 /// 读一张参考图；格式按扩展名。
-fn read_image(path: &Path) -> Result<ReferenceImage> {
+pub fn read_image(path: &Path) -> Result<ReferenceImage> {
     let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
     let media_type = match extension.as_str() {
         "png" => "image/png",
