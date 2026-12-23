@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::{ToolOutput, Toolbox};
 use crate::render::{Camera, PresetView, RenderInput, SectionCut, View};
-use crate::responses::{FunctionTool, ImageData};
+use crate::model::{FunctionTool, ImageData};
 
 pub const SCREENSHOT: &str = "get_preview_screenshot";
 pub const ORTHOGRAPHIC: &str = "get_orthographic_views";

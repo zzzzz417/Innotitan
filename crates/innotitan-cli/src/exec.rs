@@ -11,21 +11,19 @@ use innotitan_core::tools::reference::ReferenceImage;
 use serde_json::json;
 
 use crate::ask::TerminalPrompter;
-use crate::common::{ApiArgs, cancel_on_ctrl_c, load_config, runtime};
+use crate::common::{cancel_on_ctrl_c, load_config, runtime};
 use crate::printer::Printer;
 
 pub struct ExecArgs {
     pub prompt: String,
     pub project: PathBuf,
-    pub tier: Option<String>,
     pub resume: Option<String>,
     pub images: Vec<PathBuf>,
     pub json: bool,
-    pub api: ApiArgs,
 }
 
 pub async fn run(args: ExecArgs) -> Result<i32> {
-    let ExecArgs { prompt, project, tier, resume, images, json, api } = args;
+    let ExecArgs { prompt, project, resume, images, json } = args;
     let images = images.iter().map(|path| read_image(path)).collect::<Result<Vec<_>>>()?;
     // 提示词从标准输入读时，标准输入不能再用来回答提问。
     let interactive = !json && prompt != "-";
@@ -40,13 +38,10 @@ pub async fn run(args: ExecArgs) -> Result<i32> {
         bail!("提示词为空");
     }
 
-    // 恢复会话时，只有命令行明确给的档位才覆盖上次的档位；settings.json 里的默认档位不算。
-    let config = load_config(api, tier.clone())?;
-    let default_tier = config.tier.clone();
-    let runtime = runtime(config).await?;
+    let runtime = runtime(&load_config()?, None)?;
     let mut thread = match &resume {
-        Some(query) => runtime.resume_thread(query, Some(&project), tier.as_deref())?,
-        None => runtime.start_thread(&project, default_tier.as_deref(), None)?,
+        Some(query) => runtime.resume_thread(query, Some(&project))?,
+        None => runtime.start_thread(&project, None)?,
     };
 
     if let Err(message) = thread.agent.check_images(&images) {
@@ -79,10 +74,10 @@ pub async fn run(args: ExecArgs) -> Result<i32> {
             String::new()
         };
         eprintln!(
-            "项目 {}，渲染目标 {}，档位 {}{resumed}",
+            "项目 {}，渲染目标 {}，模型 {}{resumed}",
             project.root().display(),
             project.render_target().unwrap_or("（无）"),
-            thread.tier.code
+            thread.tier.label
         );
     }
 

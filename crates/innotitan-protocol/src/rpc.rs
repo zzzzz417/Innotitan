@@ -10,16 +10,9 @@
 //! | `thread/start` | [`ThreadStartParams`] | [`ThreadResult`] |
 //! | `thread/resume` | [`ThreadResumeParams`] | [`ThreadResumeResult`] |
 //! | `thread/list` | [`ThreadListParams`] | [`ThreadListResult`] |
-//! | `thread/setTier` | [`ThreadSetTierParams`] | [`ThreadResult`] |
 //! | `thread/delete` | [`ThreadDeleteParams`] | [`ThreadDeleteResult`] |
 //! | `turn/start` | [`TurnStartParams`] | [`TurnStartResult`] |
 //! | `turn/interrupt` | [`TurnInterruptParams`] | [`TurnInterruptResult`] |
-//! | `account/read` | 无 | [`AccountReadResult`] |
-//! | `account/login/start` | [`AccountLoginStartParams`] | [`AccountLoginStartResult`] |
-//! | `account/login/callback` | [`AccountLoginCallbackParams`] | [`AccountLoginCallbackResult`] |
-//! | `account/login/cancel` | [`AccountLoginCancelParams`] | [`AccountLoginCancelResult`] |
-//! | `account/logout` | 无 | [`AccountLogoutResult`] |
-//! | `account/session` | [`AccountSessionParams`] | [`AccountSessionResult`] |
 //! | `project/files/list` | [`ProjectFilesListParams`] | [`ProjectFilesListResult`] |
 //! | `project/files/read` | [`ProjectFileReadParams`] | [`ProjectFileReadResult`] |
 //! | `project/files/write` | [`ProjectFileWriteParams`] | [`ProjectFileWriteResult`] |
@@ -47,12 +40,6 @@
 //! 这时这一轮停在 `ask_user` 工具调用上等回答。回错误等于用户跳过所有问题；要停下这一轮用
 //! `turn/interrupt`。这一轮被中断时请求作废，客户端在对应条目的 `item/completed` 到来时关掉提问界面。
 //!
-//! 登录由内核做（凭据在 `~/.innotitan/auth.json`，和 `innotitan login` 共用）：`account/login/start`
-//! 返回浏览器网址，客户端打开它；之后服务端推 `account/login/progress`，最后推
-//! `account/login/completed`，成功时再推 `account/updated`。退出登录也推 `account/updated`。
-//! 同一时间只有一次登录，再次 start 会取消上一次。`mode: callback` 时客户端收到应用协议回调后用
-//! `account/login/callback` 转给内核；不属于这次登录的回调报 `INVALID_PARAMS`，登录接着等。
-//!
 //! 项目文件按对话访问（`threadId` 决定项目目录）。读返回 `revision`，写时带上 `expectedRevision`，
 //! 文件在这之间被改过就报 `FILE_CONFLICT`。正在跑的一轮可能改到这个文件时（渲染目标就是它，
 //! 或那段对话没有渲染目标）写会报 `PROJECT_BUSY`。模型改了文件、
@@ -74,7 +61,7 @@ use crate::{AskAnswer, AskQuestion, Item, TurnStatus, Usage};
 pub const JSONRPC_VERSION: &str = "2.0";
 
 /// app-server 协议版本。不兼容的改动（改名、删字段、改语义）时加一；只加可选字段或新方法不变。
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// 请求 ID：数字或字符串，响应原样带回。
 pub type RequestId = Value;
@@ -256,21 +243,11 @@ pub struct ServerInfo {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 #[serde(rename_all = "camelCase")]
-pub struct UserInfo {
-    pub user_id: String,
-    pub username: String,
-    pub nickname: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
-#[serde(rename_all = "camelCase")]
 pub struct TierInfo {
     pub code: String,
     pub label: String,
     pub description: String,
     pub supports_images: bool,
-    pub supports_web_search: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -288,9 +265,6 @@ pub struct InitializeResult {
     pub server_info: ServerInfo,
     /// 服务端的协议版本。
     pub protocol_version: u32,
-    pub api_base: String,
-    /// 匿名时为 null。
-    pub user: Option<UserInfo>,
     pub tiers: Vec<TierInfo>,
     pub default_tier: Option<String>,
     /// 渲染器说明（例如 OpenSCAD 路径）；找不到时为 null，编辑会被拒绝。
@@ -312,10 +286,6 @@ pub struct ThreadInfo {
 #[serde(rename_all = "camelCase")]
 pub struct ThreadStartParams {
     pub project_root: String,
-    /// 档位代码；不给用后端默认档位。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub tier: Option<String>,
     /// 这段对话的渲染目标（项目内相对路径）。一个目录里有多个入口文件、各对话各改一个时给；
     /// 不给用项目的默认目标。只对这段对话生效，不改项目默认值。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -339,10 +309,6 @@ pub struct ThreadResumeParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub project_root: Option<String>,
-    /// 不给沿用上次的档位。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub tier: Option<String>,
 }
 
 /// 已保存的一轮，给客户端恢复界面。
@@ -424,14 +390,6 @@ pub struct ThreadDeleteResult {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 #[serde(rename_all = "camelCase")]
-pub struct ThreadSetTierParams {
-    pub thread_id: String,
-    pub tier: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
-#[serde(rename_all = "camelCase")]
 pub struct TurnStartParams {
     pub thread_id: String,
     pub text: String,
@@ -482,121 +440,6 @@ pub struct TurnInterruptParams {
 pub struct TurnInterruptResult {
     /// 有一轮正在跑并已通知中断；它随后以 `turn/interrupted` 结束。
     pub interrupted: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountReadResult {
-    /// 有可用的凭据（令牌可能来自环境变量，这时没有用户信息）。
-    pub logged_in: bool,
-    pub user: Option<UserInfo>,
-    /// 正在进行的登录。
-    pub pending_login_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
-#[serde(rename_all = "lowercase")]
-pub enum AccountLoginMode {
-    /// 事务轮询模式（默认，适合 CLI）。
-    #[default]
-    Poll,
-    /// 应用协议回调模式（如 `innocad://auth/callback`，适合桌面端直接唤起 SSO）。
-    Callback,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountLoginStartParams {
-    #[serde(default)]
-    #[ts(optional)]
-    pub mode: Option<AccountLoginMode>,
-    /// 优先用内核自己监听的本机回环回调（浏览器和内核在同一台机器上时）；后端不支持或端口
-    /// 被占用时按 `mode` 来。
-    #[serde(default)]
-    #[ts(optional)]
-    pub prefer_loopback: Option<bool>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountLoginCallbackParams {
-    pub url: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountLoginCallbackResult {
-    pub login_id: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountLoginStartResult {
-    pub login_id: String,
-    /// 客户端用系统浏览器打开。
-    pub browser_url: String,
-    /// 登录请求的过期时间，Unix 毫秒。
-    pub expires_at: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountLoginCancelParams {
-    pub login_id: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountLoginCancelResult {
-    /// 这次登录还在进行并已取消；随后推 `account/login/completed`（`success: false`）。
-    pub cancelled: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountSessionParams {
-    /// 被后端拒绝（401）的访问令牌：和当前令牌相同时先刷新一次。不给时只在快过期时刷新。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub rejected_access_token: Option<String>,
-}
-
-/// 给界面直接调后端接口用的访问令牌。刷新令牌只留在内核里。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
-#[serde(rename_all = "camelCase")]
-pub struct AccessSession {
-    pub access_token: String,
-    /// 过期时间，Unix 毫秒；不知道时为 0。
-    pub access_token_expire_at: u64,
-    pub user: UserInfo,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountSessionResult {
-    /// 没登录、只有环境变量里的令牌（没有用户信息）或刷新被拒绝时为 null。
-    pub session: Option<AccessSession>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountLogoutResult {
-    /// 原来是登录状态。
-    pub was_logged_in: bool,
-    /// 后端注销成功；失败时本地凭据照样清掉。
-    pub backend_notified: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -694,41 +537,6 @@ pub struct ProjectFilesChangedNotification {
     /// 新建或内容变了的文件。
     pub changed: Vec<String>,
     pub removed: Vec<String>,
-}
-
-pub const ACCOUNT_LOGIN_PROGRESS: &str = "account/login/progress";
-pub const ACCOUNT_LOGIN_COMPLETED: &str = "account/login/completed";
-pub const ACCOUNT_UPDATED: &str = "account/updated";
-
-/// `account/login/progress`：登录状态变了。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountLoginProgressNotification {
-    pub login_id: String,
-    /// 后端的阶段：`pending`、`authenticating`、`exchanging`、`approved`……
-    pub phase: String,
-}
-
-/// `account/login/completed`：登录结束。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountLoginCompletedNotification {
-    pub login_id: String,
-    pub success: bool,
-    /// 失败原因；取消时也有。
-    pub error: Option<String>,
-    pub user: Option<UserInfo>,
-}
-
-/// `account/updated`：登录或退出后账号变了。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountUpdatedNotification {
-    pub logged_in: bool,
-    pub user: Option<UserInfo>,
 }
 
 pub const REQUEST_USER_INPUT: &str = "item/tool/requestUserInput";
@@ -886,16 +694,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("thread/start", "ThreadStartParams", "ThreadResult"),
     ("thread/resume", "ThreadResumeParams", "ThreadResumeResult"),
     ("thread/list", "ThreadListParams", "ThreadListResult"),
-    ("thread/setTier", "ThreadSetTierParams", "ThreadResult"),
     ("thread/delete", "ThreadDeleteParams", "ThreadDeleteResult"),
     ("turn/start", "TurnStartParams", "TurnStartResult"),
     ("turn/interrupt", "TurnInterruptParams", "TurnInterruptResult"),
-    ("account/read", "Record<string, never>", "AccountReadResult"),
-    ("account/login/start", "AccountLoginStartParams", "AccountLoginStartResult"),
-    ("account/login/callback", "AccountLoginCallbackParams", "AccountLoginCallbackResult"),
-    ("account/login/cancel", "AccountLoginCancelParams", "AccountLoginCancelResult"),
-    ("account/logout", "Record<string, never>", "AccountLogoutResult"),
-    ("account/session", "AccountSessionParams", "AccountSessionResult"),
     ("project/files/list", "ProjectFilesListParams", "ProjectFilesListResult"),
     ("project/files/read", "ProjectFileReadParams", "ProjectFileReadResult"),
     ("project/files/write", "ProjectFileWriteParams", "ProjectFileWriteResult"),
@@ -904,9 +705,6 @@ pub const METHODS: &[(&str, &str, &str)] = &[
 
 /// 不属于某一轮的通知：方法名 → 参数类型。
 pub const NOTIFICATIONS: &[(&str, &str)] = &[
-    (ACCOUNT_LOGIN_PROGRESS, "AccountLoginProgressNotification"),
-    (ACCOUNT_LOGIN_COMPLETED, "AccountLoginCompletedNotification"),
-    (ACCOUNT_UPDATED, "AccountUpdatedNotification"),
     (PROJECT_FILES_CHANGED, "ProjectFilesChangedNotification"),
     (CANCEL_REQUEST, "CancelRequestParams"),
 ];
@@ -923,23 +721,16 @@ pub const SERVER_METHODS: &[(&str, &str, &str)] = &[
 pub fn typescript_index() -> String {
     let mut types: Vec<&str> = vec![
         "DeltaKind", "Event", "Item", "StepTiming", "ToolCallStatus", "TurnStatus", "Usage", "RpcError",
-        "ClientInfo", "InitializeParams", "InitializeResult", "ServerInfo", "UserInfo", "TierInfo",
+        "ClientInfo", "InitializeParams", "InitializeResult", "ServerInfo", "TierInfo",
         "TiersListResult", "ThreadInfo", "ThreadStartParams", "ThreadResult", "ThreadResumeParams",
-        "ThreadResumeResult", "ThreadListParams", "ThreadListResult", "ThreadSummary", "ThreadSetTierParams",
-        "TurnView", "TurnStartParams", "TurnStartResult", "TurnInterruptParams", "TurnInterruptResult",
+        "ThreadResumeResult", "ThreadListParams", "ThreadListResult", "ThreadSummary",         "TurnView", "TurnStartParams", "TurnStartResult", "TurnInterruptParams", "TurnInterruptResult",
         "ToolImage", "ClientCapabilities", "AskQuestion", "AskOption", "AskAnswer", "RequestUserInputParams",
         "RequestUserInputResult", "UserImage", "ValidateStepExportParams", "ValidateStepExportResult",
-        "AccountReadResult", "AccountLoginMode", "AccountLoginStartParams", "AccountLoginStartResult",
-        "AccountLoginCallbackParams", "AccountLoginCallbackResult", "AccountLoginCancelParams",
-        "AccountLoginCancelResult",
-        "AccountLogoutResult", "AccountLoginProgressNotification", "AccountLoginCompletedNotification",
-        "AccountUpdatedNotification", "ProjectFilesListParams", "ProjectFileInfo", "ProjectFilesListResult",
+                                        "ProjectFilesListParams", "ProjectFileInfo", "ProjectFilesListResult",
         "ProjectFileReadParams", "ProjectFileReadResult", "ProjectFileWriteParams", "ProjectFileWriteResult",
         "ProjectFilesChangedNotification", "RenderView", "RenderRunParams", "RenderRunResult", "RenderCamera",
         "RenderSnapshotParams", "RenderSnapshotResult", "CancelRequestParams", "ModelingReportParams",
-        "ModelingReportResult", "ThreadDeleteParams", "ThreadDeleteResult", "AccountSessionParams",
-        "AccessSession", "AccountSessionResult",
-    ];
+        "ModelingReportResult", "ThreadDeleteParams", "ThreadDeleteResult",             ];
     types.sort_unstable();
     let mut out = String::from("// 由 `cargo test -p innotitan-protocol` 生成，不要手改。\n\n");
     for name in &types {

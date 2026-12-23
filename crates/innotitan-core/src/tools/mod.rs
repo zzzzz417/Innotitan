@@ -3,7 +3,7 @@
 //! 工具名、参数和说明与 TS 版保持一致（同一份评测才能对比）。`update_project_name` 不做
 //! （桌面端项目就是本地目录）。
 //!
-//! 这里的 [`Toolbox`] 执行项目相关的工具；`update_design_state`、`web_search`、`ask_user`、
+//! 这里的 [`Toolbox`] 执行项目相关的工具；`update_design_state`、`ask_user`、
 //! `validate_step_export` 和参考图工具要用对话状态、模型客户端或宿主，由 Agent 执行，这里只给定义。
 
 pub mod ask_user;
@@ -13,7 +13,6 @@ pub mod multipart;
 pub mod reference;
 pub mod step;
 pub mod vision;
-pub mod web_search;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -25,7 +24,7 @@ use crate::edit::resolve_exact_replacement;
 use crate::mesh;
 use crate::render::{RenderError, RenderInput, Renderer, View, format_diagnostics};
 use crate::project::{Project, ProjectError, is_untouched_starter, normalize_path};
-use crate::responses::{FunctionTool, ImageData};
+use crate::model::{FunctionTool, ImageData};
 
 const MAX_TEXT_TOOL_OUTPUT_CHARS: usize = 40_000;
 const MAX_CONTEXT_LINES: usize = 200;
@@ -62,8 +61,6 @@ impl ToolOutput {
 pub struct ToolCaps {
     /// 档位支持看图：提供截图、正交视图、剖面。
     pub images: bool,
-    /// 档位支持网页搜索。
-    pub web_search: bool,
     /// 宿主能向用户提问。
     pub ask_user: bool,
     /// 有本机建模台账：提供规格驱动建模工具。
@@ -74,7 +71,7 @@ pub struct ToolCaps {
     pub reference_images: bool,
 }
 
-/// 本轮的工具，顺序同 Web 端：建模工具、项目工具、`web_search`、`ask_user`、
+/// 本轮的工具，顺序同 Web 端：建模工具、项目工具、`ask_user`、
 /// `update_design_state`、参考图工具。
 pub fn definitions(caps: ToolCaps) -> Vec<FunctionTool> {
     let mut tools = Vec::new();
@@ -96,9 +93,6 @@ pub fn definitions(caps: ToolCaps) -> Vec<FunctionTool> {
         if name == "replace_file" && caps.step_export {
             tools.push(step::definition());
         }
-    }
-    if caps.web_search {
-        tools.push(web_search::definition());
     }
     if caps.ask_user {
         tools.push(ask_user::definition());

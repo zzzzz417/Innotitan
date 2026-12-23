@@ -6,7 +6,7 @@
 //! - `turn`：一轮结束时写入完整的 [`TurnRecord`]。
 //! - `renderTarget`：这段对话的渲染目标（客户端指定或工具改过时写一条，以最后一条为准）。
 //!
-//! 对话 ID 同时是对话路由 ID（`x-cad-conversation-id`），恢复后后端仍能找到原来的路由绑定。
+//! 旧版会话文件里的路由记录不再使用，读取时跳过。
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -31,9 +31,6 @@ pub enum Record {
     #[serde(rename_all = "camelCase")]
     Epoch { epoch: String, model: String, at: u64 },
     Turn(Box<TurnRecord>),
-    /// 匿名用户的对话路由令牌（后端在响应头给，下次请求要带回）。
-    #[serde(rename_all = "camelCase")]
-    RoutingToken { token: String },
     /// 对话自己的渲染目标：同一个项目目录里有多个入口文件时，各对话改各自的那个。
     #[serde(rename_all = "camelCase")]
     RenderTarget { path: String },
@@ -47,7 +44,6 @@ pub struct StoredThread {
     /// 最近的档位选择。
     pub epoch: Option<String>,
     pub model: Option<String>,
-    pub routing_token: Option<String>,
     /// 最近记下的渲染目标；没记过时用项目的默认目标。
     pub render_target: Option<String>,
     pub turns: Vec<TurnRecord>,
@@ -144,10 +140,6 @@ impl SessionStore {
         self.append(thread_id, &Record::Turn(Box::new(turn.clone())))
     }
 
-    pub fn append_routing_token(&self, thread_id: &str, token: &str) -> Result<(), SessionError> {
-        self.append(thread_id, &Record::RoutingToken { token: token.into() })
-    }
-
     pub fn append_render_target(&self, thread_id: &str, path: &str) -> Result<(), SessionError> {
         self.append(thread_id, &Record::RenderTarget { path: path.into() })
     }
@@ -177,7 +169,6 @@ impl SessionStore {
             created_at: 0,
             epoch: None,
             model: None,
-            routing_token: None,
             render_target: None,
             turns: Vec::new(),
         };
@@ -186,7 +177,7 @@ impl SessionStore {
             if line.trim().is_empty() {
                 continue;
             }
-            // 写到一半的最后一行（进程被杀）跳过，不让整段对话打不开。
+            // 写到一半的最后一行（进程被杀）、以前版本留下的不认识的记录（`routingToken`）跳过，不让整段对话打不开。
             let Ok(record) = serde_json::from_str::<Record>(&line) else { continue };
             match record {
                 Record::Thread { project_root, created_at, .. } => {
@@ -198,7 +189,6 @@ impl SessionStore {
                     thread.model = Some(model);
                 }
                 Record::Turn(turn) => thread.turns.push(*turn),
-                Record::RoutingToken { token } => thread.routing_token = Some(token),
                 Record::RenderTarget { path } => thread.render_target = Some(path),
             }
         }
@@ -269,7 +259,7 @@ impl SessionStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::responses::InputItem;
+    use crate::model::InputItem;
     use innotitan_protocol::Usage;
 
     fn record(id: &str, text: &str) -> TurnRecord {
@@ -297,20 +287,18 @@ mod tests {
         store.append_epoch("aaa-111", "e1", "tier-low").unwrap();
         store.append_turn("aaa-111", &record("t1", "做一个  底板")).unwrap();
         store.append_epoch("aaa-111", "e2", "tier-high").unwrap();
-        store.append_routing_token("aaa-111", "rt").unwrap();
-        // 被截断的最后一行不影响读取。
+        // 以前版本的记录、被截断的最后一行不影响读取。
         std::fs::OpenOptions::new()
             .append(true)
             .open(store.path("aaa-111"))
             .unwrap()
-            .write_all(b"{\"type\":\"turn\",\"tur")
+            .write_all(b"{\"type\":\"routingToken\",\"token\":\"rt\"}\n{\"type\":\"turn\",\"tur")
             .unwrap();
 
         let thread = store.load("aaa-111").unwrap();
         assert_eq!(thread.project_root, project);
         assert_eq!(thread.epoch.as_deref(), Some("e2"));
         assert_eq!(thread.model.as_deref(), Some("tier-high"));
-        assert_eq!(thread.routing_token.as_deref(), Some("rt"));
         assert_eq!(thread.turns, vec![record("t1", "做一个  底板")]);
 
         store.create("bbb-222", &dir.path().join("other")).unwrap();

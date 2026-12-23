@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
-use crate::responses::{
-    ContentPart, ErrorClass, FinishReason, FunctionTool, ImageData, InputItem, MessageItem, OutputItem, RequestHeaders,
-    ResponsesClient, ResponsesRequest, Role,
+use crate::model::{
+    ContentPart, ErrorClass, FinishReason, FunctionTool, ImageData, InputItem, MessageItem, OutputItem,
+    ModelClient, ModelRequest, Role,
 };
 
 pub const ANALYZE: &str = "analyze_reference_images";
@@ -393,9 +393,7 @@ pub struct PromptImage {
 /// 发一次结构化看图请求，最多两次。取消时返回 None。
 #[allow(clippy::too_many_arguments)]
 async fn run_structured(
-    client: &ResponsesClient,
-    model: &str,
-    headers: RequestHeaders,
+    client: &ModelClient,
     system: &str,
     schema: Value,
     prompt: &str,
@@ -404,7 +402,6 @@ async fn run_structured(
     cancel: &CancellationToken,
 ) -> Option<Result<Value, String>> {
     let mut correction = String::new();
-    let headers = RequestHeaders { client_system_prompt: true, ..headers };
     for attempt in 1..=MAX_ATTEMPTS {
         let mut content = vec![ContentPart::InputText {
             text: [prompt, correction.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("\n\n"),
@@ -413,19 +410,17 @@ async fn run_structured(
             content.push(ContentPart::InputText { text: format!("Image label: {}", image.label) });
             content.push(ContentPart::InputImage { image_url: image.image.data_url() });
         }
-        let request = ResponsesRequest {
-            model: model.to_string(),
+        let request = ModelRequest {
             input: vec![InputItem::Message(MessageItem { role: Role::User, content })],
             tools: Vec::new(),
-            hosted_tools: Vec::new(),
             instructions: Some(system.to_string()),
             dynamic_context: None,
             max_output_tokens: Some(max_output_tokens),
             tool_choice: None,
             text_format: Some(json!({"type": "json_schema", "name": "response", "strict": true, "schema": schema})),
         };
-        let result = match client.stream_step(&request, &headers, cancel, &mut |_| {}).await {
-            Ok((result, _)) => result,
+        let result = match client.stream_step(&request, cancel, &mut |_| {}).await {
+            Ok(result) => result,
             Err(error) if error.class == ErrorClass::Cancelled => return None,
             Err(error) => return Some(Err(error.message.chars().take(500).collect())),
         };
@@ -482,9 +477,7 @@ pub struct ReferenceTurn {
 }
 
 pub struct VisualContext<'a> {
-    pub client: &'a ResponsesClient,
-    pub model: &'a str,
-    pub headers: RequestHeaders,
+    pub client: &'a ModelClient,
     pub cancel: &'a CancellationToken,
 }
 
@@ -506,7 +499,7 @@ impl ReferenceTurn {
         .collect::<Vec<_>>()
         .join("\n\n");
         // 思考型模型先花掉一部分预算；4000 时会在对象中途截断。
-        let result = run_structured(ctx.client, ctx.model, ctx.headers, ANALYZE_SYSTEM, analysis_schema(), &prompt, &prompt_images(&self.images), 12_000, ctx.cancel).await?;
+        let result = run_structured(ctx.client, ANALYZE_SYSTEM, analysis_schema(), &prompt, &prompt_images(&self.images), 12_000, ctx.cancel).await?;
         Some(match result {
             Ok(analysis) => {
                 self.latest_analysis = Some(analysis.clone());
@@ -553,7 +546,7 @@ impl ReferenceTurn {
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n");
-        let result = run_structured(ctx.client, ctx.model, ctx.headers, COMPARE_SYSTEM, comparison_schema(), &prompt, &images, 8000, ctx.cancel).await?;
+        let result = run_structured(ctx.client, COMPARE_SYSTEM, comparison_schema(), &prompt, &images, 8000, ctx.cancel).await?;
         Some(match result {
             Ok(Value::Object(comparison)) => {
                 let needs_refinement = comparison.get("verdict").and_then(Value::as_str) == Some("needs-refinement");

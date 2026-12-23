@@ -2,10 +2,6 @@
 
 export type ThreadStartParams = { projectRoot: string, 
 /**
- * 档位代码；不给用后端默认档位。
- */
-tier?: string, 
-/**
  * 这段对话的渲染目标（项目内相对路径）。一个目录里有多个入口文件、各对话各改一个时给；
  * 不给用项目的默认目标。只对这段对话生效，不改项目默认值。
  */

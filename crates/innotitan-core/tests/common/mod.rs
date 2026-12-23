@@ -1,18 +1,17 @@
-//! 集成测试共用的假后端：按脚本依次回复，记录每个请求。
+//! 集成测试共用的假模型服务：按脚本依次回复，记录每个请求。
 
 #![allow(dead_code)]
 
 use std::sync::{Arc, Mutex};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-/// 假后端的一次回复。
+/// 假模型服务的一次回复。
 pub enum Reply {
     Sse(Vec<Value>),
     Status(u16, &'static str),
-    Json(Value),
 }
 
 #[derive(Debug, Clone)]
@@ -28,7 +27,7 @@ impl Recorded {
     }
 }
 
-pub async fn start_backend(replies: Vec<Reply>) -> (String, Arc<Mutex<Vec<Recorded>>>) {
+pub async fn start_model(replies: Vec<Reply>) -> (String, Arc<Mutex<Vec<Recorded>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let recorded = Arc::new(Mutex::new(Vec::new()));
@@ -73,25 +72,17 @@ pub async fn start_backend(replies: Vec<Reply>) -> (String, Arc<Mutex<Vec<Record
                     .unwrap_or(Value::Null);
                 log.lock().unwrap().push(Recorded { path, headers, body });
 
-                let reply = replies.lock().unwrap().next().expect("假后端的脚本用完了");
+                let reply = replies.lock().unwrap().next().expect("假模型服务的脚本用完了");
                 let response = match reply {
                     Reply::Status(status, body) => format!(
                         "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                         body.len()
                     ),
-                    Reply::Json(value) => {
-                        let body = value.to_string();
-                        format!(
-                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                            body.len()
-                        )
-                    }
                     Reply::Sse(events) => {
                         let mut text = String::from(": keepalive\n\n");
                         for event in events {
                             text.push_str(&format!("data: {event}\n\n"));
                         }
-                        text.push_str("data: [DONE]\n\n");
                         format!(
                             "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
                             text.len()
@@ -106,3 +97,71 @@ pub async fn start_backend(replies: Vec<Reply>) -> (String, Arc<Mutex<Vec<Record
     (base, recorded)
 }
 
+
+pub fn text(text: &str) -> Value {
+    json!({"type": "text", "text": text})
+}
+
+pub fn tool(id: &str, name: &str, input: Value) -> Value {
+    json!({"type": "tool_use", "id": id, "name": name, "input": input})
+}
+
+/// 模型的一步：若干内容块；有工具调用时停在 `tool_use`。
+pub fn step(blocks: Vec<Value>) -> Reply {
+    let stop = if blocks.iter().any(|b| b["type"] == "tool_use") { "tool_use" } else { "end_turn" };
+    let mut events = vec![json!({"type":"message_start","message":{"id":"msg","usage":{"input_tokens":10}}})];
+    for (index, block) in blocks.into_iter().enumerate() {
+        // 文字和工具参数走增量，其他块直接放在开头。
+        let mut start = block.clone();
+        let delta = match block["type"].as_str() {
+            Some("tool_use") => {
+                start["input"] = json!({});
+                Some(json!({"type":"input_json_delta","partial_json":block["input"].to_string()}))
+            }
+            Some("text") => {
+                start["text"] = json!("");
+                Some(json!({"type":"text_delta","text":block["text"]}))
+            }
+            _ => None,
+        };
+        events.push(json!({"type":"content_block_start","index":index,"content_block":start}));
+        if let Some(delta) = delta {
+            events.push(json!({"type":"content_block_delta","index":index,"delta":delta}));
+        }
+        events.push(json!({"type":"content_block_stop","index":index}));
+    }
+    events.push(json!({"type":"message_delta","delta":{"stop_reason":stop},"usage":{"output_tokens":3}}));
+    events.push(json!({"type":"message_stop"}));
+    Reply::Sse(events)
+}
+
+pub fn call(id: &str, name: &str, input: Value) -> Reply {
+    step(vec![tool(id, name, input)])
+}
+
+pub fn answer(reply: &str) -> Reply {
+    step(vec![text(reply)])
+}
+
+pub fn system(body: &Value) -> &str {
+    body["system"][0]["text"].as_str().unwrap()
+}
+
+/// 请求里所有消息的内容块，按顺序摊平。
+pub fn blocks(body: &Value) -> Vec<Value> {
+    body["messages"].as_array().unwrap().iter().flat_map(|m| m["content"].as_array().unwrap().clone()).collect()
+}
+
+pub fn texts(body: &Value) -> Vec<String> {
+    blocks(body).iter().filter_map(|b| b["text"].as_str().map(str::to_string)).collect()
+}
+
+/// 某次工具调用回传给模型的文字。
+pub fn tool_output(body: &Value, id: &str) -> String {
+    let block = blocks(body).into_iter().find(|b| b["tool_use_id"] == id).unwrap_or_else(|| panic!("没有 {id} 的结果"));
+    block["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str()).collect()
+}
+
+pub fn tool_names(body: &Value) -> Vec<String> {
+    body["tools"].as_array().into_iter().flatten().map(|t| t["name"].as_str().unwrap_or("").to_string()).collect()
+}

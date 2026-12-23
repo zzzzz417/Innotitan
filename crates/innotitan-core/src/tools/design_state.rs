@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::history::TurnRecord;
-use crate::responses::{FunctionTool, InputItem, TypedItem};
+use crate::model::{FunctionTool, InputItem, TypedItem};
 
 pub const NAME: &str = "update_design_state";
 

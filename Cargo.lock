@@ -799,7 +799,6 @@ dependencies = [
  "base64",
  "font8x8",
  "futures-util",
- "getrandom 0.4.3",
  "image",
  "innotitan-protocol",
  "regex",
