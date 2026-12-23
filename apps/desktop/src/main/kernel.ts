@@ -8,7 +8,7 @@ import type { InitializeParams, InitializeResult, RpcError } from '@bindings/ind
 import type { KernelState } from '../shared/bridge.js';
 
 /** 和内核的 `PROTOCOL_VERSION` 一致。 */
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 
 /** 内核退出或没起来时，等着的请求收到的错误码。 */
 export const KERNEL_GONE = -32099;

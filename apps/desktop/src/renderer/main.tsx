@@ -25,14 +25,7 @@ import {
 import { initFormatter } from '@ui/utils/formatter';
 import { initializePlatform } from '@ui/platform';
 import { loadSettings } from '@ui/stores/settingsStore';
-import { initializeSsoSession, redirectUnauthenticatedWebUserToLogin } from '@ui/auth/ssoSession';
-import { isLoggedIn } from '@ui/stores/authStore';
-import { isSsoLoginRedirectInProgress, redirectToSsoLogin } from '@ui/auth/redirectToLogin';
-import { WebAuthSessionBoundary } from '@ui/auth/WebAuthSessionBoundary';
-import { WebUserProfileSync } from '@ui/auth/WebUserProfileSync';
 import { MobileWebBackNavigationBoundary } from '@ui/auth/MobileWebBackNavigationBoundary';
-import { isFrontendAuthRequired, isPublicCommunityPathname } from '@ui/auth/frontendAuthPolicy';
-import { toast } from 'sonner';
 import { applyDocumentLanguage } from '@ui/i18n/documentLanguage';
 import { getStoredLocale, useI18n } from '@ui/i18n';
 import { applyStoredTheme } from './bootstrapTheme';
@@ -40,14 +33,13 @@ import { initializePwaChromeSync } from './pwaChrome.web';
 import { WebDialogHost } from './dialogService.web';
 import '@ui/index.css';
 import './web.css';
-import { getDesktopAuthBridge } from '@ui/platform/desktopAuth';
-import { installKernelState } from './desktop/kernel';
+import { desktopBridge, installKernelState, waitForKernel } from './desktop/kernel';
 import { loadConversationRecords } from './aiConversationService.desktop';
 import { installDiskWatcher, loadWorkspaceSnapshot, startWorkspaceSync } from './desktop/workspace';
 import { installRenderHost } from './desktop/renderHost';
 
 document.documentElement.dataset.platform = 'web';
-document.documentElement.dataset.runtime = getDesktopAuthBridge() ? 'electron' : 'web';
+document.documentElement.dataset.runtime = 'electron';
 initializePwaChromeSync();
 applyDocumentLanguage(getStoredLocale());
 configureLocalMonaco();
@@ -58,10 +50,6 @@ function DocumentLanguageSync() {
   useEffect(() => {
     applyDocumentLanguage(locale);
   }, [locale]);
-
-  useEffect(() => {
-    void getDesktopAuthBridge()?.ready();
-  }, []);
 
   return null;
 }
@@ -83,7 +71,6 @@ import { getProjectState } from '@ui/stores/projectStore';
 
 window.addEventListener('beforeunload', (e) => {
   try {
-    if (isSsoLoginRedirectInProgress()) return;
     const files = getProjectState().files;
     const anyDirty = Object.values(files).some((f) => f.content !== f.savedContent);
     if (anyDirty) {
@@ -95,31 +82,24 @@ window.addEventListener('beforeunload', (e) => {
   }
 });
 
-function renderBootMessage(
-  title: string,
-  detail?: string,
-  options: { showLoginButton?: boolean } = {}
-): void {
+/** 界面还没挂载时的提示；`onRetry` 有值时带一个重试按钮。 */
+function renderBootMessage(title: string, detail?: string, onRetry?: () => void): void {
   const root = document.getElementById('root');
   if (!root) return;
   root.innerHTML = `
     <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;background:var(--bg-primary,#0d1117);color:var(--text-primary,#e6edf3);font-family:system-ui,sans-serif;padding:24px;text-align:center;">
-      <div style="max-width:28rem;">
-        <div style="font-size:1.05rem;font-weight:600;margin-bottom:8px;">${title}</div>
-        ${detail ? `<div style="font-size:0.875rem;opacity:0.75;margin-bottom:16px;white-space:pre-wrap;">${detail}</div>` : ''}
-        ${
-          options.showLoginButton
-            ? `<button id="innocad-retry-login" type="button" style="padding:8px 14px;border-radius:8px;border:1px solid var(--accent-primary,#268bd2);background:var(--accent-primary,#268bd2);color:var(--text-inverse,#fff);cursor:pointer;font:inherit;">
-          前往登录
-        </button>`
-            : ''
-        }
+      <div style="max-width:36rem;">
+        <div data-boot="title" style="font-size:1.05rem;font-weight:600;margin-bottom:8px;"></div>
+        <div data-boot="detail" style="font-size:0.875rem;opacity:0.75;margin-bottom:16px;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;"></div>
+        <button data-boot="retry" type="button" style="padding:8px 14px;border-radius:8px;border:1px solid var(--accent-primary,#268bd2);background:var(--accent-primary,#268bd2);color:var(--text-inverse,#fff);cursor:pointer;font:inherit;">重试</button>
       </div>
     </div>
   `;
-  document.getElementById('innocad-retry-login')?.addEventListener('click', () => {
-    void redirectToSsoLogin();
-  });
+  root.querySelector('[data-boot="title"]')!.textContent = title;
+  root.querySelector('[data-boot="detail"]')!.textContent = detail ?? '';
+  const retry = root.querySelector<HTMLButtonElement>('[data-boot="retry"]')!;
+  if (onRetry) retry.addEventListener('click', onRetry);
+  else retry.remove();
 }
 
 if (window.__UNSUPPORTED_BROWSER) {
@@ -137,65 +117,41 @@ if (window.__UNSUPPORTED_BROWSER) {
     console.error('[main] Failed to initialize formatter:', error);
   });
 
-  const root = ReactDOM.createRoot(document.getElementById('root')!);
-
-  const renderApp = () =>
-    root.render(
+  const renderApp = () => {
+    const container = document.getElementById('root')!;
+    container.replaceChildren();
+    ReactDOM.createRoot(container).render(
       <PostHogProvider client={posthog}>
         <ThemeProvider>
           <DocumentLanguageSync />
           <AnalyticsRuntimeProvider>
-            <WebAuthSessionBoundary>
-              <WebUserProfileSync />
-              <ErrorBoundary>
-                <MobileWebBackNavigationBoundary>
-                  <ModelingRecoveryBoundary>
-                    <App />
-                  </ModelingRecoveryBoundary>
-                  <WebDialogHost />
-                </MobileWebBackNavigationBoundary>
-              </ErrorBoundary>
-            </WebAuthSessionBoundary>
+            <ErrorBoundary>
+              <MobileWebBackNavigationBoundary>
+                <ModelingRecoveryBoundary>
+                  <App />
+                </ModelingRecoveryBoundary>
+                <WebDialogHost />
+              </MobileWebBackNavigationBoundary>
+            </ErrorBoundary>
           </AnalyticsRuntimeProvider>
         </ThemeProvider>
       </PostHogProvider>
     );
+  };
 
-  // Show a lightweight boot screen while SSO init / login redirect runs.
-  // Do not mount the full app until a session exists.
-  renderBootMessage('正在启动 InnoCAD Studio…', '检查登录状态');
+  renderBootMessage('正在启动 InnoCAD Studio…');
 
   void (async () => {
     try {
-      const ssoResult = await initializeSsoSession();
-      if (ssoResult.handled) {
-        if (ssoResult.success) {
-          toast.success('登录成功');
-        } else if (ssoResult.error) {
-          toast.error(`登录失败：${ssoResult.error}`);
-        }
-      }
-
-      const publicCommunityRoute = isPublicCommunityPathname(window.location.pathname);
-      if (isFrontendAuthRequired() && !publicCommunityRoute && !isLoggedIn()) {
-        renderBootMessage('需要登录', '正在跳转到登录页面…');
-        const redirected = await redirectUnauthenticatedWebUserToLogin();
-        if (redirected) {
-          // Full-page navigation in progress; keep the boot screen.
-          return;
-        }
-        renderBootMessage(
-          '无法自动跳转登录',
-          '请点击下方按钮前往登录。登录后即可使用服务端托管模型和 AI 对话。',
-          { showLoginButton: true }
-        );
-        return;
-      }
+      installKernelState();
+      // 内核起不来（最常见的是还没填模型密钥）时把原因显示出来；内核会自己重试，填好后自动进入。
+      await waitForKernel((message) =>
+        renderBootMessage('还不能开始', message, () => void desktopBridge().retryKernel())
+      );
 
       // Local project recovery snapshots must be readable before the workspace restores them.
       await hydrateRecoveryStorageWithin(RECOVERY_STORAGE_HYDRATE_TIMEOUT_MS);
       // 桌面端：项目文件在工作区目录里，界面恢复前读进来；内核改的文件读回来；内核的渲染请求在这里做。
-      installKernelState();
       await Promise.all([loadWorkspaceSnapshot(), loadConversationRecords()]);
       installDiskWatcher();
       installRenderHost();
@@ -222,11 +178,11 @@ if (window.__UNSUPPORTED_BROWSER) {
         console.error('[main] Failed to initialize platform:', error);
       }
     } catch (error) {
-      console.error('[main] Bootstrap auth gate failed:', error);
-      captureSentryException(error, { tags: { phase: 'auth-gate' } });
-      renderBootMessage('启动失败', error instanceof Error ? error.message : String(error), {
-        showLoginButton: true,
-      });
+      console.error('[main] 启动失败：', error);
+      captureSentryException(error, { tags: { phase: 'bootstrap' } });
+      renderBootMessage('启动失败', error instanceof Error ? error.message : String(error), () =>
+        window.location.reload()
+      );
     }
   })();
 }

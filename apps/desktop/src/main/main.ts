@@ -1,6 +1,6 @@
 // Electron 主进程：单实例、单窗口，窗口里是 Web 端的界面（apps/ui + 桌面替换层）。启一个内核进程，
 // 智能体的每一轮都在内核里跑；项目文件在工作区目录（<数据目录>/projects）里，界面和内核读写同一批文件。
-// 界面在沙箱里运行，只能通过 preload 暴露的桥调内核、读写工作区和登录。
+// 界面在沙箱里运行，只能通过 preload 暴露的桥调内核、读写工作区。
 
 import { createWriteStream, existsSync, readFileSync, statSync, writeFileSync, type WriteStream } from 'node:fs';
 import { homedir } from 'node:os';
@@ -18,13 +18,11 @@ import {
   type IpcMainInvokeEvent,
   type MenuItemConstructorOptions,
 } from 'electron';
-import type { AccountSessionResult, RenderRunParams, RpcError } from '@bindings/index';
+import type { RenderRunParams, RpcError } from '@bindings/index';
 import {
   IPC,
-  type DesktopAccessSnapshot,
   type Envelope,
   type IncomingRequest,
-  type KernelState,
   type RespondMessage,
 } from '../shared/bridge.js';
 import { Kernel, RpcFailure } from './kernel.js';
@@ -75,28 +73,8 @@ let win: BrowserWindow | null = null;
 const pendingRequests = new Set<string>();
 
 let kernelLog: WriteStream | null = null;
-/** 安装包编译时带的默认后端（环境变量 `INNOTITAN_DEFAULT_API_BASE`，见 scripts/build-main.mjs）。 */
-declare const __INNOTITAN_DEFAULT_API_BASE__: string;
-
-/**
- * 内核的环境变量：用户没在 settings.json 或环境变量里配后端时，用安装包带的默认后端。
- * 用环境变量传，优先级同用户自己设的 INNOTITAN_API_BASE，所以只在用户没配时才加。
- */
-function kernelEnv(): NodeJS.ProcessEnv {
-  const fallback = __INNOTITAN_DEFAULT_API_BASE__;
-  if (!fallback || process.env.INNOTITAN_API_BASE) return process.env;
-  try {
-    const settings = JSON.parse(readFileSync(join(DATA_HOME, 'settings.json'), 'utf8')) as { apiBase?: unknown };
-    if (typeof settings.apiBase === 'string' && settings.apiBase.trim()) return process.env;
-  } catch {
-    // 还没有 settings.json（第一次运行）或读不了：用默认后端。
-  }
-  return { ...process.env, INNOTITAN_API_BASE: fallback };
-}
-
 const kernel = new Kernel({
   binary: kernelBinary(),
-  env: kernelEnv(),
   initialize: {
     clientInfo: { name: 'innotitan-desktop', version: app.getVersion() },
     capabilities: { askUser: true, stepExport: false, render: true },
@@ -192,7 +170,6 @@ function isExternalUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
     if (parsed.protocol === 'https:') return true;
-    // 本地联调时 SSO 可能在本机。
     return parsed.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
   } catch {
     return false;
@@ -212,15 +189,12 @@ kernel.on('state', (state) => {
     // 内核重启后，之前的请求都作废了。
     for (const id of pendingRequests) send(IPC.kernelNotification, { method: '$/cancelRequest', params: { id } });
     pendingRequests.clear();
-  } else {
-    void refreshAuth();
   }
   send(IPC.kernelState, state);
 });
 
 kernel.on('notification', (method, params) => {
   if (method === '$/cancelRequest') pendingRequests.delete((params as { id?: string } | null)?.id ?? '');
-  if (method === 'account/updated') void refreshAuth();
   send(IPC.kernelNotification, { method, params });
 });
 
@@ -262,142 +236,6 @@ function failure(error: unknown): Envelope<never> {
   return { ok: false, error: rpc };
 }
 
-/** 等内核就绪（启动或重启中）；超时报错。 */
-/**
- * 等内核 initialize 完。`failFast` 时内核起不来（没配后端、版本不对）马上报它的原因，界面启动时
- * 显示出来，不干等；刷新令牌这类不加，内核崩溃重启的那几秒里照样等着。
- */
-function kernelReady({ timeoutMs = 30_000, failFast = false } = {}): Promise<void> {
-  const current = kernel.current;
-  if (current.status === 'ready') return Promise.resolve();
-  if (failFast && current.status === 'failed') return Promise.reject(new Error(current.message));
-  return new Promise((resolveReady, reject) => {
-    const finish = (error?: Error) => {
-      clearTimeout(timer);
-      kernel.off('state', listener);
-      if (error) reject(error);
-      else resolveReady();
-    };
-    const timer = setTimeout(() => {
-      const last = kernel.current;
-      finish(new Error(last.status === 'failed' ? `内核没有准备好：${last.message}` : '内核没有准备好'));
-    }, timeoutMs);
-    const listener = (state: KernelState) => {
-      if (state.status === 'ready') finish();
-      else if (failFast && state.status === 'failed') finish(new Error(state.message));
-    };
-    kernel.on('state', listener);
-  });
-}
-
-// ---------------------------------------------------------------------------
-// 登录：Web 端的桌面登录桥（window.innocadDesktop）背后是内核的账号
-// ---------------------------------------------------------------------------
-
-let authRevision = 0;
-let authToken: string | null | undefined;
-let authSnapshot: DesktopAccessSnapshot = { revision: 0, session: null };
-
-async function fetchAuth(rejectedAccessToken?: string, failFast = false): Promise<DesktopAccessSnapshot> {
-  await kernelReady({ failFast });
-  const result = (await kernel.request(
-    'account/session',
-    rejectedAccessToken ? { rejectedAccessToken } : {}
-  )) as AccountSessionResult;
-  const session = result.session
-    ? {
-        accessToken: result.session.accessToken,
-        accessTokenExpireAt: result.session.accessTokenExpireAt,
-        user: {
-          userId: result.session.user.userId,
-          username: result.session.user.username,
-          ...(result.session.user.nickname ? { nickname: result.session.user.nickname } : {}),
-        },
-      }
-    : null;
-  const token = session?.accessToken ?? null;
-  if (token !== authToken) {
-    authToken = token;
-    authRevision += 1;
-    authSnapshot = { revision: authRevision, session };
-  }
-  return authSnapshot;
-}
-
-async function refreshAuth(): Promise<void> {
-  const before = authSnapshot.revision;
-  const snapshot = await fetchAuth().catch(() => null);
-  if (snapshot && snapshot.revision !== before) send(IPC.authChanged, snapshot);
-}
-
-/** 正在进行的登录；完成后刷新页面，Web 端的启动流程在登录状态下重新走一遍。 */
-let loginId: string | null = null;
-
-kernel.on('notification', (method, params) => {
-  if (method !== 'account/login/completed') return;
-  const completed = params as { loginId: string; success: boolean };
-  if (completed.loginId !== loginId) return;
-  loginId = null;
-  if (completed.success) {
-    // 本机回环回调不会唤起应用，自己把窗口带到前面。
-    if (win?.isMinimized()) win.restore();
-    win?.show();
-    void refreshAuth().then(() => win?.webContents.reload());
-  }
-});
-
-/** 内核优先自己监听本机回环回调；后端还不支持时用 innocad:// 回调，由 handleProtocolCallback 转给内核。 */
-async function startLogin(): Promise<void> {
-  await kernelReady();
-  const started = (await kernel.request('account/login/start', { mode: 'callback', preferLoopback: true })) as {
-    loginId: string;
-    browserUrl: string;
-  };
-  loginId = started.loginId;
-  if (!isExternalUrl(started.browserUrl)) throw new Error('登录地址无效');
-  await shell.openExternal(started.browserUrl);
-}
-
-const LOGIN_PROTOCOL = 'innocad';
-
-function extractCallbackUrl(argv: readonly string[]): string | undefined {
-  return argv.find((arg) => arg.startsWith(`${LOGIN_PROTOCOL}://`));
-}
-
-function registerProtocolClient(): void {
-  if (process.defaultApp && process.argv.length >= 2) {
-    app.setAsDefaultProtocolClient(LOGIN_PROTOCOL, process.execPath, [resolve(process.argv[1])]);
-  } else {
-    app.setAsDefaultProtocolClient(LOGIN_PROTOCOL);
-  }
-}
-
-/**
- * SSO 直接跳回来的回调都带 `state`。终端 `innotitan login` 轮询登录时，后端页面也会打开
- * `innocad://auth/callback?request_id=…&ticket=…`，那是给终端的，桌面端不管。
- */
-function isLoginCallback(url: string): boolean {
-  try {
-    return new URL(url).searchParams.has('state');
-  } catch {
-    return false;
-  }
-}
-
-async function handleProtocolCallback(url: string): Promise<void> {
-  if (!url.startsWith(`${LOGIN_PROTOCOL}://`) || !isLoginCallback(url)) return;
-  if (win && !win.isDestroyed()) {
-    if (win.isMinimized()) win.restore();
-    win.focus();
-  }
-  try {
-    await kernelReady();
-    await kernel.request('account/login/callback', { url });
-  } catch (error) {
-    console.error('处理登录回调失败:', error);
-  }
-}
-
 // ---------------------------------------------------------------------------
 // IPC
 // ---------------------------------------------------------------------------
@@ -412,7 +250,7 @@ function registerIpc(): void {
   handle(IPC.kernelState, () => kernel.current);
   handle(IPC.kernelRetry, () => kernel.retry());
   handle(IPC.kernelRequest, async (method, params): Promise<Envelope<unknown>> => {
-    if (typeof method !== 'string' || method === 'initialize' || method === 'account/session' || method.startsWith('$/')) {
+    if (typeof method !== 'string' || method === 'initialize' || method.startsWith('$/')) {
       return failure(new RpcFailure(-32601, `不能调用 ${String(method)}`));
     }
     try {
@@ -432,15 +270,6 @@ function registerIpc(): void {
     await shell.openExternal(url);
   });
 
-  handle(IPC.authGet, () => fetchAuth(undefined, true));
-  handle(IPC.authRefresh, (rejected) => fetchAuth(typeof rejected === 'string' ? rejected : undefined));
-  handle(IPC.authLogin, () => startLogin());
-  handle(IPC.authLogout, async () => {
-    await kernelReady();
-    await kernel.request('account/logout', {});
-    await refreshAuth();
-  });
-
   handle(IPC.workspaceLoad, () => loadWorkspace(WORKSPACE));
   handle(IPC.workspaceRead, (paths) => readWorkspaceFiles(WORKSPACE, paths));
   handle(IPC.workspaceWrite, (path, content) => writeWorkspaceFile(WORKSPACE, path, content));
@@ -458,7 +287,7 @@ function registerIpc(): void {
 }
 
 // ---------------------------------------------------------------------------
-// app:// 协议：本地打包的界面，加上 /api 代理到后端
+// app:// 协议：本地打包的界面，加上界面要的 /api
 // ---------------------------------------------------------------------------
 
 /** 多线程 OpenSCAD 要 SharedArrayBuffer，页面必须跨源隔离。 */
@@ -474,37 +303,29 @@ function withHeaders(response: Response, extra: Record<string, string>): Respons
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
-/** 界面按同源请求 `/api/...`（Web 端部署时由网关转发），这里转给内核用的后端。 */
-async function proxyApi(request: Request, url: URL): Promise<Response> {
-  try {
-    await kernelReady();
-  } catch {
-    return new Response('内核没有准备好', { status: 503 });
-  }
-  if (kernel.current.status !== 'ready') return new Response('内核没有准备好', { status: 503 });
-  const target = new URL(url.pathname + url.search, kernel.current.init.apiBase);
-  const headers = new Headers(request.headers);
-  // 后端按浏览器请求处理来源；来自 app:// 的 Origin、Referer 没有意义。
-  headers.delete('origin');
-  headers.delete('referer');
-  const hasBody = !['GET', 'HEAD'].includes(request.method);
-  const response = await net.fetch(target.toString(), {
-    method: request.method,
-    headers,
-    body: hasBody ? request.body : undefined,
-    // @ts-expect-error Node 的 fetch 发流式请求体要声明半双工。
-    duplex: hasBody ? 'half' : undefined,
-    redirect: 'manual',
-    bypassCustomProtocolHandlers: true,
+/**
+ * 界面（Web 端）按同源请求 `/api/...`。桌面端没有后端，只在本地答模型列表（内核配置的那个模型），
+ * 其他一律 404，不往外发。
+ */
+function localApi(request: Request, url: URL): Response {
+  const reply = (status: number, message: string, data: unknown = null) =>
+    Response.json({ code: status, message, data }, { status, headers: { 'Cross-Origin-Resource-Policy': 'same-origin' } });
+  if (request.method !== 'GET' || url.pathname !== '/api/ai/tiers') return reply(404, '桌面端没有这个功能');
+  const state = kernel.current;
+  if (state.status !== 'ready') return reply(503, state.status === 'failed' ? state.message : '内核没有准备好');
+  const { defaultTier, tiers } = state.init;
+  return reply(200, 'ok', {
+    revision: 0,
+    defaultTierCode: defaultTier,
+    tiers: tiers.map((tier) => ({ ...tier, responseType: 'openai-responses', supportsWebSearch: false })),
   });
-  return withHeaders(response, { 'Cross-Origin-Resource-Policy': 'same-origin' });
 }
 
 function serveRenderer(): void {
   protocol.handle('app', async (request) => {
     const url = new URL(request.url);
     if (url.host !== 'bundle') return new Response('Not found', { status: 404 });
-    if (url.pathname.startsWith('/api/')) return proxyApi(request, url);
+    if (url.pathname.startsWith('/api/')) return localApi(request, url);
     let path = resolve(RENDERER_DIR, `.${decodeURIComponent(url.pathname)}`);
     if (path !== RENDERER_DIR && !path.startsWith(RENDERER_DIR + sep)) {
       return new Response('Not found', { status: 404 });
@@ -531,6 +352,7 @@ function buildMenu(): void {
       label: '文件',
       submenu: [
         { label: '在访达中显示项目目录', click: () => void shell.openPath(WORKSPACE) },
+        { label: '打开配置目录', click: () => void shell.openPath(DATA_HOME) },
         { type: 'separator' },
         process.platform === 'darwin' ? { role: 'close' } : { role: 'quit' },
       ],
@@ -559,15 +381,7 @@ let quitting = false;
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('open-url', (event, url) => {
-    event.preventDefault();
-    void handleProtocolCallback(url);
-  });
-
-  app.on('second-instance', (_event, argv) => {
-    const callbackUrl = extractCallbackUrl(argv);
-    if (callbackUrl && !isLoginCallback(callbackUrl)) return;
-    if (callbackUrl) void handleProtocolCallback(callbackUrl);
+  app.on('second-instance', () => {
     if (!win) {
       createWindow();
       return;
@@ -593,14 +407,11 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   void app.whenReady().then(() => {
-    registerProtocolClient();
     kernelLog = createWriteStream(join(app.getPath('logs'), 'kernel.log'), { flags: 'a' });
     serveRenderer();
     registerIpc();
     buildMenu();
     kernel.start();
     createWindow();
-    const initialCallback = extractCallbackUrl(process.argv);
-    if (initialCallback) void handleProtocolCallback(initialCallback);
   });
 }

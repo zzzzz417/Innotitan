@@ -72,7 +72,7 @@ export function onServerRequest(listener: (request: IncomingRequest) => void): (
 let readyState: Extract<KernelState, { status: 'ready' }> | null = null;
 const readyWaiters: Array<(state: Extract<KernelState, { status: 'ready' }>) => void> = [];
 
-/** 内核就绪后的 initialize 结果（档位、后端地址）。 */
+/** 内核就绪后的 initialize 结果（模型等）。 */
 export function kernelReady(): Promise<Extract<KernelState, { status: 'ready' }>> {
   if (readyState) return Promise.resolve(readyState);
   return new Promise((resolve) => readyWaiters.push(resolve));
@@ -86,4 +86,19 @@ export function installKernelState(): void {
   };
   bridge.onKernelState(apply);
   void bridge.kernelState().then(apply);
+}
+
+/** 等内核就绪；等的过程中每次失败都把原因交给 `onFailure`。 */
+export function waitForKernel(onFailure: (message: string) => void): Promise<void> {
+  const bridge = desktopBridge();
+  return new Promise((resolve) => {
+    const apply = (state: KernelState) => {
+      if (state.status === 'failed') onFailure(state.message);
+      if (state.status !== 'ready') return;
+      stop();
+      resolve();
+    };
+    const stop = bridge.onKernelState(apply);
+    void bridge.kernelState().then(apply);
+  });
 }
