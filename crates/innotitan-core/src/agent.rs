@@ -185,7 +185,11 @@ fn dynamic_context(limits: &ToolLimits, tool_names: &[String], caps: ToolCaps, m
         } else {
             "Image evidence tools are unavailable for this model. Do not claim to have visually inspected the preview.".into()
         },
-        "You have no web access: do not claim to have looked anything up.".into(),
+        if caps.web_search {
+            tools::web_search::GUIDANCE.into()
+        } else {
+            "You have no web access: do not claim to have looked anything up.".into()
+        },
         multipart::GUIDANCE.into(),
         if caps.step_export { step::guidance() } else { String::new() },
         if caps.ask_user { ask_user::GUIDANCE.into() } else { String::new() },
@@ -318,6 +322,7 @@ impl Agent {
             modeling: self.toolbox.has_modeling(),
             step_export: self.step_validator.is_some(),
             reference_images: self.client.supports_images() && self.reference.is_some(),
+            web_search: self.client.direct.web_search,
         }
     }
 
@@ -758,6 +763,8 @@ impl Agent {
                 let selections = prompter.ask(request, cancel).await;
                 Some(ToolOutput::ok(ask_user::result_text(&questions, &selections)))
             }
+            tools::web_search::NAME if !caps.web_search => Some(unavailable()),
+            tools::web_search::NAME => tools::web_search::run(&self.client, arguments, cancel).await,
             step::NAME => {
                 let Some(validator) = self.step_validator.clone() else { return Some(unavailable()) };
                 let Some(target) = self.toolbox.project.render_target().map(|t| t.to_string()) else {

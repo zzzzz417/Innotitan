@@ -191,6 +191,7 @@ InnoCAD 的 Web 端继续保留。桌面端另走一条路：
   - 工具结果带图片时按 Web 的 `imageToolModelOutput` 发成内容数组（`input_image` + `input_text`）；后端对 Chat 和 Responses 上游都能转发。在真后端上验证过：模型能从三视图说出颜色、孔在哪一面、柱子在哪个角。
   - 回放历史时只保留本轮和最近一个带图的历史轮次的图片，其余换成 `{"image_omitted":true,"width","height"}`（宽高读 PNG 头）。
 - **`web_search`**：同 Web 的 `buildAgentWebSearchTools`：独立请求，只带原生搜索工具 `{"type":"web_search",...}` 和检索提示词（`x-cad-system-prompt-mode: client`，`instructions` 字段），结果 `{query, answer, sources, citationInstruction}`，来源去掉用户名、密码、锚点，最多 10 个。只在支持搜索的档位提供。用假后端测过；**本地后端目前没有支持搜索的档位，还没对真搜索跑过**。
+  （2026-12-24 起改为直连：独立请求带模型服务自带的 `web_search_20250305`，见 `tools/web_search.rs`；在第三方网关的 GPT 模型上实测能搜。）
 - **`update_design_state`**：校验和修补同 `aiDesignState.ts`；每轮把历史里最近一次的状态放进 `<turn_context>`（同 `formatAiDesignStateForPrompt`）。
 - **`ask_user`**：校验同 `aiAskUser.ts`；内核只定义 `UserPrompter` 接口，由宿主实现。
   - `exec`：终端里逐题问，输入编号、自己的答案或回车（用推荐项）。在真后端上跑通：模型问 4 题，拿到回答后写进设计状态。
@@ -291,7 +292,7 @@ InnoCAD 的 Web 端继续保留。桌面端另走一条路：
   历史在一轮开头算一次。中途压缩历史仍会被拒，这时去掉思考块重发。
 - **控制器不用 `tool_choice` 指定工具**（新模型不支持），改成在对话末尾追加 `<turn_controller>` 提示；模型可能不照做，参考图流程的约束因此比走后端时弱。
 
-还没做：桌面端跳过登录并隐藏依赖后端的功能；联网搜索；用真的模型服务跑通（目前只用假服务测过）。直连的效果不代表线上，接回后端后要重新评测。
+还没做：桌面端跳过登录并隐藏依赖后端的功能；用真的模型服务跑通（目前只用假服务测过）。直连的效果不代表线上，接回后端后要重新评测。
 
 ## 8. 分阶段计划
 

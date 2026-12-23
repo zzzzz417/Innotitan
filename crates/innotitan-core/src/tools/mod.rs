@@ -13,6 +13,7 @@ pub mod multipart;
 pub mod reference;
 pub mod step;
 pub mod vision;
+pub mod web_search;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -69,6 +70,8 @@ pub struct ToolCaps {
     pub step_export: bool,
     /// 本轮有参考图：提供参考图分析和对比。
     pub reference_images: bool,
+    /// 用模型服务自带的搜索联网（`auth.json` 里没关）。
+    pub web_search: bool,
 }
 
 /// 本轮的工具，顺序同 Web 端：建模工具、项目工具、`ask_user`、
@@ -93,6 +96,9 @@ pub fn definitions(caps: ToolCaps) -> Vec<FunctionTool> {
         if name == "replace_file" && caps.step_export {
             tools.push(step::definition());
         }
+    }
+    if caps.web_search {
+        tools.push(web_search::definition());
     }
     if caps.ask_user {
         tools.push(ask_user::definition());
