@@ -119,6 +119,9 @@ impl Project {
     /// 存一张截图到 `.innotitan/screenshots/<序号>-<名称>.png`，返回相对路径。
     /// 同名称、同内容的已经有了就用原来那张：反复截没变的模型不会越积越多，路径也不变。
     pub fn save_screenshot(&self, label: &str, png: &[u8]) -> std::io::Result<String> {
+        // 几张同时截好时一张一张存，序号才不会重。
+        static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _saving = SAVING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let dir = self.root.join(STATE_DIR).join(SCREENSHOTS_DIR);
         std::fs::create_dir_all(&dir)?;
         // 截图不该进用户的 git 仓库。
@@ -140,7 +143,7 @@ impl Project {
                 return Ok(relative(&name));
             }
         }
-        // 几张同时存时序号可能撞上，换下一个。
+        // 别的进程同时在存时可能撞上，换下一个。
         loop {
             last += 1;
             let name = format!("{last:04}-{label}.png");
@@ -287,6 +290,26 @@ pub fn normalize_path(path: &str) -> Result<String, ProjectError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screenshots_saved_together_get_different_numbers() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = Project::open(dir.path()).unwrap();
+        let mut numbers: Vec<String> = std::thread::scope(|scope| {
+            let jobs: Vec<_> = (0..16u8)
+                .map(|n| {
+                    let project = &project;
+                    scope.spawn(move || project.save_screenshot(&format!("view{n}"), &[n]).unwrap())
+                })
+                .collect();
+            jobs.into_iter()
+                .map(|job| job.join().unwrap().rsplit('/').next().unwrap()[..4].to_string())
+                .collect()
+        });
+        numbers.sort();
+        numbers.dedup();
+        assert_eq!(numbers.len(), 16);
+    }
 
     #[test]
     fn numbers_screenshots_and_reuses_identical_ones() {
