@@ -1,8 +1,7 @@
-//! 直连 Anthropic Messages 协议（`POST /v1/messages`），不经过自家后端。
+//! Anthropic Messages 协议（`POST /v1/messages`）：内核唯一的模型通道。
 //!
-//! 内核其他部分仍然只认 [`ResponsesRequest`] 和 [`StepResult`]，这里在收发时转换。
-//! 后端平时替我们做的两件事要在本地补上：系统提示词（`system_prompt.md`，取自 CAD 仓库的
-//! `defaultSystemPrompt.ts`）和把动态上下文拼进去。
+//! 内核其他部分只认 [`ModelRequest`] 和 [`crate::model::StepResult`]，这里在收发时转换。
+//! 系统提示词内置在 `system_prompt.md`（取自 CAD 仓库的 `defaultSystemPrompt.ts`）。
 //!
 //! `baseUrl` 可能是第三方兼容网关，所以只用协议里最基本的字段，不带 beta 头。
 
@@ -12,9 +11,9 @@ use innotitan_protocol::Usage;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::responses::{
+use crate::model::{
     ContentPart, ErrorClass, FinishReason, FunctionTool, ImageData, InputItem, ModelError, OutputItem, OutputKind,
-    ResponsesRequest, Role, StreamDelta, ToolResult, TypedItem, classify_stream_error,
+    ModelRequest, Role, StreamDelta, ToolResult, TypedItem, classify_stream_error,
 };
 
 pub const API_VERSION: &str = "2026-10-21";
@@ -28,7 +27,7 @@ const MIN_MAX_TOKENS: u32 = 16_000;
 /// 建模助手的系统提示词。
 pub const SYSTEM_PROMPT: &str = include_str!("system_prompt.md");
 
-/// `auth.json` 的 `anthropic` 一节。`apiKey` 或 `authToken` 有值时启用直连。
+/// `auth.json` 的 `anthropic` 一节。`apiKey` 或 `authToken` 必须填一个。
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AnthropicSettings {
@@ -82,7 +81,7 @@ impl Credential {
     }
 }
 
-/// 生效的直连配置。
+/// 生效的模型服务配置。
 #[derive(Clone)]
 pub struct Direct {
     pub base_url: String,
@@ -95,7 +94,7 @@ pub struct Direct {
 }
 
 impl AnthropicSettings {
-    /// 没填密钥时返回 None：不启用直连。
+    /// 没填密钥时返回 None。
     pub fn resolve(&self) -> Option<Direct> {
         let text = |value: &Option<String>| {
             value.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_string)
@@ -130,7 +129,7 @@ impl Direct {
     }
 
     /// 请求体。`replay_thinking` 为 false 时不回传思考块（见 [`is_thinking_rejected`]）。
-    pub fn body(&self, request: &ResponsesRequest, replay_thinking: bool) -> Value {
+    pub fn body(&self, request: &ModelRequest, replay_thinking: bool) -> Value {
         let base = request.instructions.as_deref().unwrap_or(SYSTEM_PROMPT);
         let mut system = base.trim_end().to_string();
         if let Some(context) = request.dynamic_context.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
@@ -241,7 +240,7 @@ fn messages(items: &[InputItem], replay_thinking: bool) -> Vec<Value> {
                 }
             }
             InputItem::Typed(TypedItem::Reasoning { summary, .. }) => {
-                // 只回传本协议的原始块；Responses 后端的加密内容这里用不了。
+                // 只回传本协议的原始块；旧会话里别的后端的加密内容这里用不了。
                 if replay_thinking
                     && let Some(block) = summary.first().filter(|b| is_thinking(b))
                 {
@@ -480,12 +479,10 @@ mod tests {
         AnthropicSettings { api_key: Some("k".into()), ..Default::default() }.resolve().unwrap()
     }
 
-    fn request(input: Vec<InputItem>) -> ResponsesRequest {
-        ResponsesRequest {
-            model: "tier-x".into(),
+    fn request(input: Vec<InputItem>) -> ModelRequest {
+        ModelRequest {
             input,
             tools: vec![FunctionTool::new("read_file", "读文件", json!({"type": "object"}))],
-            hosted_tools: Vec::new(),
             instructions: None,
             dynamic_context: Some("本轮说明".into()),
             max_output_tokens: None,

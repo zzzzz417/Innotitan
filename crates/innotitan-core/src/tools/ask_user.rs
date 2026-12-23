@@ -7,7 +7,7 @@ pub use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use crate::responses::FunctionTool;
+use crate::model::FunctionTool;
 
 pub const NAME: &str = "ask_user";
 pub const MAX_QUESTIONS: usize = 4;

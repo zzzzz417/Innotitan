@@ -35,12 +35,12 @@ interface TurnInfo {
 
 /** useAiAgent 的 turnId → 这一轮属于哪段对话。 */
 const turns = new Map<string, TurnInfo>();
-/** createModel 返回的模型 → 档位和 turnId（startAiStream 只拿得到模型）。 */
-const models = new WeakMap<object, { tier: string | null; turnId: string | null }>();
+/** createModel 返回的模型 → turnId（startAiStream 只拿得到模型）。 */
+const models = new WeakMap<object, { turnId: string | null }>();
 /** 每段对话最近一条用户消息（useAiAgent 把消息转给模型前记下）。 */
 const inputs = new Map<string, { text: string; images: UserImage[] }>();
-/** 这次运行里内核已经加载的会话 → 当前档位。 */
-const loadedThreads = new Map<string, string>();
+/** 这次运行里内核已经加载的会话。 */
+const loadedThreads = new Set<string>();
 
 export function registerKernelTurn(turnId: string, sessionId: string, projectPath: string | null): void {
   turns.set(turnId, { sessionId, projectPath, streamed: false });
@@ -71,11 +71,10 @@ export function recordKernelInput(sessionId: string, messages: Message[], attach
   inputs.set(sessionId, { text, images });
 }
 
-/** 包一层 createModel：记下档位（`tier-<代码>`）和这一轮的 ID。 */
+/** 包一层 createModel：记下这一轮的 ID。 */
 export const createKernelModel: ModelFactory = (config, usageContext, dynamicContext) => {
   const model = createModel(config, usageContext, dynamicContext);
-  const tier = config.managedBy === 'server' && config.model.startsWith('tier-') ? config.model.slice(5) : null;
-  models.set(model as object, { tier, turnId: usageContext?.turnId ?? null });
+  models.set(model as object, { turnId: usageContext?.turnId ?? null });
   return model;
 };
 
@@ -114,18 +113,14 @@ function channel<T>() {
   };
 }
 
-async function ensureThread(info: TurnInfo, tier: string | null): Promise<string> {
+async function ensureThread(info: TurnInfo): Promise<string> {
   const root = workspaceRoot();
   let threadId = getConversationThreadId(info.sessionId);
   if (threadId) {
-    const loadedTier = loadedThreads.get(threadId);
     try {
-      if (loadedTier === undefined) {
-        const resumed = await call('thread/resume', { threadId, projectRoot: root, ...(tier ? { tier } : {}) });
-        loadedThreads.set(threadId, resumed.thread.tier);
-      } else if (tier && loadedTier !== tier) {
-        const updated = await call('thread/setTier', { threadId, tier });
-        loadedThreads.set(threadId, updated.thread.tier);
+      if (!loadedThreads.has(threadId)) {
+        await call('thread/resume', { threadId, projectRoot: root });
+        loadedThreads.add(threadId);
       }
     } catch (error) {
       // 内核里的会话没了（被删、换了数据目录）：开一个新的接着聊。
@@ -137,11 +132,10 @@ async function ensureThread(info: TurnInfo, tier: string | null): Promise<string
   if (!threadId) {
     const started = await call('thread/start', {
       projectRoot: root,
-      ...(tier ? { tier } : {}),
       ...(info.projectPath ? { renderTarget: info.projectPath } : {}),
     });
     threadId = started.thread.threadId;
-    loadedThreads.set(threadId, started.thread.tier);
+    loadedThreads.add(threadId);
     await setConversationThread(info.sessionId, threadId, null);
   }
   return threadId;
@@ -287,7 +281,7 @@ export async function startKernelStream(args: StreamArgs): Promise<{ fullStream:
   let threadId: string;
   try {
     await flushWorkspace();
-    threadId = await ensureThread(info, model.tier);
+    threadId = await ensureThread(info);
   } catch (error) {
     return fail(describeStartError(error));
   }
@@ -308,7 +302,7 @@ export async function startKernelStream(args: StreamArgs): Promise<{ fullStream:
     stepOpen = false;
     out.push({
       type: 'finish-step',
-      response: { id: turnId ?? '', timestamp: new Date(), modelId: model.tier ?? 'kernel' },
+      response: { id: turnId ?? '', timestamp: new Date(), modelId: 'kernel' },
       usage: toUsage(usage),
       finishReason,
       rawFinishReason: finishReason,

@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
 pub use super::ask_user::BoxFuture;
-use crate::responses::FunctionTool;
+use crate::model::FunctionTool;
 
 pub const NAME: &str = "validate_step_export";
 const MAX_MESSAGE_CHARS: usize = 6000;

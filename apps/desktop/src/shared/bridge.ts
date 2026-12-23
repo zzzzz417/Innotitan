@@ -1,5 +1,5 @@
-// 主进程、preload 和界面共用的桥接类型。界面跑在沙箱里，只能通过 preload 暴露的两个对象碰外面：
-// `window.innotitan`（内核和工作区文件）和 `window.innocadDesktop`（Web 端已有的桌面登录桥）。
+// 主进程、preload 和界面共用的桥接类型。界面跑在沙箱里，只能通过 preload 暴露的
+// `window.innotitan` 碰外面（内核、工作区文件和对话记录）。
 
 import type {
   ClientRequests,
@@ -7,11 +7,10 @@ import type {
   RpcError,
   ServerNotification,
   ServerRequests,
-  UserInfo,
 } from '@bindings/index';
 
-/** 界面能调的内核方法：除了 `initialize`（主进程在内核启动时做）和账号令牌（走登录桥）。 */
-export type ClientMethod = Exclude<keyof ClientRequests, 'initialize' | 'account/session'>;
+/** 界面能调的内核方法：除了 `initialize`（主进程在内核启动时做）。 */
+export type ClientMethod = Exclude<keyof ClientRequests, 'initialize'>;
 export type ClientParams<M extends ClientMethod> = ClientRequests[M]['params'];
 export type ClientResult<M extends ClientMethod> = ClientRequests[M]['result'];
 
@@ -116,14 +115,6 @@ export interface DesktopBridge {
   openExternal(url: string): Promise<void>;
 }
 
-/** 同 apps/ui `platform/desktopAuth.ts` 的 `DesktopAccessSnapshot`。 */
-export interface DesktopAccessSnapshot {
-  revision: number;
-  session: { accessToken: string; accessTokenExpireAt: number; user: DesktopUser } | null;
-}
-
-export type DesktopUser = Omit<UserInfo, 'nickname'> & { nickname?: string };
-
 export const IPC = {
   kernelState: 'kernel:state',
   kernelRetry: 'kernel:retry',
@@ -132,11 +123,6 @@ export const IPC = {
   kernelServerRequest: 'kernel:serverRequest',
   kernelRespond: 'kernel:respond',
   openExternal: 'app:openExternal',
-  authGet: 'auth:get',
-  authRefresh: 'auth:refresh',
-  authLogin: 'auth:login',
-  authLogout: 'auth:logout',
-  authChanged: 'auth:changed',
   workspaceLoad: 'workspace:load',
   workspaceRead: 'workspace:read',
   workspaceWrite: 'workspace:write',

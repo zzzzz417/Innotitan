@@ -24,7 +24,7 @@ use crate::modeling::{
     validate_binding,
 };
 use crate::render::{RenderInput, View};
-use crate::responses::FunctionTool;
+use crate::model::FunctionTool;
 
 pub const ENTRY: &str = "enable_modeling_tools";
 pub const DEFERRED: [&str; 8] = [

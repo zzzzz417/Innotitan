@@ -4,7 +4,6 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import type { ServerNotification } from '@bindings/index';
 import {
   IPC,
-  type DesktopAccessSnapshot,
   type DesktopBridge,
   type IncomingRequest,
   type KernelState,
@@ -51,15 +50,15 @@ const bridge: DesktopBridge = {
 
 contextBridge.exposeInMainWorld('innotitan', bridge);
 
-// Web 端认的桌面登录桥（apps/ui `platform/desktopAuth.ts`）：令牌由内核管，刷新令牌不进界面。
+// 桌面端没有登录。Web 端靠这个对象认出自己跑在桌面端（apps/ui `platform/desktopAuth.ts`）：不读浏览器里
+// 存的登录信息，也不跳转登录页。所以保留它，但永远是未登录。
+const signedOut = { revision: 0, session: null };
 contextBridge.exposeInMainWorld('innocadDesktop', {
   version: 1,
-  getSession: (): Promise<DesktopAccessSnapshot> => ipcRenderer.invoke(IPC.authGet),
-  refreshSession: (rejectedAccessToken?: string): Promise<DesktopAccessSnapshot> =>
-    ipcRenderer.invoke(IPC.authRefresh, rejectedAccessToken),
-  login: (): Promise<void> => ipcRenderer.invoke(IPC.authLogin),
-  logout: (revokeRemote?: boolean): Promise<void> => ipcRenderer.invoke(IPC.authLogout, revokeRemote),
-  ready: (): Promise<void> => Promise.resolve(),
-  onSessionChanged: (callback: (snapshot: DesktopAccessSnapshot) => void) =>
-    subscribe<DesktopAccessSnapshot>(IPC.authChanged, callback),
+  getSession: () => Promise.resolve(signedOut),
+  refreshSession: () => Promise.resolve(signedOut),
+  login: () => Promise.resolve(),
+  logout: () => Promise.resolve(),
+  ready: () => Promise.resolve(),
+  onSessionChanged: () => () => undefined,
 });

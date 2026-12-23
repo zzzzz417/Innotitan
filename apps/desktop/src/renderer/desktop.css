@@ -1,0 +1,6 @@
+/* 只在桌面端生效的样式：藏掉依赖后端、又没有组件可以单独替换的入口。 */
+
+/* 设置里的“反馈”要登录后提交到后端。 */
+[data-testid='settings-nav-feedback'] {
+  display: none !important;
+}

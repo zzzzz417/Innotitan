@@ -8,8 +8,6 @@
 //! 客户端在 `initialize` 声明 `capabilities.askUser` 后，模型的 `ask_user` 调用变成服务端请求
 //! `item/tool/requestUserInput`；客户端的响应按 ID 交回等着的那一轮。声明了
 //! `capabilities.stepExport` 时，`validate_step_export` 同样变成 `item/tool/validateStepExport`。
-//!
-//! 登录（`account/*`）和 `innotitan login` 走同一个桌面登录事务，凭据写同一个 auth.json。
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -19,35 +17,26 @@ use std::time::Duration;
 
 use innotitan_core::VERSION;
 use innotitan_core::agent::new_id;
-use innotitan_core::config::Config;
 use innotitan_core::history::TurnRecord;
 use innotitan_core::runtime::{ManagedThread, Runtime, RuntimeError};
-use innotitan_core::tiers::{Tier, TierCatalog};
+use innotitan_core::tiers::Tier;
 use innotitan_core::tools::ask_user::{AskAnswer, AskRequest, BoxFuture, Selections, UserPrompter};
 use innotitan_core::tools::reference::ReferenceImage;
 use innotitan_core::tools::step::{StepRequest, StepValidator};
 use innotitan_core::protocol::Event;
-use innotitan_core::auth::TokenSource;
-use innotitan_core::config::{clear_login, save_login};
 use base64::Engine;
 use futures_util::future::BoxFuture as RenderFuture;
-use innotitan_core::login;
 use innotitan_core::render::{Camera, RawRender, RenderBackend, RenderError, RenderJob, Renderer, View};
 use innotitan_core::project::{self, FileMeta};
-use innotitan_core::loopback::LoopbackServer;
 use innotitan_core::protocol::Item;
 use innotitan_core::protocol::rpc::{
-    ACCOUNT_LOGIN_COMPLETED, ACCOUNT_LOGIN_PROGRESS, ACCOUNT_UPDATED, AccountLoginCallbackParams,
-    AccountLoginCallbackResult, AccountLoginCancelParams, AccountLoginCancelResult,
-    AccountLoginCompletedNotification, AccountLoginMode, AccountLoginProgressNotification,
-    AccountLoginStartParams, AccessSession, AccountLoginStartResult, AccountLogoutResult, AccountReadResult, AccountSessionParams, AccountSessionResult, AccountUpdatedNotification, IncomingMessage,
+    IncomingMessage,
     CANCEL_REQUEST, CancelRequestParams, ModelingReportParams, ModelingReportResult, PROJECT_FILES_CHANGED, RENDER_RUN, RENDER_SNAPSHOT, RenderCamera,
     RenderRunParams, RenderRunResult, RenderSnapshotParams, RenderSnapshotResult, RenderView, ProjectFileInfo, ProjectFileReadParams, ProjectFileReadResult, ProjectFileWriteParams,
     ProjectFileWriteResult, ProjectFilesChangedNotification, ProjectFilesListParams, ProjectFilesListResult, InitializeParams, PROTOCOL_VERSION, InitializeResult, Notification, REQUEST_USER_INPUT, RequestUserInputParams,
     RequestUserInputResult, Response, RpcError, ServerInfo, ServerRequest, ThreadInfo,
-    ThreadDeleteParams, ThreadDeleteResult, ThreadListParams, ThreadListResult, ThreadResult, ThreadResumeParams, ThreadResumeResult, ThreadSetTierParams,
-    ThreadStartParams, ThreadSummary, TierInfo, TiersListResult, TurnInterruptParams, TurnInterruptResult,
-    TurnStartParams, TurnStartResult, TurnView, UserImage, UserInfo, VALIDATE_STEP_EXPORT, ValidateStepExportParams,
+    ThreadDeleteParams, ThreadDeleteResult, ThreadListParams, ThreadListResult, ThreadResult, ThreadResumeParams, ThreadResumeResult, ThreadStartParams, ThreadSummary, TierInfo, TiersListResult, TurnInterruptParams, TurnInterruptResult,
+    TurnStartParams, TurnStartResult, TurnView, UserImage, VALIDATE_STEP_EXPORT, ValidateStepExportParams,
     error_code,
 };
 use serde::Serialize;
@@ -57,7 +46,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{OnceCell, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use crate::common::{ApiArgs, load_config, runtime_with};
+use crate::common::{load_config, runtime};
 
 /// 一个加载着的对话。`thread` 在一轮期间被那一轮的任务锁住；`running` 只在开始和结束时短暂锁。
 struct Slot {
@@ -69,31 +58,8 @@ struct Slot {
     running: Mutex<Option<CancellationToken>>,
 }
 
-enum ActiveLogin {
-    /// 轮询事务或本机回环回调：有任务在等，取消就停。
-    Background { id: String, cancel: CancellationToken },
-    Callback(login::PendingCallbackLogin),
-}
-
-impl ActiveLogin {
-    fn id(&self) -> &str {
-        match self {
-            ActiveLogin::Background { id, .. } => id,
-            ActiveLogin::Callback(pending) => &pending.login_id,
-        }
-    }
-
-    fn cancel(self) {
-        if let ActiveLogin::Background { cancel, .. } = self {
-            cancel.cancel();
-        }
-    }
-}
-
 struct Server {
-    api: Mutex<Option<ApiArgs>>,
     runtime: OnceCell<Arc<Runtime>>,
-    api_base: OnceCell<String>,
     threads: Mutex<HashMap<String, Arc<Slot>>>,
     out: mpsc::UnboundedSender<String>,
     /// 客户端能回答提问。
@@ -103,8 +69,6 @@ struct Server {
     /// 发给客户端、还没收到响应的请求。
     pending: Mutex<HashMap<String, oneshot::Sender<Result<Value, RpcError>>>>,
     next_request: AtomicU64,
-    /// 进行中的登录。
-    login: Mutex<Option<ActiveLogin>>,
     /// 各项目上次看到的文件，用来算 `project/filesChanged`。
     files: Mutex<HashMap<PathBuf, Vec<FileMeta>>>,
 }
@@ -212,9 +176,6 @@ struct ClientRenderer {
 
 /// 同本机 OpenSCAD 的超时。
 const CLIENT_RENDER_TIMEOUT: Duration = Duration::from_secs(180);
-/// `account/session` 里过期时间未知的令牌报多久后过期（毫秒）。
-const UNKNOWN_EXPIRY_HORIZON_MS: u64 = 10 * 60 * 1000;
-
 /// 等着的请求被丢下（这一轮中断时 future 被丢掉，或超时）时通知客户端。
 struct PendingRequest {
     server: Weak<Server>,
@@ -313,10 +274,6 @@ impl RenderBackend for ClientRenderer {
     }
 }
 
-fn user_info(user: innotitan_core::auth::User) -> UserInfo {
-    UserInfo { user_id: user.user_id, username: user.username, nickname: user.nickname }
-}
-
 fn user_image(image: &ReferenceImage) -> UserImage {
     UserImage {
         filename: image.filename.clone(),
@@ -382,14 +339,13 @@ fn tier_info(tier: &Tier) -> TierInfo {
         label: tier.label.clone(),
         description: tier.description.clone(),
         supports_images: tier.supports_images,
-        supports_web_search: tier.supports_web_search,
     }
 }
 
-fn tiers_result(catalog: &TierCatalog) -> TiersListResult {
+fn tiers_result(tier: &Tier) -> TiersListResult {
     TiersListResult {
-        tiers: catalog.tiers.iter().map(tier_info).collect(),
-        default_tier: catalog.resolve(None).map(|t| t.code.clone()),
+        tiers: vec![tier_info(tier)],
+        default_tier: Some(tier.code.clone()),
     }
 }
 
@@ -500,18 +456,12 @@ impl Server {
     async fn handle(self: &Arc<Self>, method: &str, raw: Value) -> Handled {
         match method {
             "initialize" => self.initialize(params(raw)?).await,
-            "tiers/list" => json(tiers_result(&self.runtime()?.refresh_catalog().await?)),
+            "tiers/list" => json(tiers_result(self.runtime()?.tier())),
             "thread/start" => self.thread_start(params(raw)?).await,
             "thread/resume" => self.thread_resume(params(raw)?).await,
             "thread/list" => self.thread_list(params(raw)?),
-            "thread/setTier" => self.thread_set_tier(params(raw)?).await,
             "thread/delete" => self.thread_delete(params(raw)?).await,
             "turn/interrupt" => self.turn_interrupt(params(raw)?),
-            "account/read" => self.account_read().await,
-            "account/login/callback" => self.account_login_callback(params(raw)?).await,
-            "account/login/cancel" => self.account_login_cancel(params(raw)?),
-            "account/logout" => self.account_logout().await,
-            "account/session" => self.account_session(params(raw)?).await,
             "project/files/list" => self.files_list(params(raw)?),
             "project/files/read" => self.file_read(params(raw)?),
             "project/files/write" => self.file_write(params(raw)?),
@@ -539,29 +489,19 @@ impl Server {
         let runtime = match self.runtime.get() {
             Some(runtime) => runtime.clone(),
             None => {
-                // 不拿走：这次失败（后端连不上等）后，客户端重试 initialize 还要用。
-                let api = self.api.lock().ok().and_then(|a| a.clone()).unwrap_or_default();
-                let config: Config = load_config(api, None)?;
-                let api_base = match (&config.api_base, &config.direct) {
-                    // 直连时没有后端也能用。
-                    (None, Some(_)) => String::new(),
-                    _ => crate::common::require_api_base(&config)?,
-                };
+                // 失败（没配密钥等）后客户端会重试 initialize，每次都重读配置。
+                let config = load_config()?;
                 let renderer = params.capabilities.as_ref().is_some_and(|c| c.render).then(|| {
                     Renderer::new(Arc::new(ClientRenderer { server: Arc::downgrade(self) }))
                 });
-                let runtime = Arc::new(runtime_with(config, renderer).await?);
-                let _ = self.api_base.set(api_base);
+                let runtime = Arc::new(runtime(&config, renderer)?);
                 self.runtime.get_or_init(|| async { runtime }).await.clone()
             }
         };
-        let user = runtime.client().auth().session().await.and_then(|s| s.user).map(user_info);
-        let tiers = tiers_result(&runtime.catalog());
+        let tiers = tiers_result(runtime.tier());
         json(InitializeResult {
             server_info: ServerInfo { name: "innotitan".into(), version: VERSION.into() },
             protocol_version: PROTOCOL_VERSION,
-            api_base: self.api_base.get().cloned().unwrap_or_default(),
-            user,
             tiers: tiers.tiers,
             default_tier: tiers.default_tier,
             renderer: runtime.renderer().describe(),
@@ -570,13 +510,8 @@ impl Server {
 
     async fn thread_start(self: &Arc<Self>, params: ThreadStartParams) -> Handled {
         let runtime = self.runtime()?;
-        // 启动时还没登录，档位列表是空的。
-        if runtime.catalog().tiers.is_empty() {
-            runtime.refresh_catalog().await?;
-        }
         let thread = runtime.start_thread(
             std::path::Path::new(&params.project_root),
-            params.tier.as_deref(),
             params.render_target.as_deref(),
         )?;
         let info = thread_info(&thread);
@@ -586,24 +521,17 @@ impl Server {
 
     async fn thread_resume(self: &Arc<Self>, params: ThreadResumeParams) -> Handled {
         let runtime = self.runtime()?;
-        if runtime.catalog().tiers.is_empty() {
-            runtime.refresh_catalog().await?;
-        }
         let project = params.project_root.as_deref().map(std::path::Path::new);
         // 已经加载的对话直接用，避免同一个会话文件被两份内存状态写。
         let id = runtime.store().resolve(&params.thread_id, project).map_err(RuntimeError::from)?;
         if let Ok(slot) = self.slot(&id) {
-            let mut thread = slot.thread.lock().await;
-            if let Some(tier) = &params.tier {
-                let tier = runtime.resolve_tier(Some(tier))?;
-                thread.set_tier(tier);
-            }
+            let thread = slot.thread.lock().await;
             return json(ThreadResumeResult {
                 thread: thread_info(&thread),
                 turns: thread.agent.thread.turns.iter().map(turn_view).collect(),
             });
         }
-        let thread = runtime.resume_thread(&id, None, params.tier.as_deref())?;
+        let thread = runtime.resume_thread(&id, None)?;
         let result = ThreadResumeResult {
             thread: thread_info(&thread),
             turns: thread.agent.thread.turns.iter().map(turn_view).collect(),
@@ -652,18 +580,6 @@ impl Server {
         }
         let deleted = runtime.store().delete(&id).map_err(RuntimeError::from)?;
         json(ThreadDeleteResult { deleted })
-    }
-
-    async fn thread_set_tier(&self, params: ThreadSetTierParams) -> Handled {
-        let runtime = self.runtime()?;
-        let slot = self.slot(&params.thread_id)?;
-        if slot.running.lock().map(|r| r.is_some()).unwrap_or(false) {
-            return Err(fail(error_code::TURN_IN_PROGRESS, "这一轮结束后再换档位"));
-        }
-        let tier = runtime.resolve_tier(Some(&params.tier))?;
-        let mut thread = slot.thread.lock().await;
-        thread.set_tier(tier);
-        json(ThreadResult { thread: thread_info(&thread) })
     }
 
     /// `turn/start` 自己回响应：先把 turnId 写出去，再开始这一轮，保证客户端先收到响应、
@@ -885,333 +801,6 @@ impl Server {
         self.send(&Notification::new(method, params));
     }
 
-    async fn account(&self, runtime: &Runtime) -> AccountUpdatedNotification {
-        let session = runtime.client().auth().session().await;
-        AccountUpdatedNotification {
-            logged_in: session.is_some(),
-            user: session.and_then(|s| s.user).map(user_info),
-        }
-    }
-
-    async fn account_read(&self) -> Handled {
-        let runtime = self.runtime()?;
-        let account = self.account(&runtime).await;
-        let pending_login_id = self.login.lock().ok().and_then(|l| l.as_ref().map(|a| a.id().to_string()));
-        json(AccountReadResult { logged_in: account.logged_in, user: account.user, pending_login_id })
-    }
-
-    async fn finish_login(
-        &self,
-        runtime: &Arc<Runtime>,
-        api_base: &str,
-        login_id: String,
-        session: innotitan_core::auth::Session,
-    ) -> Result<Option<UserInfo>, String> {
-        let user = session.user.clone().map(user_info);
-        let home = runtime.home().to_path_buf();
-        let (base, saved_session) = (api_base.to_string(), session.clone());
-        // 写文件要等跨进程锁，别占着运行时的线程。
-        let saved = tokio::task::spawn_blocking(move || save_login(&home, &base, TokenSource::Desktop, saved_session))
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()));
-        match saved {
-            Ok(_) => {
-                runtime.client().auth().set_session(Some(session), TokenSource::Desktop).await;
-                self.notify(
-                    ACCOUNT_LOGIN_COMPLETED,
-                    AccountLoginCompletedNotification { login_id, success: true, error: None, user: user.clone() },
-                );
-                self.notify(ACCOUNT_UPDATED, self.account(runtime).await);
-                Ok(user)
-            }
-            Err(error) => {
-                let message = format!("保存登录凭据失败：{error}");
-                self.login_failed(login_id, message.clone());
-                Err(message)
-            }
-        }
-    }
-
-    /// `account/login/start` 自己回响应（同 `turn/start`）：先回 browserUrl，再推进度通知。
-    async fn account_login_start(self: Arc<Self>, id: Value, raw: Value) {
-        let start_params: AccountLoginStartParams = match params(raw) {
-            Ok(p) => p,
-            Err(failure) => return self.send(&failure.response(id)),
-        };
-        let runtime = match self.runtime() {
-            Ok(r) => r,
-            Err(failure) => return self.send(&failure.response(id)),
-        };
-        let api_base = self.api_base.get().cloned().unwrap_or_default();
-
-        let http = runtime.client().http();
-        let created = match login::start(http, &api_base).await {
-            Ok(created) => created,
-            Err(e) => {
-                return self.send(&fail(error_code::SERVER_ERROR, format!("发起登录失败：{e}")).response(id));
-            }
-        };
-
-        if start_params.prefer_loopback == Some(true) {
-            // 后端只给固定端口时，上一次登录可能还占着：先停掉它。
-            if let Some(prev) = self.login.lock().ok().and_then(|mut l| l.take()) {
-                prev.cancel();
-            }
-            if let Some((server, pending)) = login::try_loopback(http, &api_base, &created).await {
-                return self.loopback_login(id, &runtime, &api_base, server, pending).await;
-            }
-        }
-
-        if start_params.mode.unwrap_or_default() == AccountLoginMode::Callback {
-            let pending = match login::into_callback(http, &api_base, created).await {
-                Ok(p) => p,
-                Err(e) => {
-                    return self.send(&fail(error_code::SERVER_ERROR, format!("发起登录失败：{e}")).response(id));
-                }
-            };
-            let result = AccountLoginStartResult {
-                login_id: pending.login_id.clone(),
-                browser_url: pending.authorize_url.clone(),
-                expires_at: pending.expires_at,
-            };
-            self.replace_login(ActiveLogin::Callback(pending));
-            match json(result) {
-                Ok(value) => self.send(&Response::ok(id, value)),
-                Err(failure) => self.send(&failure.response(id)),
-            }
-            return;
-        }
-
-        let pending = created;
-        let login_id = pending.request_id.clone();
-        let cancel = CancellationToken::new();
-        self.replace_login(ActiveLogin::Background { id: login_id.clone(), cancel: cancel.clone() });
-        let result = AccountLoginStartResult {
-            login_id: login_id.clone(),
-            browser_url: pending.browser_url.clone(),
-            expires_at: pending.expires_at,
-        };
-        match json(result) {
-            Ok(value) => self.send(&Response::ok(id, value)),
-            Err(failure) => return self.send(&failure.response(id)),
-        }
-
-        let mut on_phase = |phase: &str| {
-            let progress = AccountLoginProgressNotification { login_id: login_id.clone(), phase: phase.to_string() };
-            self.notify(ACCOUNT_LOGIN_PROGRESS, progress);
-        };
-        let waited = login::wait(http, &api_base, &pending, login::POLL_INTERVAL, &cancel, &mut on_phase).await;
-        self.clear_login(&login_id);
-        match waited {
-            Ok((session, proof)) => {
-                if self.finish_login(&runtime, &api_base, login_id, session).await.is_ok() {
-                    login::acknowledge(http, &api_base, &pending, &proof).await;
-                }
-            }
-            Err(error) => {
-                self.login_failed(login_id, error.to_string());
-            }
-        }
-    }
-
-    /// 本机回环回调登录：回 browserUrl，等浏览器跳回来，兑换并保存。
-    async fn loopback_login(
-        &self,
-        id: Value,
-        runtime: &Arc<Runtime>,
-        api_base: &str,
-        server: LoopbackServer,
-        pending: login::PendingCallbackLogin,
-    ) {
-        let login_id = pending.login_id.clone();
-        let cancel = CancellationToken::new();
-        self.replace_login(ActiveLogin::Background { id: login_id.clone(), cancel: cancel.clone() });
-        let result = AccountLoginStartResult {
-            login_id: login_id.clone(),
-            browser_url: pending.authorize_url.clone(),
-            expires_at: pending.expires_at,
-        };
-        match json(result) {
-            Ok(value) => self.send(&Response::ok(id, value)),
-            Err(failure) => return self.send(&failure.response(id)),
-        }
-        let waited = server.wait(&pending, &cancel).await;
-        self.clear_login(&login_id);
-        let (code, browser) = match waited {
-            Ok(received) => received,
-            Err(error) => return self.login_failed(login_id, error.to_string()),
-        };
-        let session = match login::exchange(runtime.client().http(), api_base, &pending, &code).await {
-            Ok(session) => session,
-            Err(error) => {
-                self.login_failed(login_id, error.to_string());
-                return browser.failed(&error.to_string()).await;
-            }
-        };
-        match self.finish_login(runtime, api_base, login_id, session).await {
-            Ok(_) => browser.succeeded().await,
-            Err(message) => browser.failed(&message).await,
-        }
-    }
-
-    /// 记下新的登录，取消上一次。
-    fn replace_login(&self, login: ActiveLogin) {
-        if let Some(prev) = self.login.lock().ok().and_then(|mut l| l.replace(login)) {
-            prev.cancel();
-        }
-    }
-
-    fn clear_login(&self, login_id: &str) {
-        if let Ok(mut current) = self.login.lock()
-            && current.as_ref().is_some_and(|a| a.id() == login_id)
-        {
-            *current = None;
-        }
-    }
-
-    fn login_failed(&self, login_id: String, error: String) {
-        self.notify(
-            ACCOUNT_LOGIN_COMPLETED,
-            AccountLoginCompletedNotification { login_id, success: false, error: Some(error), user: None },
-        );
-    }
-
-    async fn account_login_callback(&self, params: AccountLoginCallbackParams) -> Handled {
-        let runtime = self.runtime()?;
-        let api_base = self.api_base.get().cloned().unwrap_or_default();
-        // 先校验再取走：任何网页都能打开 innocad:// 链接，不属于这次登录的不能让它中断。
-        let (pending, parsed) = {
-            let mut guard = self.login.lock().map_err(|_| fail(error_code::INTERNAL_ERROR, "状态锁损坏"))?;
-            let Some(ActiveLogin::Callback(pending)) = guard.as_ref() else {
-                return Err(fail(error_code::INVALID_PARAMS, "当前没有等待协议回调的登录请求"));
-            };
-            let parsed = login::parse_callback_url(&params.url, &pending.app_callback_uri, pending.state_ref());
-            if let Err(error @ login::LoginError::NotThisLogin(_)) = &parsed {
-                return Err(fail(error_code::INVALID_PARAMS, error.to_string()));
-            }
-            let pending = pending.clone();
-            *guard = None;
-            (pending, parsed)
-        };
-        let login_id = pending.login_id.clone();
-        let code = match parsed {
-            Ok(code) => code,
-            Err(error) => {
-                let message = error.to_string();
-                self.login_failed(login_id, message.clone());
-                return Err(fail(error_code::SERVER_ERROR, message));
-            }
-        };
-        let session = match login::exchange(runtime.client().http(), &api_base, &pending, &code).await {
-            Ok(session) => session,
-            Err(error) => {
-                let message = error.to_string();
-                self.login_failed(login_id, message.clone());
-                return Err(fail(error_code::SERVER_ERROR, message));
-            }
-        };
-        self.finish_login(&runtime, &api_base, login_id.clone(), session)
-            .await
-            .map_err(|e| fail(error_code::SERVER_ERROR, e))?;
-        json(AccountLoginCallbackResult { login_id })
-    }
-
-    fn account_login_cancel(&self, params: AccountLoginCancelParams) -> Handled {
-        let mut login = self.login.lock().map_err(|_| fail(error_code::INTERNAL_ERROR, "状态锁损坏"))?;
-        let cancelled = match login.as_ref() {
-            Some(active) if active.id() == params.login_id => {
-                if let Some(prev) = login.take() {
-                    let is_callback = matches!(prev, ActiveLogin::Callback(_));
-                    prev.cancel();
-                    if is_callback {
-                        self.notify(
-                            ACCOUNT_LOGIN_COMPLETED,
-                            AccountLoginCompletedNotification {
-                                login_id: params.login_id,
-                                success: false,
-                                error: Some("登录已取消".into()),
-                                user: None,
-                            },
-                        );
-                    }
-                }
-                true
-            }
-            _ => false,
-        };
-        json(AccountLoginCancelResult { cancelled })
-    }
-
-    /// 给界面的访问令牌：快过期时先刷新；`rejectedAccessToken` 和当前令牌相同时强制刷新一次。
-    async fn account_session(&self, params: AccountSessionParams) -> Handled {
-        let runtime = self.runtime()?;
-        let client = runtime.client();
-        let (auth, http) = (client.auth(), client.http());
-        let api_base = self.api_base.get().cloned().unwrap_or_default();
-        let before = auth.session().await.map(|s| s.access_token);
-        let refreshed = match &params.rejected_access_token {
-            Some(rejected) => auth.refresh_after_unauthorized(http, &api_base, rejected).await.map(|_| ()),
-            None => {
-                auth.access_token(http, &api_base).await;
-                Ok(())
-            }
-        };
-        if let Err(error) = refreshed {
-            // 刷新令牌失效：界面按未登录处理，重新登录。
-            eprintln!("app-server：刷新登录失败：{error}");
-            return json(AccountSessionResult { session: None });
-        }
-        // 只有令牌没有用户信息（环境变量或手写的 auth.json）：向后端取一次。
-        if let Some(current) = auth.session().await
-            && current.user.is_none()
-        {
-            match innotitan_core::auth::fetch_user(http, &api_base, &current.access_token).await {
-                Ok(user) => auth.fill_user(&current.access_token, user).await,
-                Err(error) => eprintln!("app-server：{error}"),
-            }
-        }
-        let session = auth.session().await;
-        if session.as_ref().map(|s| &s.access_token) != before.as_ref() {
-            self.notify(ACCOUNT_UPDATED, self.account(&runtime).await);
-        }
-        let session = session.and_then(|s| {
-            let user = s.user.map(user_info)?;
-            Some(AccessSession {
-                access_token: s.access_token,
-                // 不知道过期时间（环境变量或只有令牌的 auth.json）：报一个近的时间，界面到时再来问；
-                // 真过期了后端回 401，界面带着被拒的令牌来刷新。报 0 会让界面每次请求前都来刷新。
-                access_token_expire_at: s.access_token_expire_at.unwrap_or_else(|| innotitan_core::session::now_ms() + UNKNOWN_EXPIRY_HORIZON_MS),
-                user,
-            })
-        });
-        json(AccountSessionResult { session })
-    }
-
-    async fn account_logout(&self) -> Handled {
-        let runtime = self.runtime()?;
-        if let Some(prev) = self.login.lock().ok().and_then(|mut l| l.take()) {
-            prev.cancel();
-        }
-        let auth = runtime.client().auth();
-        let home = runtime.home().to_path_buf();
-        let cleared = tokio::task::spawn_blocking(move || clear_login(&home))
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()))
-            .map_err(|e| fail(error_code::SERVER_ERROR, format!("清除登录凭据失败：{e}")))?;
-        // 凭据可能来自环境变量，文件里没有：内存里的照样清掉。
-        let previous = cleared.or(auth.session().await);
-        auth.set_session(None, auth.current_source().await).await;
-        let mut backend_notified = false;
-        if let Some(session) = &previous
-            && !session.access_token.is_empty()
-        {
-            let api_base = self.api_base.get().cloned().unwrap_or_default();
-            backend_notified = login::logout(runtime.client().http(), &api_base, &session.access_token).await;
-        }
-        self.notify(ACCOUNT_UPDATED, self.account(&runtime).await);
-        json(AccountLogoutResult { was_logged_in: previous.is_some(), backend_notified })
-    }
-
     fn turn_interrupt(&self, params: TurnInterruptParams) -> Handled {
         let slot = self.slot(&params.thread_id)?;
         let token = slot.running.lock().ok().and_then(|r| r.clone());
@@ -1223,7 +812,7 @@ impl Server {
     }
 }
 
-pub async fn run(api: ApiArgs) -> anyhow::Result<i32> {
+pub async fn run() -> anyhow::Result<i32> {
     let (out, mut lines) = mpsc::unbounded_channel::<String>();
     let writer = tokio::spawn(async move {
         let mut stdout = tokio::io::stdout();
@@ -1235,16 +824,13 @@ pub async fn run(api: ApiArgs) -> anyhow::Result<i32> {
         }
     });
     let server = Arc::new(Server {
-        api: Mutex::new(Some(api)),
         runtime: OnceCell::new(),
-        api_base: OnceCell::new(),
         threads: Mutex::new(HashMap::new()),
         out,
         ask_user: AtomicBool::new(false),
         step_export: AtomicBool::new(false),
         pending: Mutex::new(HashMap::new()),
         next_request: AtomicU64::new(0),
-        login: Mutex::new(None),
         files: Mutex::new(HashMap::new()),
     });
     eprintln!("innotitan app-server {VERSION}：在标准输入等待 JSON-RPC 请求");
@@ -1290,11 +876,6 @@ pub async fn run(api: ApiArgs) -> anyhow::Result<i32> {
             server.turn_start(id, message.params);
             continue;
         }
-        if method == "account/login/start" {
-            let raw = message.params;
-            tokio::spawn(async move { server.account_login_start(id, raw).await });
-            continue;
-        }
         tokio::spawn(async move {
             let response = match server.handle(&method, message.params).await {
                 Ok(result) => Response::ok(id, result),
@@ -1304,12 +885,9 @@ pub async fn run(api: ApiArgs) -> anyhow::Result<i32> {
         });
     }
 
-    // 标准输入关闭：等着的提问作废，登录取消，中断还在跑的轮次，等它们收尾落盘后退出。
+    // 标准输入关闭：等着的提问作废，中断还在跑的轮次，等它们收尾落盘后退出。
     if let Ok(mut pending) = server.pending.lock() {
         pending.clear();
-    }
-    if let Some(active) = server.login.lock().ok().and_then(|mut l| l.take()) {
-        active.cancel();
     }
     let slots: Vec<Arc<Slot>> = server.threads.lock().map(|t| t.values().cloned().collect()).unwrap_or_default();
     for slot in &slots {

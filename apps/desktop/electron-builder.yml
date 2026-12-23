@@ -3,10 +3,6 @@
 appId: com.innotitan.desktop
 productName: Innotitan
 artifactName: ${productName}-${version}-${os}-${arch}.${ext}
-protocols:
-  - name: Innotitan
-    schemes:
-      - innocad
 directories:
   output: release
 files:

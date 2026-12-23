@@ -16,7 +16,7 @@ use innotitan_protocol::{Item, Usage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::responses::{ContentPart, InputItem, MessageItem, Role, ToolResult, TypedItem};
+use crate::model::{ContentPart, InputItem, MessageItem, Role, ToolResult, TypedItem};
 use crate::tools::reference::{self, ReferenceImage};
 
 const MAX_HISTORICAL_TOOL_RESULT_CHARS: usize = 8_000;
@@ -467,7 +467,7 @@ mod tests {
         png.extend_from_slice(&[8, 6, 0, 0, 0]);
         InputItem::Typed(TypedItem::FunctionCallOutput {
             call_id: id.into(),
-            output: ToolResult { text: "Screenshot captured successfully.".into(), images: vec![crate::responses::ImageData::png(&png)] },
+            output: ToolResult { text: "Screenshot captured successfully.".into(), images: vec![crate::model::ImageData::png(&png)] },
         })
     }
 

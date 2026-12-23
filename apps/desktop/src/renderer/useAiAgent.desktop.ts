@@ -149,6 +149,8 @@ export function useAiAgent(options: UseAiAgentOptions = {}): UseAiAgentReturn {
   const testOverrides = useMemo(
     () => ({
       ...options.testOverrides,
+      // 桌面端没有登录。
+      requireAuth: false,
       createModel: createKernelModel,
       startAiStream: startKernelStream as unknown as typeof startAiStream,
       messagesToModelMessages: messagesToModelMessagesForKernel as typeof messagesToModelMessages,

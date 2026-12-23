@@ -4,8 +4,4 @@ export type ThreadResumeParams = {
 /**
  * 完整 ID、唯一前缀，或 `last`（`projectRoot` 下最近的对话）。
  */
-threadId: string, projectRoot?: string, 
-/**
- * 不给沿用上次的档位。
- */
-tier?: string, };
+threadId: string, projectRoot?: string, };

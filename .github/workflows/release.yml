@@ -2,7 +2,6 @@
 # 发布到 GitHub Release。也可以在 Actions 页面手动运行：只编译，安装包在这次运行的 artifacts 里，不发布。
 #
 # 桌面端用到的仓库设置（都可以不设）：
-#   变量 INNOTITAN_API_BASE           安装包默认连的后端（用户没在 settings.json 里配时用）
 #   密钥 MAC_CSC_LINK、MAC_CSC_KEY_PASSWORD    macOS 签名证书（.p12 的 base64）和密码
 #   密钥 APPLE_ID、APPLE_APP_SPECIFIC_PASSWORD、APPLE_TEAM_ID    macOS 公证
 #   密钥 WIN_CSC_LINK、WIN_CSC_KEY_PASSWORD    Windows 签名证书和密码
@@ -144,8 +143,6 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: 编译界面
-        env:
-          INNOTITAN_DEFAULT_API_BASE: ${{ vars.INNOTITAN_API_BASE }}
         run: pnpm desktop:build
 
       - name: 打包
