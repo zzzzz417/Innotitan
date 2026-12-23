@@ -46,7 +46,7 @@ innotitan app-server                               # JSON-RPC 服务，供桌面
 
 除了文件和渲染工具，内核还提供：
 
-- `get_preview_screenshot`、`get_orthographic_views`、`get_section_view`：用 OpenSCAD 出 PNG，
+- `get_preview_screenshot`、`get_orthographic_views`、`get_section_view`：3D 由内置的软件渲染器出 PNG（不需要窗口和显卡），2D 由 OpenSCAD 导出，
   尺寸、视角和拼图版式同 Web 端。`auth.json` 里 `images` 设为 `false` 时不提供。
 - `update_design_state`：结构化设计状态，每轮放进 `<turn_context>`，历史被压缩后关键事实还在。
 - `ask_user`：一轮中途向用户提问。`exec` 在终端里直接问（标准输入和标准错误都是终端、
@@ -142,7 +142,9 @@ printf '%s\n' \
 ### 渲染引擎
 
 内核通过 `RenderEngine` 接口（`crates/innotitan-render`）编译和截图：给源码，拿回网格（OFF）或 SVG 和结构化的诊断；
-给网格或源码，拿回 PNG。命令行参数、错误文字解析这些 OpenSCAD 特有的东西都在 `openscad/` 里。换引擎分两处：
+给网格或源码，拿回 PNG。命令行参数、错误文字解析这些 OpenSCAD 特有的东西都在 `openscad/` 里。网格截图有内置的纯 CPU 实现
+（`raster.rs`），新引擎不用自己做
+换引擎分两处：
 
 - **命令行**：实现 `RenderEngine`，再改 `core/render.rs` 的 `Renderer::system`。
 - **桌面端里内核发起的渲染**：实现 `renderEngine.ts` 的接口，再改 `renderHost.ts` 里的 `engine`
@@ -170,6 +172,7 @@ printf '%s\n' \
 | `core/tools/step.rs` | STEP 校验的定义和结果整理；宿主实现 `StepValidator` | `validateStepForAi` |
 | `core/edit.rs` | `apply_edit` 的精确替换 | `resolveExactReplacement` |
 | `render/lib.rs` | 渲染引擎接口和公共类型 | — |
+| `render/raster.rs`、`render/off.rs` | 内置的网格截图：打光、描边、半透明、剖切；OFF 解析 | `offscreenRenderer.ts` |
 | `render/openscad/` | OpenSCAD 引擎：调系统程序、解析错误输出、截图场景 | `render.rs`、`renderService.ts` |
 | `core/render.rs` | 选用引擎、结果缓存、2D 回退、剖切计算 | `renderService.ts` |
 | `core/mesh.rs` | OFF 网格几何分析 | `utils/meshAnalysis.ts` |

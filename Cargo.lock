@@ -831,6 +831,7 @@ name = "innotitan-render"
 version = "0.1.2"
 dependencies = [
  "futures-util",
+ "image",
  "tempfile",
  "thiserror",
  "tokio",

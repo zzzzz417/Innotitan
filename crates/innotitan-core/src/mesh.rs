@@ -5,6 +5,8 @@
 
 use std::collections::HashMap;
 
+pub use innotitan_render::off::{Mesh, parse_off};
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bounds {
     pub min: [f64; 3],
@@ -43,77 +45,12 @@ pub struct GeometryReport {
     pub warnings: Vec<String>,
 }
 
-pub struct Mesh {
-    pub positions: Vec<f64>,
-    pub triangles: Vec<usize>,
-}
-
 /// 装配体里间距小于此值的零件视为接触（销在间隙孔里、零件放在面上）。
 const SURFACE_CONTACT_TOLERANCE: f64 = 1.0;
 /// 表面距离只解析到这么远。
 const SURFACE_GAP_SEARCH: f64 = 5.0;
 /// 更大的网格跳过表面检查，保证每次编辑结果都快。
 const SURFACE_GAP_TRIANGLE_LIMIT: usize = 300_000;
-
-pub fn parse_off(content: &str) -> Result<Mesh, String> {
-    let lines: Vec<&str> = content
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .collect();
-    if lines.is_empty() {
-        return Err("OFF mesh is empty.".into());
-    }
-    let (counts, mut cursor) = if lines[0] == "OFF" && lines.len() > 1 {
-        (lines[1], 2)
-    } else if let Some(rest) = lines[0].strip_prefix("OFF") {
-        (rest.trim(), 1)
-    } else {
-        return Err("Invalid OFF mesh: missing OFF header.".into());
-    };
-    let mut counts = counts.split_whitespace().map(str::parse::<usize>);
-    let (Some(Ok(vertex_count)), Some(Ok(face_count))) = (counts.next(), counts.next()) else {
-        return Err("Invalid OFF mesh: bad vertex or face counts.".into());
-    };
-    if cursor + vertex_count + face_count > lines.len() {
-        return Err("Invalid OFF mesh: file ended before all vertices/faces were read.".into());
-    }
-
-    let mut positions = Vec::with_capacity(vertex_count * 3);
-    for i in 0..vertex_count {
-        let parts: Vec<f64> = lines[cursor + i]
-            .split_whitespace()
-            .take(3)
-            .map(|v| v.parse::<f64>().unwrap_or(f64::NAN))
-            .collect();
-        if parts.len() < 3 || parts.iter().any(|v| !v.is_finite()) {
-            return Err(format!("Invalid OFF mesh: bad vertex on entry {}.", i + 1));
-        }
-        positions.extend_from_slice(&parts);
-    }
-    cursor += vertex_count;
-
-    let mut triangles = Vec::new();
-    for i in 0..face_count {
-        let mut parts = lines[cursor + i].split_whitespace();
-        let n = parts.next().and_then(|v| v.parse::<usize>().ok());
-        let Some(n) = n.filter(|&n| n >= 3) else {
-            return Err(format!("Invalid OFF mesh: bad face on entry {}.", i + 1));
-        };
-        let face: Vec<usize> = parts.take(n).filter_map(|v| v.parse::<usize>().ok()).collect();
-        if face.len() < n {
-            return Err(format!("Invalid OFF mesh: bad face on entry {}.", i + 1));
-        }
-        if face.iter().any(|&v| v >= vertex_count) {
-            return Err(format!("Invalid OFF mesh: face {} references a missing vertex.", i + 1));
-        }
-        // OpenSCAD 输出的是平面多边形，扇形三角化不改变体积。
-        for corner in 1..face.len() - 1 {
-            triangles.extend_from_slice(&[face[0], face[corner], face[corner + 1]]);
-        }
-    }
-    Ok(Mesh { positions, triangles })
-}
 
 struct DisjointSet {
     parent: Vec<usize>,

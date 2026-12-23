@@ -4,7 +4,9 @@
 //! `Renderer::system` 选用的那个就行。某个引擎特有的东西（命令行参数、错误文字的格式、
 //! 辅助场景等）留在它自己的模块里，不要漏到这里；现有的实现见 [`openscad`]。
 
+pub mod off;
 pub mod openscad;
+pub mod raster;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -100,14 +102,18 @@ pub trait RenderEngine: Send + Sync {
     /// 给人看的描述，例如可执行文件路径。
     fn describe(&self) -> String;
     fn compile<'a>(&'a self, job: CompileJob<'a>) -> BoxFuture<'a, Result<Compiled, RenderError>>;
-    /// 出一张 PNG。不支持截图的引擎用默认实现。
+    /// 出一张 PNG。默认用内置的 [`raster`] 画网格；直接画源码（2D）要引擎自己实现。
     fn capture<'a>(
         &'a self,
         subject: CaptureSubject<'a>,
         camera: &'a Camera,
     ) -> BoxFuture<'a, Result<Vec<u8>, RenderError>> {
-        let _ = (subject, camera);
-        Box::pin(async { Err(RenderError::Unavailable("这个渲染引擎不支持截图".into())) })
+        Box::pin(async move {
+            match subject {
+                CaptureSubject::Mesh { off, clip, .. } => raster::capture(off, clip, *camera).await,
+                CaptureSubject::Source(_) => Err(RenderError::Unavailable("这个渲染引擎不支持 2D 截图".into())),
+            }
+        })
     }
 }
 

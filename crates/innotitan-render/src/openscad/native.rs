@@ -11,8 +11,8 @@ use futures_util::future::BoxFuture;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
-use super::{MeshScene, capture_error, parse_stderr};
-use crate::{Camera, CaptureSubject, CompileJob, Compiled, RenderEngine, RenderError, View};
+use super::{capture_error, parse_stderr};
+use crate::{Camera, CaptureSubject, CompileJob, Compiled, RenderEngine, RenderError, View, raster};
 
 const RENDER_TIMEOUT: Duration = Duration::from_secs(180);
 const MAX_STDERR_BYTES: usize = 64 * 1024;
@@ -86,7 +86,7 @@ impl NativeOpenScad {
         })
     }
 
-    /// 截图：OpenSCAD 导出 PNG。相机按方位角、仰角换算成 OpenSCAD 的
+    /// 2D 截图：OpenSCAD 导出 PNG。相机按方位角、仰角换算成 OpenSCAD 的
     /// `--camera=平移,旋转,距离`（rotX = 90 − 仰角，rotZ = 方位角），再自动取景居中。
     async fn snapshot_png(&self, job: &CompileJob<'_>, camera: &Camera) -> Result<Vec<u8>, RenderError> {
         let args = [
@@ -190,9 +190,8 @@ impl RenderEngine for NativeOpenScad {
     ) -> BoxFuture<'a, Result<Vec<u8>, RenderError>> {
         Box::pin(async move {
             match subject {
-                CaptureSubject::Mesh { root, off, clip } => {
-                    self.snapshot_png(&MeshScene::new(off, clip).job(root), camera).await
-                }
+                // 网格已经有了，直接画，不用再起一次 OpenSCAD。
+                CaptureSubject::Mesh { off, clip, .. } => raster::capture(off, clip, *camera).await,
                 CaptureSubject::Source(job) => self.snapshot_png(&job, camera).await,
             }
         })
