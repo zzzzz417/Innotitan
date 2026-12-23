@@ -74,7 +74,9 @@ struct Job {
 
 struct Ask {
     questions: Vec<AskQuestion>,
-    answers: Vec<AskAnswer>,
+    answers: Vec<Option<AskAnswer>>,
+    /// 正在看第几题；等于题数时是提交前的核对页。
+    at: usize,
     selected: usize,
     /// 正在自己填答案。
     typing: Option<Editor>,
@@ -82,13 +84,59 @@ struct Ask {
 }
 
 impl Ask {
-    fn question(&self) -> &AskQuestion {
-        &self.questions[self.answers.len()]
+    fn new(questions: Vec<AskQuestion>, reply: oneshot::Sender<Vec<AskAnswer>>) -> Self {
+        let answers = vec![None; questions.len()];
+        let mut ask = Self { questions, answers, at: 0, selected: 0, typing: None, reply };
+        ask.go(0);
+        ask
     }
 
-    /// 选项之外的行：自己填（可选）和跳过。
+    /// 核对页时为 `None`。
+    fn question(&self) -> Option<&AskQuestion> {
+        self.questions.get(self.at)
+    }
+
+    /// 选项之外的行：自己填（可选）和跳过。核对页是每题一行加上提交。
     fn rows(&self) -> usize {
-        self.question().options.len() + usize::from(self.question().allow_custom) + 1
+        match self.question() {
+            Some(question) => question.options.len() + usize::from(question.allow_custom) + 1,
+            None => self.questions.len() + 1,
+        }
+    }
+
+    /// 翻到某一题，选中之前的回答；没答过就选中推荐项。
+    fn go(&mut self, at: usize) {
+        self.at = at;
+        self.typing = None;
+        self.selected = match self.question() {
+            Some(question) => match &self.answers[at] {
+                Some(answer) => answer_row(question, answer),
+                None => recommended(question),
+            },
+            None => self.questions.len(),
+        };
+    }
+
+    fn back(&mut self) {
+        if self.at > 0 {
+            self.go(self.at - 1);
+        }
+    }
+
+    /// 只能往后翻过答了的题。
+    fn forward(&mut self) {
+        if self.answers.get(self.at).is_some_and(Option::is_some) && self.questions.len() > 1 {
+            self.go(self.at + 1);
+        }
+    }
+}
+
+/// 回答对应哪一行。
+fn answer_row(question: &AskQuestion, answer: &AskAnswer) -> usize {
+    match answer {
+        AskAnswer::Option { index } => *index,
+        AskAnswer::Custom { .. } => question.options.len(),
+        AskAnswer::Skipped => question.options.len() + usize::from(question.allow_custom),
     }
 }
 
@@ -488,9 +536,8 @@ impl App {
             Message::Ask(questions, reply) => {
                 // 中断之后才到的提问不用问了：丢掉 reply，内核按中断处理。
                 let cancelled = self.running.as_ref().is_none_or(|running| running.cancel.is_cancelled());
-                if !cancelled && let Some(first) = questions.first() {
-                    let selected = recommended(first);
-                    self.ask = Some(Ask { questions, answers: Vec::new(), selected, typing: None, reply });
+                if !cancelled && !questions.is_empty() {
+                    self.ask = Some(Ask::new(questions, reply));
                 }
             }
             Message::TurnDone(thread, warning) => {
@@ -895,6 +942,8 @@ impl App {
                 self.choose();
             }
             KeyCode::Enter => self.choose(),
+            KeyCode::Left | KeyCode::BackTab => ask.back(),
+            KeyCode::Right | KeyCode::Tab => ask.forward(),
             KeyCode::Esc => self.interrupt(),
             _ => {}
         }
@@ -902,28 +951,42 @@ impl App {
 
     fn choose(&mut self) {
         let Some(ask) = &mut self.ask else { return };
-        let (index, options) = (ask.selected, ask.question().options.len());
-        if index < options {
+        let index = ask.selected;
+        let Some(question) = ask.question() else {
+            // 核对页：选题回去改，选最后一行提交。
+            return if index < ask.questions.len() { ask.go(index) } else { self.submit_answers() };
+        };
+        if index < question.options.len() {
             self.answer(AskAnswer::Option { index });
-        } else if index == options && ask.question().allow_custom {
-            ask.typing = Some(Editor::default());
+        } else if index == question.options.len() && question.allow_custom {
+            // 填过的接着改。
+            let mut editor = Editor::default();
+            if let Some(AskAnswer::Custom { text }) = &ask.answers[ask.at] {
+                editor.insert(text);
+            }
+            ask.typing = Some(editor);
         } else {
             self.answer(AskAnswer::Skipped);
         }
     }
 
+    /// 记下回答，去下一道没答的题；都答完了就核对。只有一题时直接提交。
     fn answer(&mut self, answer: AskAnswer) {
-        let Some(mut ask) = self.ask.take() else { return };
-        ask.answers.push(answer);
-        ask.typing = None;
-        if ask.answers.len() < ask.questions.len() {
-            ask.selected = recommended(ask.question());
-            self.ask = Some(ask);
-            return;
+        let Some(ask) = &mut self.ask else { return };
+        let at = ask.at;
+        ask.answers[at] = Some(answer);
+        if ask.questions.len() == 1 {
+            return self.submit_answers();
         }
-        let answers = ask.answers.clone();
+        let next = ask.answers.iter().position(Option::is_none).unwrap_or(ask.questions.len());
+        ask.go(next);
+    }
+
+    fn submit_answers(&mut self) {
+        let Some(ask) = self.ask.take() else { return };
+        let answers: Vec<AskAnswer> = ask.answers.into_iter().map(|answer| answer.unwrap_or(AskAnswer::Skipped)).collect();
+        let _ = ask.reply.send(answers.clone());
         self.block(false, move |width| blocks::answers(&ask.questions, &answers, width));
-        let _ = ask.reply.send(ask.answers);
         self.status("思考中");
     }
 
@@ -1028,10 +1091,11 @@ impl App {
     }
 
     fn ask_view(&self, ask: &Ask, out: &mut Vec<Line>, cursor: &mut Option<(usize, usize)>) {
-        let question = ask.question();
+        let Some(question) = ask.question() else { return self.review_view(ask, out) };
+        let answered = ask.answers[ask.at].as_ref();
         let counter = match ask.questions.len() {
             1 => String::new(),
-            total => format!("（{}/{total}）", ask.answers.len() + 1),
+            total => format!("（{}/{total}）", ask.at + 1),
         };
         let title = vec![colored("? ", Color::Cyan), bold(format!("{}{counter} ", question.header)), plain(&question.question)];
         out.extend(wrap(&title, self.width, 2));
@@ -1044,13 +1108,18 @@ impl App {
             })
             .collect();
         if question.allow_custom {
-            rows.push(("自己填".into(), String::new()));
+            let filled = match answered {
+                Some(AskAnswer::Custom { text }) if ask.typing.is_none() => text.clone(),
+                _ => String::new(),
+            };
+            rows.push(("自己填".into(), filled));
         }
         rows.push(("跳过".into(), "让模型用推荐项".into()));
         for (index, (label, detail)) in rows.into_iter().enumerate() {
             let selected = index == ask.selected;
             let mark = if selected { colored("› ", Color::Cyan) } else { plain("  ") };
-            let label = format!("{}. {label}", index + 1);
+            let chosen = answered.is_some_and(|answer| answer_row(question, answer) == index);
+            let label = format!("{}. {label}{}", index + 1, if chosen { " ✓" } else { "" });
             let mut line = vec![mark, if selected { colored(label, Color::Cyan) } else { plain(label) }];
             if selected && let Some(typing) = &ask.typing {
                 // 只留放得下的结尾，光标总看得见。
@@ -1064,11 +1133,33 @@ impl App {
             // 正在填的那一行光标要对得上，不折行。
             if ask.typing.is_some() && selected { out.push(line) } else { out.extend(wrap(&line, self.width, 5)) }
         }
-        out.push(vec![dim(if ask.typing.is_some() {
+        let hint = if ask.typing.is_some() {
             "Enter 确定 · Esc 返回选项"
+        } else if ask.at > 0 {
+            "↑↓ 或数字选择 · Enter 确定 · ← 上一题 · Esc 中断"
         } else {
             "↑↓ 或数字选择 · Enter 确定 · Esc 中断"
-        })]);
+        };
+        out.push(vec![dim(hint)]);
+    }
+
+    /// 几道题都答完后，提交前核对。
+    fn review_view(&self, ask: &Ask, out: &mut Vec<Line>) {
+        out.push(vec![colored("? ", Color::Cyan), bold("核对回答"), plain("  选中一题可以回去改")]);
+        let answers = ask.questions.iter().zip(&ask.answers).map(|(question, answer)| {
+            let answer = answer.as_ref().map_or("", |answer| blocks::answer_text(question, answer));
+            format!("{}：{answer}", question.header)
+        });
+        for (index, label) in answers.chain(["提交".to_string()]).enumerate() {
+            let label = format!("{}. {label}", index + 1);
+            let line = if index == ask.selected {
+                vec![colored("› ", Color::Cyan), colored(label, Color::Cyan)]
+            } else {
+                vec![plain("  "), plain(label)]
+            };
+            out.extend(wrap(&line, self.width, 5));
+        }
+        out.push(vec![dim("↑↓ 或数字选择 · Enter 确定 · ← 上一题 · Esc 中断")]);
     }
 }
 

@@ -57,16 +57,20 @@ fn tokens(count: u64) -> String {
     if count < 1000 { count.to_string() } else { format!("{:.1}k", count as f64 / 1000.0) }
 }
 
+pub fn answer_text<'a>(question: &'a AskQuestion, answer: &'a AskAnswer) -> &'a str {
+    match answer {
+        AskAnswer::Option { index } => question.options.get(*index).map_or("", |o| o.label.as_str()),
+        AskAnswer::Custom { text } => text,
+        AskAnswer::Skipped => "（跳过，用推荐项）",
+    }
+}
+
 pub fn answers(questions: &[AskQuestion], answers: &[AskAnswer], width: usize) -> Vec<Line> {
     questions
         .iter()
         .zip(answers)
         .flat_map(|(question, answer)| {
-            let answer = match answer {
-                AskAnswer::Option { index } => question.options.get(*index).map_or("", |o| o.label.as_str()),
-                AskAnswer::Custom { text } => text,
-                AskAnswer::Skipped => "（跳过，用推荐项）",
-            };
+            let answer = answer_text(question, answer);
             wrap(&vec![colored("? ", Color::Cyan), plain(format!("{}：", question.header)), bold(answer)], width, 2)
         })
         .collect()

@@ -215,6 +215,49 @@ async fn answers_questions_and_interrupts() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn goes_back_to_change_answers() {
+    let ask = |header: &str, question: &str| {
+        json!({"header": header, "question": question, "options": [{"label": "甲", "recommended": true}, {"label": "乙"}]})
+    };
+    let input = json!({"questions": [ask("尺寸", "多大？"), ask("固定", "怎么固定？")]});
+    let (dir, requests) = setup(vec![call("ask_1", "ask_user", input), answer("明白。")]).await;
+    let terminal = Terminal::start(dir.path(), &[]);
+    terminal.see("描述想做的模型");
+    terminal.say("做个盒子");
+    terminal.see("多大？");
+    terminal.send("1");
+    terminal.see("怎么固定？");
+
+    // 回上一题，之前的选择还在；改成自己填。
+    terminal.send("\x1b[D");
+    let screen = terminal.see("多大？");
+    assert!(screen.contains("› 1. 甲（推荐） ✓"), "{screen}");
+    terminal.send("3");
+    terminal.see("Esc 返回选项");
+    terminal.send("90");
+    terminal.see("自己填：90");
+    terminal.send("\r");
+    terminal.see("怎么固定？");
+    terminal.send("2");
+
+    // 核对页里再改一次，填过的内容接着改。
+    let screen = terminal.see("核对回答");
+    assert!(screen.contains("1. 尺寸：90") && screen.contains("2. 固定：乙") && screen.contains("› 3. 提交"), "{screen}");
+    terminal.send("1");
+    terminal.see("多大？");
+    terminal.send("\r");
+    terminal.see("自己填 ✓：90");
+    terminal.send("×50\r");
+    terminal.see("1. 尺寸：90×50");
+    terminal.send("\r");
+    terminal.see("明白。");
+    terminal.quit();
+
+    let output = tool_output(&requests.lock().unwrap()[1].body, "ask_1");
+    assert!(output.contains("90×50") && output.contains("乙"), "{output}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn edits_multiline_input_and_survives_resizing() {
     let (dir, requests) = setup(vec![answer("好。")]).await;
     let terminal = Terminal::start(dir.path(), &[]);

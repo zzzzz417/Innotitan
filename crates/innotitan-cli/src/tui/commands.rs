@@ -53,6 +53,7 @@ pub fn help() -> Vec<Line> {
         ("Enter", "发送；一轮进行中时排队"),
         ("Ctrl+J", "换行（Shift+Enter、Alt+Enter 或行尾 \\ 再回车也行）"),
         ("Ctrl+V", "粘贴剪贴板里的图片（Windows 用 Alt+V）；长文字粘贴后会折叠显示"),
+        ("←", "回答提问时回上一题修改"),
         ("Esc", "中断这一轮"),
         ("↑ ↓", "翻以前说过的话"),
         ("滚轮 PgUp PgDn", "翻看记录；Shift+↑↓ 一次一行"),
