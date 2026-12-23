@@ -53,8 +53,8 @@ pub async fn run(args: ExecArgs) -> Result<i32> {
         thread.agent.set_prompter(Some(Arc::new(prompter)));
     }
 
-    if !runtime.renderer().is_available() {
-        eprintln!("警告：找不到 OpenSCAD，编辑会因无法编译检查而被拒绝。可设置 OPENSCAD_BIN。");
+    if let Err(reason) = runtime.renderer().status() {
+        eprintln!("警告：没有可用的渲染引擎，编辑会因无法编译检查而被拒绝。{reason}");
     }
     if json {
         let started = json!({

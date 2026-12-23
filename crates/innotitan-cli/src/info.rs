@@ -22,7 +22,7 @@ pub fn show_config() -> Result<i32> {
         Err(message) => println!("模型服务      {message}"),
     }
     let renderer = Renderer::system(config.openscad_path.as_deref());
-    println!("OpenSCAD      {}", renderer.describe().unwrap_or_else(|| "未找到".into()));
+    println!("渲染引擎      {}", renderer.status().unwrap_or_else(str::to_string));
     Ok(0)
 }
 
@@ -43,13 +43,11 @@ pub async fn render(project: PathBuf) -> Result<i32> {
     let config = load_config()?;
     let project = Project::open(&project)?;
     let renderer = Renderer::system(config.openscad_path.as_deref());
-    let Some(binary) = renderer.describe() else {
-        bail!("找不到 OpenSCAD。请安装 OpenSCAD，或用环境变量 OPENSCAD_BIN 指定可执行文件路径。");
-    };
+    let engine = renderer.status().map_err(|reason| anyhow::anyhow!("{reason}"))?;
     let Some(target) = project.render_target() else {
         bail!("项目没有渲染目标：目录里有多个 .scad，且没有 main.scad");
     };
-    eprintln!("OpenSCAD：{binary}\n渲染目标：{target}");
+    eprintln!("渲染引擎：{engine}\n渲染目标：{target}");
     let overrides = HashMap::new();
     let input = RenderInput { project: &project, target, overrides: &overrides };
     let result = renderer.check(&input).await?;

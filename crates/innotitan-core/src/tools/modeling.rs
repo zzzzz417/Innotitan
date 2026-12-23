@@ -23,7 +23,7 @@ use crate::modeling::{
     Binding, Datum, EvidenceUnit, PartEvidence, PartMetric, Requirement, Specification, Unit, evidence,
     validate_binding,
 };
-use crate::render::{RenderInput, View};
+use crate::render::{DiagnosticKind, RenderInput, Severity, View};
 use crate::model::FunctionTool;
 
 pub const ENTRY: &str = "enable_modeling_tools";
@@ -320,12 +320,6 @@ fn canonical(binding: &Binding) -> Binding {
     binding
 }
 
-fn render_failure(message: &str) -> bool {
-    static FAILURE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)unknown|undefined|ignoring|can't open|cannot open|failed").unwrap());
-    FAILURE.is_match(message)
-}
-
 /// 当前源码的零件快照。
 struct PartSnapshot {
     target: String,
@@ -556,7 +550,7 @@ impl Toolbox {
             let errors: Vec<&str> = rendered
                 .diagnostics
                 .iter()
-                .filter(|d| d.severity == crate::render::Severity::Error || (d.severity == crate::render::Severity::Warning && render_failure(&d.message)))
+                .filter(|d| d.severity == Severity::Error || (d.severity == Severity::Warning && d.kind == DiagnosticKind::Incomplete))
                 .map(|d| d.message.as_str())
                 .collect();
             if !errors.is_empty() || rendered.output.trim().is_empty() {
@@ -568,7 +562,7 @@ impl Toolbox {
                 .await
                 .map_err(|e| e.to_string())??;
             let mut warnings = measurement.warnings.clone();
-            warnings.extend(rendered.diagnostics.iter().filter(|d| d.severity == crate::render::Severity::Warning).map(|d| d.message.clone()));
+            warnings.extend(rendered.diagnostics.iter().filter(|d| d.severity == Severity::Warning).map(|d| d.message.clone()));
             results.push(PartResult { request, measurement, warnings });
         }
         self.ensure_current(snapshot)?;

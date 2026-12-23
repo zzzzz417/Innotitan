@@ -11,7 +11,7 @@ use common::{Reply, answer, blocks, call, start_model, step, system, text, texts
 use innotitan_core::agent::{Agent, AgentConfig, RetryPolicy, Thread};
 use innotitan_core::history::{ContextBudget, TurnRecord, TurnStatus};
 use innotitan_core::anthropic::AnthropicSettings;
-use innotitan_core::render::{NativeOpenScad, Renderer};
+use innotitan_core::render::{Renderer, openscad::NativeOpenScad};
 use innotitan_core::project::Project;
 use innotitan_core::protocol::{Event, Item, ToolCallStatus};
 use innotitan_core::models::ModelInfo;

@@ -26,7 +26,7 @@ use innotitan_core::tools::step::{StepRequest, StepValidator};
 use innotitan_core::protocol::Event;
 use base64::Engine;
 use futures_util::future::BoxFuture as RenderFuture;
-use innotitan_core::render::{Camera, RawRender, RenderBackend, RenderError, RenderJob, Renderer, View};
+use innotitan_core::render::{Camera, CaptureSubject, CompileJob, Compiled, RenderEngine, RenderError, Renderer, View, openscad};
 use innotitan_core::project::{self, FileMeta};
 use innotitan_core::protocol::Item;
 use innotitan_core::protocol::rpc::{
@@ -214,7 +214,7 @@ impl ClientRenderer {
     }
 }
 
-fn render_params(job: &RenderJob<'_>) -> RenderRunParams {
+fn render_params(job: &CompileJob<'_>) -> RenderRunParams {
     RenderRunParams {
         project_root: job.root.display().to_string(),
         files: job.files.to_vec(),
@@ -231,45 +231,59 @@ fn parse_reply<T: DeserializeOwned>(method: &str, value: Value) -> Result<T, Ren
     serde_json::from_value(value).map_err(|e| RenderError::Unavailable(format!("{method} 的结果格式不对：{e}")))
 }
 
-impl RenderBackend for ClientRenderer {
+impl ClientRenderer {
+    async fn capture_job(&self, job: &CompileJob<'_>, camera: &Camera) -> Result<Vec<u8>, RenderError> {
+        let params = RenderSnapshotParams {
+            job: render_params(job),
+            camera: RenderCamera {
+                azimuth: camera.azimuth,
+                elevation: camera.elevation,
+                orthographic: camera.orthographic,
+                width: camera.width,
+                height: camera.height,
+            },
+        };
+        let params = serde_json::to_value(params).map_err(|e| RenderError::Io(e.to_string()))?;
+        let result: RenderSnapshotResult = parse_reply(RENDER_SNAPSHOT, self.call(RENDER_SNAPSHOT, params).await?)?;
+        if result.png.is_empty() {
+            return Err(openscad::capture_error(&result.stderr));
+        }
+        base64::engine::general_purpose::STANDARD
+            .decode(result.png.trim())
+            .map_err(|e| RenderError::Unavailable(format!("{RENDER_SNAPSHOT} 返回的 PNG 不是 base64：{e}")))
+    }
+}
+
+/// 协议约定客户端跑的是 OpenSCAD：返回它的标准错误，截图也用它的场景文件。
+impl RenderEngine for ClientRenderer {
     fn describe(&self) -> String {
         "客户端渲染".into()
     }
 
-    fn render<'a>(&'a self, job: &'a RenderJob<'a>) -> RenderFuture<'a, Result<RawRender, RenderError>> {
+    fn compile<'a>(&'a self, job: CompileJob<'a>) -> RenderFuture<'a, Result<Compiled, RenderError>> {
         Box::pin(async move {
-            let params = serde_json::to_value(render_params(job)).map_err(|e| RenderError::Io(e.to_string()))?;
+            let params = serde_json::to_value(render_params(&job)).map_err(|e| RenderError::Io(e.to_string()))?;
             let result: RenderRunResult = parse_reply(RENDER_RUN, self.call(RENDER_RUN, params).await?)?;
-            Ok(RawRender {
-                output: result.output.into_bytes(),
-                stderr: result.stderr,
+            Ok(Compiled {
+                output: result.output,
+                diagnostics: openscad::parse_stderr(&result.stderr),
                 duration_ms: result.duration_ms.unwrap_or_default(),
             })
         })
     }
 
-    fn snapshot<'a>(&'a self, job: &'a RenderJob<'a>, camera: &'a Camera) -> RenderFuture<'a, Result<RawRender, RenderError>> {
+    fn capture<'a>(
+        &'a self,
+        subject: CaptureSubject<'a>,
+        camera: &'a Camera,
+    ) -> RenderFuture<'a, Result<Vec<u8>, RenderError>> {
         Box::pin(async move {
-            let params = RenderSnapshotParams {
-                job: render_params(job),
-                camera: RenderCamera {
-                    azimuth: camera.azimuth,
-                    elevation: camera.elevation,
-                    orthographic: camera.orthographic,
-                    width: camera.width,
-                    height: camera.height,
-                },
-            };
-            let params = serde_json::to_value(params).map_err(|e| RenderError::Io(e.to_string()))?;
-            let result: RenderSnapshotResult = parse_reply(RENDER_SNAPSHOT, self.call(RENDER_SNAPSHOT, params).await?)?;
-            let output = if result.png.is_empty() {
-                Vec::new()
-            } else {
-                base64::engine::general_purpose::STANDARD
-                    .decode(result.png.trim())
-                    .map_err(|e| RenderError::Unavailable(format!("{RENDER_SNAPSHOT} 返回的 PNG 不是 base64：{e}")))?
-            };
-            Ok(RawRender { output, stderr: result.stderr, duration_ms: result.duration_ms.unwrap_or_default() })
+            match subject {
+                CaptureSubject::Mesh { root, off, clip } => {
+                    self.capture_job(&openscad::MeshScene::new(off, clip).job(root), camera).await
+                }
+                CaptureSubject::Source(job) => self.capture_job(&job, camera).await,
+            }
         })
     }
 }

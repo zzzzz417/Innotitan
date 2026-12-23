@@ -6,6 +6,7 @@ InnoCAD 桌面端：Rust 内核 + CLI，Electron 桌面壳（`apps/desktop`）�
 ```
 crates/
   innotitan-protocol   内核与客户端之间的协议类型（事件流、JSON-RPC）
+  innotitan-render     编译渲染引擎的接口，以及现在用的 OpenSCAD 实现
   innotitan-core       Agent 内核：模型调用、工具执行、渲染、上下文、会话
   innotitan-cli        命令行入口，二进制名 innotitan
 bindings/              由协议类型生成的 TypeScript 类型
@@ -138,7 +139,16 @@ printf '%s\n' \
 
 项目目录没有 `.scad` 文件时会创建带起始代码的 `main.scad`。渲染目标记在 `<项目>/.innotitan/project.json`。
 
-OpenSCAD 藏在 `RenderBackend` 接口后面（`core/render/`），现在用系统里的程序，以后可以换成内置版本。
+### 渲染引擎
+
+内核通过 `RenderEngine` 接口（`crates/innotitan-render`）编译和截图：给源码，拿回网格（OFF）或 SVG 和结构化的诊断；
+给网格或源码，拿回 PNG。命令行参数、错误文字解析这些 OpenSCAD 特有的东西都在 `openscad/` 里。换引擎分两处：
+
+- **命令行**：实现 `RenderEngine`，再改 `core/render.rs` 的 `Renderer::system`。
+- **桌面端里内核发起的渲染**：实现 `renderEngine.ts` 的接口，再改 `renderHost.ts` 里的 `engine`
+  （都在 `apps/desktop/src/renderer/desktop/`）。协议里 `stderr` 仍是 OpenSCAD 的格式。
+
+界面自己的预览和导出走 `apps/ui` 的 `IRenderService`，不经过这两处。
 
 ## 代码
 
@@ -159,7 +169,9 @@ OpenSCAD 藏在 `RenderBackend` 接口后面（`core/render/`），现在用系�
 | `core/tools/reference.rs` | 参考图分析和对比的独立请求、结构化输出修复 | `aiVisualReference.ts`、`structuredOutputRecovery.ts` |
 | `core/tools/step.rs` | STEP 校验的定义和结果整理；宿主实现 `StepValidator` | `validateStepForAi` |
 | `core/edit.rs` | `apply_edit` 的精确替换 | `resolveExactReplacement` |
-| `core/render/` | 渲染接口、缓存和诊断；`native.rs` 调系统 OpenSCAD | `render.rs`、`renderService.ts` |
+| `render/lib.rs` | 渲染引擎接口和公共类型 | — |
+| `render/openscad/` | OpenSCAD 引擎：调系统程序、解析错误输出、截图场景 | `render.rs`、`renderService.ts` |
+| `core/render.rs` | 选用引擎、结果缓存、2D 回退、剖切计算 | `renderService.ts` |
 | `core/mesh.rs` | OFF 网格几何分析 | `utils/meshAnalysis.ts` |
 | `core/models.rs` | 模型列表、默认模型 | `aiTierCatalog.ts` |
 | `core/limits.rs` | 一轮的步数和工具预算 | `aiToolBudget.ts` |

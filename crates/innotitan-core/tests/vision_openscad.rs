@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use base64::Engine;
 use innotitan_core::project::Project;
-use innotitan_core::render::{NativeOpenScad, Renderer};
+use innotitan_core::render::{Renderer, openscad::NativeOpenScad};
 use innotitan_core::tools::{ToolOutput, Toolbox};
 use serde_json::json;
 
@@ -42,7 +42,7 @@ fn save(name: &str, png: &[u8]) -> (u32, u32) {
 #[tokio::test]
 #[ignore = "需要本机安装 OpenSCAD"]
 async fn renders_vision_tools_with_openscad() {
-    let backend = NativeOpenScad::discover(None).expect("找不到 OpenSCAD");
+    let backend = NativeOpenScad::discover(None).unwrap();
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("main.scad"), MODEL).unwrap();
     let renderer = Arc::new(Renderer::new(Arc::new(backend)));
