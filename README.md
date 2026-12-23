@@ -6,6 +6,7 @@ InnoCAD 桌面端：Rust 内核 + CLI，Electron 桌面壳（`apps/desktop`）�
 ```
 crates/
   innotitan-protocol   内核与客户端之间的协议类型（事件流、JSON-RPC）
+  innotitan-render     编译渲染引擎的接口，以及现在用的 OpenSCAD 实现
   innotitan-core       Agent 内核：模型调用、工具执行、渲染、上下文、会话
   innotitan-cli        命令行入口，二进制名 innotitan
 bindings/              由协议类型生成的 TypeScript 类型
@@ -45,7 +46,7 @@ innotitan app-server                               # JSON-RPC 服务，供桌面
 
 除了文件和渲染工具，内核还提供：
 
-- `get_preview_screenshot`、`get_orthographic_views`、`get_section_view`：用 OpenSCAD 出 PNG，
+- `get_preview_screenshot`、`get_orthographic_views`、`get_section_view`：3D 由内置的软件渲染器出 PNG（不需要窗口和显卡），2D 由 OpenSCAD 导出，
   尺寸、视角和拼图版式同 Web 端。`auth.json` 里 `images` 设为 `false` 时不提供。
 - `update_design_state`：结构化设计状态，每轮放进 `<turn_context>`，历史被压缩后关键事实还在。
 - `ask_user`：一轮中途向用户提问。`exec` 在终端里直接问（标准输入和标准错误都是终端、
@@ -138,7 +139,18 @@ printf '%s\n' \
 
 项目目录没有 `.scad` 文件时会创建带起始代码的 `main.scad`。渲染目标记在 `<项目>/.innotitan/project.json`。
 
-OpenSCAD 藏在 `RenderBackend` 接口后面（`core/render/`），现在用系统里的程序，以后可以换成内置版本。
+### 渲染引擎
+
+内核通过 `RenderEngine` 接口（`crates/innotitan-render`）编译和截图：给源码，拿回网格（OFF）或 SVG 和结构化的诊断；
+给网格或源码，拿回 PNG。命令行参数、错误文字解析这些 OpenSCAD 特有的东西都在 `openscad/` 里。网格截图有内置的纯 CPU 实现
+（`raster.rs`），新引擎不用自己做；`innotitan render --png out.png` 可以直接出图：
+`--view front` 选固定视角，`--azimuth 30 --elevation 20` 指定任意视角，另有 `--projection`、`--size 宽x高`。换引擎分两处：
+
+- **命令行**：实现 `RenderEngine`，再改 `core/render.rs` 的 `Renderer::system`。
+- **桌面端里内核发起的渲染**：实现 `renderEngine.ts` 的接口，再改 `renderHost.ts` 里的 `engine`
+  （都在 `apps/desktop/src/renderer/desktop/`）。协议里 `stderr` 仍是 OpenSCAD 的格式。
+
+界面自己的预览和导出走 `apps/ui` 的 `IRenderService`，不经过这两处。
 
 ## 代码
 
@@ -159,7 +171,10 @@ OpenSCAD 藏在 `RenderBackend` 接口后面（`core/render/`），现在用系�
 | `core/tools/reference.rs` | 参考图分析和对比的独立请求、结构化输出修复 | `aiVisualReference.ts`、`structuredOutputRecovery.ts` |
 | `core/tools/step.rs` | STEP 校验的定义和结果整理；宿主实现 `StepValidator` | `validateStepForAi` |
 | `core/edit.rs` | `apply_edit` 的精确替换 | `resolveExactReplacement` |
-| `core/render/` | 渲染接口、缓存和诊断；`native.rs` 调系统 OpenSCAD | `render.rs`、`renderService.ts` |
+| `render/lib.rs` | 渲染引擎接口和公共类型 | — |
+| `render/raster.rs`、`render/off.rs` | 内置的网格截图：打光、描边、半透明、剖切；OFF 解析 | `offscreenRenderer.ts` |
+| `render/openscad/` | OpenSCAD 引擎：调系统程序、解析错误输出、截图场景 | `render.rs`、`renderService.ts` |
+| `core/render.rs` | 选用引擎、结果缓存、2D 回退、剖切计算 | `renderService.ts` |
 | `core/mesh.rs` | OFF 网格几何分析 | `utils/meshAnalysis.ts` |
 | `core/models.rs` | 模型列表、默认模型 | `aiTierCatalog.ts` |
 | `core/limits.rs` | 一轮的步数和工具预算 | `aiToolBudget.ts` |

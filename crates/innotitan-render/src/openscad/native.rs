@@ -11,7 +11,8 @@ use futures_util::future::BoxFuture;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
-use super::{Camera, RawRender, RenderBackend, RenderError, RenderJob, View};
+use super::{capture_error, parse_stderr};
+use crate::{Camera, CaptureSubject, CompileJob, Compiled, RenderEngine, RenderError, View, raster};
 
 const RENDER_TIMEOUT: Duration = Duration::from_secs(180);
 const MAX_STDERR_BYTES: usize = 64 * 1024;
@@ -44,6 +45,13 @@ pub fn find_binary(configured: Option<&Path>) -> Option<PathBuf> {
     candidates.into_iter().find(|path| path.is_file())
 }
 
+/// 一次运行的原始结果：输出文件和标准错误。
+struct Run {
+    output: Vec<u8>,
+    stderr: String,
+    duration_ms: u64,
+}
+
 pub struct NativeOpenScad {
     binary: PathBuf,
 }
@@ -53,25 +61,34 @@ impl NativeOpenScad {
         Self { binary }
     }
 
-    pub fn discover(configured: Option<&Path>) -> Option<Self> {
-        find_binary(configured).map(Self::new)
+    pub fn discover(configured: Option<&Path>) -> Result<Self, RenderError> {
+        find_binary(configured).map(Self::new).ok_or_else(|| {
+            RenderError::Unavailable(
+                "找不到 OpenSCAD。请安装 OpenSCAD，或用环境变量 OPENSCAD_BIN 指定可执行文件路径。".into(),
+            )
+        })
     }
 
     pub fn binary(&self) -> &Path {
         &self.binary
     }
 
-    async fn run(&self, job: &RenderJob<'_>) -> Result<RawRender, RenderError> {
+    async fn run(&self, job: &CompileJob<'_>) -> Result<Compiled, RenderError> {
         let output = match job.view {
             View::ThreeD => ".innotitan-output.off",
             View::TwoD => ".innotitan-output.svg",
         };
-        self.run_with(job, output, &[]).await
+        let run = self.run_with(job, output, &[]).await?;
+        Ok(Compiled {
+            output: String::from_utf8_lossy(&run.output).into_owned(),
+            diagnostics: parse_stderr(&run.stderr),
+            duration_ms: run.duration_ms,
+        })
     }
 
-    /// 截图：OpenSCAD 导出 PNG。相机按方位角、仰角换算成 OpenSCAD 的
+    /// 2D 截图：OpenSCAD 导出 PNG。相机按方位角、仰角换算成 OpenSCAD 的
     /// `--camera=平移,旋转,距离`（rotX = 90 − 仰角，rotZ = 方位角），再自动取景居中。
-    async fn snapshot_png(&self, job: &RenderJob<'_>, camera: &Camera) -> Result<RawRender, RenderError> {
+    async fn snapshot_png(&self, job: &CompileJob<'_>, camera: &Camera) -> Result<Vec<u8>, RenderError> {
         let args = [
             "--render".to_string(),
             format!("--imgsize={},{}", camera.width, camera.height),
@@ -81,10 +98,11 @@ impl NativeOpenScad {
             format!("--projection={}", if camera.orthographic { "o" } else { "p" }),
             "--colorscheme=Tomorrow".into(),
         ];
-        self.run_with(job, ".innotitan-snapshot.png", &args).await
+        let run = self.run_with(job, ".innotitan-snapshot.png", &args).await?;
+        if run.output.is_empty() { Err(capture_error(&run.stderr)) } else { Ok(run.output) }
     }
 
-    async fn run_with(&self, job: &RenderJob<'_>, output: &str, extra_args: &[String]) -> Result<RawRender, RenderError> {
+    async fn run_with(&self, job: &CompileJob<'_>, output: &str, extra_args: &[String]) -> Result<Run, RenderError> {
         let workspace = tempfile::Builder::new()
             .prefix("innotitan-render-")
             .tempdir()
@@ -148,7 +166,7 @@ impl NativeOpenScad {
         } else {
             String::from_utf8_lossy(&stderr).into_owned()
         };
-        Ok(RawRender {
+        Ok(Run {
             output: std::fs::read(&output_path).unwrap_or_default(),
             stderr,
             duration_ms: started.elapsed().as_millis() as u64,
@@ -156,21 +174,27 @@ impl NativeOpenScad {
     }
 }
 
-impl RenderBackend for NativeOpenScad {
+impl RenderEngine for NativeOpenScad {
     fn describe(&self) -> String {
         self.binary.display().to_string()
     }
 
-    fn render<'a>(&'a self, job: &'a RenderJob<'a>) -> BoxFuture<'a, Result<RawRender, RenderError>> {
-        Box::pin(self.run(job))
+    fn compile<'a>(&'a self, job: CompileJob<'a>) -> BoxFuture<'a, Result<Compiled, RenderError>> {
+        Box::pin(async move { self.run(&job).await })
     }
 
-    fn snapshot<'a>(
+    fn capture<'a>(
         &'a self,
-        job: &'a RenderJob<'a>,
+        subject: CaptureSubject<'a>,
         camera: &'a Camera,
-    ) -> BoxFuture<'a, Result<RawRender, RenderError>> {
-        Box::pin(self.snapshot_png(job, camera))
+    ) -> BoxFuture<'a, Result<Vec<u8>, RenderError>> {
+        Box::pin(async move {
+            match subject {
+                // 网格已经有了，直接画，不用再起一次 OpenSCAD。
+                CaptureSubject::Mesh { off, clip, .. } => raster::capture(off, clip, *camera).await,
+                CaptureSubject::Source(job) => self.snapshot_png(&job, camera).await,
+            }
+        })
     }
 }
 

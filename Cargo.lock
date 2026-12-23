@@ -801,6 +801,7 @@ dependencies = [
  "futures-util",
  "image",
  "innotitan-protocol",
+ "innotitan-render",
  "regex",
  "reqwest",
  "serde",
@@ -823,6 +824,17 @@ dependencies = [
  "serde",
  "serde_json",
  "ts-rs",
+]
+
+[[package]]
+name = "innotitan-render"
+version = "0.1.2"
+dependencies = [
+ "futures-util",
+ "image",
+ "tempfile",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

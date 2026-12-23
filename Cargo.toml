@@ -9,4 +9,5 @@ publish = false
 
 [workspace.dependencies]
 innotitan-protocol = { path = "crates/innotitan-protocol" }
+innotitan-render = { path = "crates/innotitan-render" }
 innotitan-core = { path = "crates/innotitan-core" }

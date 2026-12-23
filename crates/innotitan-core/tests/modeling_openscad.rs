@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use innotitan_core::modeling::storage::ModelingStore;
 use innotitan_core::project::Project;
-use innotitan_core::render::{NativeOpenScad, Renderer};
+use innotitan_core::render::{Renderer, openscad::NativeOpenScad};
 use innotitan_core::tools::{ToolOutput, Toolbox};
 use serde_json::{Value, json};
 

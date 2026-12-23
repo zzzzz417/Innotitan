@@ -46,7 +46,7 @@ pnpm desktop:dist                        # 输出到 apps/desktop/release/
 - `src/renderer`：Web 端覆盖层（`*.web.ts(x)`，来自 CAD 仓库 `apps/web`）和桌面版替换（`*.desktop.ts(x)`）。替换规则在 `vite.config.ts`。
   - `desktop/workspace.ts`：工作区和磁盘双向同步。
   - `desktop/agentStream.ts`：把内核一轮的通知翻成 `useAiAgent` 读的 AI SDK 流。
-  - `desktop/renderHost.ts`：内核的 `render/run`、`render/snapshot` 用 Web 端的 OpenSCAD worker 和离屏 three.js 做。
+  - `desktop/renderHost.ts`：内核的 `render/run`、`render/snapshot` 用渲染引擎和离屏 three.js 做。引擎接口在 `renderEngine.ts`，现在的实现是 `openscadEngine.ts`（Web 端的 OpenSCAD worker）。
   - `aiConversationService.desktop.ts`、`useAiAgent.desktop.ts`、`localAutoSave.desktop.ts`、`useAutoSave.desktop.ts`：替换 Web 端对应模块，去掉云同步。
   - `LoginButton`、`AnnouncementCenter`、`communityAvailability`、`WelcomeTemplateBrowser` 的 `.desktop` 版：去掉依赖后端的入口。`ModelSelector`、`AiSettings` 的 `.desktop` 版：从模型列表里选，不是后台的档位。`apps/ui` 本身不改，方便以后同步 Web 端。
 

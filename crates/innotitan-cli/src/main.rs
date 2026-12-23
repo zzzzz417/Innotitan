@@ -62,6 +62,8 @@ enum Command {
     Render {
         #[arg(short = 'C', long, default_value = ".")]
         project: PathBuf,
+        #[command(flatten)]
+        shot: info::ShotArgs,
     },
     /// 显示生效的配置
     Config,
@@ -86,7 +88,7 @@ async fn main() {
         Command::Sessions { action: Some(SessionsAction::Show { id }), .. } => sessions::show(id),
         Command::Sessions { action: None, project, all, json } => sessions::list(project, all, json),
         Command::AppServer => app_server::run().await,
-        Command::Render { project } => info::render(project).await,
+        Command::Render { project, shot } => info::render(project, shot).await,
         Command::Models => info::models().await,
         Command::Config => info::show_config(),
     };
