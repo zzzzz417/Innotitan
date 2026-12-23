@@ -11,8 +11,10 @@ import type { Event } from "./Event";
 import type { InitializeParams } from "./InitializeParams";
 import type { InitializeResult } from "./InitializeResult";
 import type { Item } from "./Item";
+import type { ModelInfo } from "./ModelInfo";
 import type { ModelingReportParams } from "./ModelingReportParams";
 import type { ModelingReportResult } from "./ModelingReportResult";
+import type { ModelsListResult } from "./ModelsListResult";
 import type { ProjectFileInfo } from "./ProjectFileInfo";
 import type { ProjectFileReadParams } from "./ProjectFileReadParams";
 import type { ProjectFileReadResult } from "./ProjectFileReadResult";
@@ -42,8 +44,6 @@ import type { ThreadResumeParams } from "./ThreadResumeParams";
 import type { ThreadResumeResult } from "./ThreadResumeResult";
 import type { ThreadStartParams } from "./ThreadStartParams";
 import type { ThreadSummary } from "./ThreadSummary";
-import type { TierInfo } from "./TierInfo";
-import type { TiersListResult } from "./TiersListResult";
 import type { ToolCallStatus } from "./ToolCallStatus";
 import type { ToolImage } from "./ToolImage";
 import type { TurnInterruptParams } from "./TurnInterruptParams";
@@ -57,12 +57,12 @@ import type { UserImage } from "./UserImage";
 import type { ValidateStepExportParams } from "./ValidateStepExportParams";
 import type { ValidateStepExportResult } from "./ValidateStepExportResult";
 
-export type { AskAnswer, AskOption, AskQuestion, CancelRequestParams, ClientCapabilities, ClientInfo, DeltaKind, Event, InitializeParams, InitializeResult, Item, ModelingReportParams, ModelingReportResult, ProjectFileInfo, ProjectFileReadParams, ProjectFileReadResult, ProjectFileWriteParams, ProjectFileWriteResult, ProjectFilesChangedNotification, ProjectFilesListParams, ProjectFilesListResult, RenderCamera, RenderRunParams, RenderRunResult, RenderSnapshotParams, RenderSnapshotResult, RenderView, RequestUserInputParams, RequestUserInputResult, RpcError, ServerInfo, StepTiming, ThreadDeleteParams, ThreadDeleteResult, ThreadInfo, ThreadListParams, ThreadListResult, ThreadResult, ThreadResumeParams, ThreadResumeResult, ThreadStartParams, ThreadSummary, TierInfo, TiersListResult, ToolCallStatus, ToolImage, TurnInterruptParams, TurnInterruptResult, TurnStartParams, TurnStartResult, TurnStatus, TurnView, Usage, UserImage, ValidateStepExportParams, ValidateStepExportResult };
+export type { AskAnswer, AskOption, AskQuestion, CancelRequestParams, ClientCapabilities, ClientInfo, DeltaKind, Event, InitializeParams, InitializeResult, Item, ModelInfo, ModelingReportParams, ModelingReportResult, ModelsListResult, ProjectFileInfo, ProjectFileReadParams, ProjectFileReadResult, ProjectFileWriteParams, ProjectFileWriteResult, ProjectFilesChangedNotification, ProjectFilesListParams, ProjectFilesListResult, RenderCamera, RenderRunParams, RenderRunResult, RenderSnapshotParams, RenderSnapshotResult, RenderView, RequestUserInputParams, RequestUserInputResult, RpcError, ServerInfo, StepTiming, ThreadDeleteParams, ThreadDeleteResult, ThreadInfo, ThreadListParams, ThreadListResult, ThreadResult, ThreadResumeParams, ThreadResumeResult, ThreadStartParams, ThreadSummary, ToolCallStatus, ToolImage, TurnInterruptParams, TurnInterruptResult, TurnStartParams, TurnStartResult, TurnStatus, TurnView, Usage, UserImage, ValidateStepExportParams, ValidateStepExportResult };
 
 /** app-server 的请求：方法名 → 参数和结果。 */
 export type ClientRequests = {
   "initialize": { params: InitializeParams; result: InitializeResult };
-  "tiers/list": { params: Record<string, never>; result: TiersListResult };
+  "models/list": { params: Record<string, never>; result: ModelsListResult };
   "thread/start": { params: ThreadStartParams; result: ThreadResult };
   "thread/resume": { params: ThreadResumeParams; result: ThreadResumeResult };
   "thread/list": { params: ThreadListParams; result: ThreadListResult };

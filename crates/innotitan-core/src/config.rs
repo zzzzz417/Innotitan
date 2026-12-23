@@ -26,8 +26,7 @@ const SETTINGS_TEMPLATE: &str = r#"{
 const AUTH_TEMPLATE: &str = r#"{
   "anthropic": {
     "baseUrl": "https://api.anthropic.com",
-    "apiKey": "",
-    "model": "claude-opus-5-6"
+    "apiKey": ""
   }
 }"#;
 
@@ -99,7 +98,7 @@ impl Config {
     pub fn require_direct(&self) -> Result<Direct, String> {
         self.direct.clone().ok_or_else(|| {
             format!(
-                "没有配置模型服务：在 {} 里写 {{\"anthropic\": {{\"baseUrl\": \"…\", \"apiKey\": \"…\", \"model\": \"…\"}}}}",
+                "没有配置模型服务：在 {} 里写 {{\"anthropic\": {{\"baseUrl\": \"…\", \"apiKey\": \"…\"}}}}",
                 self.home.join(AUTH_FILE).display()
             )
         })
@@ -137,7 +136,7 @@ mod tests {
         assert!(config.direct.is_none());
     }
 
-    /// 以前版本的配置（后端地址、档位、登录信息）留着不影响读取。
+    /// 以前版本的配置（后端地址、档位、登录信息、固定的模型）留着不影响读取。
     #[test]
     fn key_enables_the_model_service_and_old_fields_are_ignored() {
         let dir = tempfile::tempdir().unwrap();
@@ -150,6 +149,6 @@ mod tests {
         let config = Config::load_from(dir.path().into()).unwrap();
         assert_eq!(config.openscad_path, Some("/x/openscad".into()));
         let direct = config.require_direct().unwrap();
-        assert_eq!((direct.credential.secret(), direct.model.as_str()), ("sk-1", "m"));
+        assert_eq!(direct.credential.secret(), "sk-1");
     }
 }

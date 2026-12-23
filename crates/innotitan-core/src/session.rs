@@ -2,7 +2,7 @@
 //!
 //! 每行一条记录，只追加：
 //! - `thread`：第一行，对话 ID、项目目录、创建时间。
-//! - `epoch`：档位选择。新对话的第一次和每次换档位各写一条（同 Web 端：换模型开新 epoch）。
+//! - `epoch`：用哪个模型。新对话的第一次和每次换模型各写一条。
 //! - `turn`：一轮结束时写入完整的 [`TurnRecord`]。
 //! - `renderTarget`：这段对话的渲染目标（客户端指定或工具改过时写一条，以最后一条为准）。
 //!
@@ -41,7 +41,7 @@ pub struct StoredThread {
     pub thread_id: String,
     pub project_root: PathBuf,
     pub created_at: u64,
-    /// 最近的档位选择。
+    /// 最近用的模型。
     pub epoch: Option<String>,
     pub model: Option<String>,
     /// 最近记下的渲染目标；没记过时用项目的默认目标。

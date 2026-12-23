@@ -6,7 +6,7 @@
 //! | 方法 | 参数 | 结果 |
 //! |---|---|---|
 //! | `initialize` | [`InitializeParams`] | [`InitializeResult`] |
-//! | `tiers/list` | 无 | [`TiersListResult`] |
+//! | `models/list` | 无 | [`ModelsListResult`] |
 //! | `thread/start` | [`ThreadStartParams`] | [`ThreadResult`] |
 //! | `thread/resume` | [`ThreadResumeParams`] | [`ThreadResumeResult`] |
 //! | `thread/list` | [`ThreadListParams`] | [`ThreadListResult`] |
@@ -61,7 +61,7 @@ use crate::{AskAnswer, AskQuestion, Item, TurnStatus, Usage};
 pub const JSONRPC_VERSION: &str = "2.0";
 
 /// app-server 协议版本。不兼容的改动（改名、删字段、改语义）时加一；只加可选字段或新方法不变。
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// 请求 ID：数字或字符串，响应原样带回。
 pub type RequestId = Value;
@@ -243,19 +243,20 @@ pub struct ServerInfo {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 #[serde(rename_all = "camelCase")]
-pub struct TierInfo {
-    pub code: String,
-    pub label: String,
-    pub description: String,
+pub struct ModelInfo {
+    pub id: String,
+    /// 显示名。
+    pub name: String,
     pub supports_images: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 #[serde(rename_all = "camelCase")]
-pub struct TiersListResult {
-    pub tiers: Vec<TierInfo>,
-    pub default_tier: Option<String>,
+pub struct ModelsListResult {
+    pub models: Vec<ModelInfo>,
+    /// 没选时用的模型 ID，一定在 `models` 里。
+    pub default_model: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -265,8 +266,6 @@ pub struct InitializeResult {
     pub server_info: ServerInfo,
     /// 服务端的协议版本。
     pub protocol_version: u32,
-    pub tiers: Vec<TierInfo>,
-    pub default_tier: Option<String>,
     /// 渲染器说明（例如 OpenSCAD 路径）；找不到时为 null，编辑会被拒绝。
     pub renderer: Option<String>,
 }
@@ -277,7 +276,8 @@ pub struct InitializeResult {
 pub struct ThreadInfo {
     pub thread_id: String,
     pub project_root: String,
-    pub tier: String,
+    /// 现在用的模型 ID。
+    pub model: String,
     pub render_target: Option<String>,
 }
 
@@ -393,10 +393,14 @@ pub struct ThreadDeleteResult {
 pub struct TurnStartParams {
     pub thread_id: String,
     pub text: String,
-    /// 参考图，最多 4 张。只有支持看图的档位能带；否则请求报错。
+    /// 参考图，最多 4 张。只有能看图的模型能带；否则请求报错。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<UserImage>>", optional)]
     pub images: Vec<UserImage>,
+    /// 从这一轮起用这个模型；不给就接着用这段对话现在的（新对话是默认模型）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model: Option<String>,
 }
 
 /// 用户附带的一张图（参考图重建用）。
@@ -690,7 +694,7 @@ pub struct CancelRequestParams {
 /// 方法名 → 参数类型、结果类型；用于生成 TS 的请求映射。
 pub const METHODS: &[(&str, &str, &str)] = &[
     ("initialize", "InitializeParams", "InitializeResult"),
-    ("tiers/list", "Record<string, never>", "TiersListResult"),
+    ("models/list", "Record<string, never>", "ModelsListResult"),
     ("thread/start", "ThreadStartParams", "ThreadResult"),
     ("thread/resume", "ThreadResumeParams", "ThreadResumeResult"),
     ("thread/list", "ThreadListParams", "ThreadListResult"),
@@ -721,8 +725,8 @@ pub const SERVER_METHODS: &[(&str, &str, &str)] = &[
 pub fn typescript_index() -> String {
     let mut types: Vec<&str> = vec![
         "DeltaKind", "Event", "Item", "StepTiming", "ToolCallStatus", "TurnStatus", "Usage", "RpcError",
-        "ClientInfo", "InitializeParams", "InitializeResult", "ServerInfo", "TierInfo",
-        "TiersListResult", "ThreadInfo", "ThreadStartParams", "ThreadResult", "ThreadResumeParams",
+        "ClientInfo", "InitializeParams", "InitializeResult", "ServerInfo", "ModelInfo",
+        "ModelsListResult", "ThreadInfo", "ThreadStartParams", "ThreadResult", "ThreadResumeParams",
         "ThreadResumeResult", "ThreadListParams", "ThreadListResult", "ThreadSummary",         "TurnView", "TurnStartParams", "TurnStartResult", "TurnInterruptParams", "TurnInterruptResult",
         "ToolImage", "ClientCapabilities", "AskQuestion", "AskOption", "AskAnswer", "RequestUserInputParams",
         "RequestUserInputResult", "UserImage", "ValidateStepExportParams", "ValidateStepExportResult",

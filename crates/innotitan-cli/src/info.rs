@@ -1,4 +1,4 @@
-//! `config`、`render`：查看配置，只渲染不调模型。
+//! `config`、`models`、`render`：查看配置，列模型，只渲染不调模型。
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -9,7 +9,7 @@ use innotitan_core::mesh;
 use innotitan_core::project::Project;
 use innotitan_core::render::{RenderInput, Renderer, View, format_diagnostics};
 
-use crate::common::load_config;
+use crate::common::{load_config, runtime};
 
 pub fn show_config() -> Result<i32> {
     let config = load_config()?;
@@ -17,13 +17,25 @@ pub fn show_config() -> Result<i32> {
     match config.require_direct() {
         Ok(direct) => {
             println!("模型服务      {}", direct.base_url);
-            println!("模型          {}", direct.model);
             println!("密钥          {}", mask(direct.credential.secret()));
         }
         Err(message) => println!("模型服务      {message}"),
     }
     let renderer = Renderer::system(config.openscad_path.as_deref());
     println!("OpenSCAD      {}", renderer.describe().unwrap_or_else(|| "未找到".into()));
+    Ok(0)
+}
+
+/// 每行一个：模型 ID、显示名、备注。
+pub async fn models() -> Result<i32> {
+    let runtime = runtime(&load_config()?, None)?;
+    let models = runtime.models().await;
+    let width = models.iter().map(|m| m.id.len()).max().unwrap_or(0);
+    for (index, model) in models.iter().enumerate() {
+        let default = if index == 0 { "  （默认）" } else { "" };
+        let images = if runtime.supports_images(model) { "" } else { "  （不能看图）" };
+        println!("{:width$}  {}{default}{images}", model.id, model.name);
+    }
     Ok(0)
 }
 

@@ -8,6 +8,9 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+/// 假模型服务的模型列表：没有内置的默认模型，所以默认是第一个。
+const MODELS: &str = r#"{"data":[{"id":"test-model","display_name":"测试模型"},{"id":"blind-model","capabilities":{"image_input":{"supported":false}}}],"has_more":false}"#;
+
 /// 假模型服务的一次回复。
 pub enum Reply {
     Sse(Vec<Value>),
@@ -70,6 +73,17 @@ pub async fn start_model(replies: Vec<Reply>) -> (String, Arc<Mutex<Vec<Recorded
                     .collect();
                 let body = serde_json::from_slice(&buffer[head_end..head_end + content_length])
                     .unwrap_or(Value::Null);
+                // 模型列表不算在脚本里，也不记录。
+                if path.starts_with("/v1/models") {
+                    let body = MODELS;
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                    let _ = socket.shutdown().await;
+                    return;
+                }
                 log.lock().unwrap().push(Recorded { path, headers, body });
 
                 let reply = replies.lock().unwrap().next().expect("假模型服务的脚本用完了");

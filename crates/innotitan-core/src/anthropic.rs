@@ -11,6 +11,7 @@ use innotitan_protocol::Usage;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::models::ModelInfo;
 use crate::model::{
     ContentPart, ErrorClass, FinishReason, FunctionTool, ImageData, InputItem, ModelError, OutputItem, OutputKind,
     ModelRequest, Role, StreamDelta, ToolResult, TypedItem, classify_stream_error,
@@ -18,7 +19,6 @@ use crate::model::{
 
 pub const API_VERSION: &str = "2026-10-21";
 pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
-pub const DEFAULT_MODEL: &str = "claude-opus-5-6";
 /// 思考也算在里面，给少了会在写长文件时截断。
 const DEFAULT_MAX_TOKENS: u32 = 64_000;
 /// 嵌套请求（看图分析）自带的上限按不含思考估的，这里保底。
@@ -40,16 +40,14 @@ pub struct AnthropicSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auth_token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
     /// 思考强度：low、medium、high、xhigh、max。不写用模型默认。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// 请求里带自适应思考（默认带）。模型或网关不认时设为 false。
+    /// 请求里带不带自适应思考。不写时看模型支不支持；网关不认时设为 false。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking: Option<bool>,
-    /// 模型能不能看图（默认能）。
+    /// 能不能看图。不写时看模型支不支持。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub images: Option<bool>,
     /// 不认识的字段原样保留。
@@ -62,7 +60,6 @@ impl std::fmt::Debug for AnthropicSettings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AnthropicSettings")
             .field("base_url", &self.base_url)
-            .field("model", &self.model)
             .finish_non_exhaustive()
     }
 }
@@ -86,11 +83,11 @@ impl Credential {
 pub struct Direct {
     pub base_url: String,
     pub credential: Credential,
-    pub model: String,
     pub max_tokens: u32,
     pub effort: Option<String>,
-    pub thinking: bool,
-    pub images: bool,
+    /// 用户指定的，优先于模型列表里的能力。
+    pub thinking: Option<bool>,
+    pub images: Option<bool>,
 }
 
 impl AnthropicSettings {
@@ -107,11 +104,10 @@ impl AnthropicSettings {
         Some(Direct {
             base_url: base_url.strip_suffix("/v1").unwrap_or(base_url).to_string(),
             credential,
-            model: text(&self.model).unwrap_or_else(|| DEFAULT_MODEL.into()),
             max_tokens: self.max_tokens.filter(|n| *n > 0).unwrap_or(DEFAULT_MAX_TOKENS),
             effort: text(&self.effort),
-            thinking: self.thinking.unwrap_or(true),
-            images: self.images.unwrap_or(true),
+            thinking: self.thinking,
+            images: self.images,
         })
     }
 }
@@ -119,6 +115,11 @@ impl AnthropicSettings {
 impl Direct {
     pub fn url(&self) -> String {
         format!("{}/v1/messages", self.base_url)
+    }
+
+    /// 这个模型能不能看图。
+    pub fn supports_images(&self, model: &ModelInfo) -> bool {
+        self.images.unwrap_or(model.images)
     }
 
     pub fn authorize(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
@@ -129,7 +130,7 @@ impl Direct {
     }
 
     /// 请求体。`replay_thinking` 为 false 时不回传思考块（见 [`is_thinking_rejected`]）。
-    pub fn body(&self, request: &ModelRequest, replay_thinking: bool) -> Value {
+    pub fn body(&self, model: &ModelInfo, request: &ModelRequest, replay_thinking: bool) -> Value {
         let base = request.instructions.as_deref().unwrap_or(SYSTEM_PROMPT);
         let mut system = base.trim_end().to_string();
         if let Some(context) = request.dynamic_context.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
@@ -153,15 +154,16 @@ impl Direct {
         {
             block["cache_control"] = cache.clone();
         }
-        let max_tokens = request.max_output_tokens.map_or(self.max_tokens, |n| n.max(MIN_MAX_TOKENS).min(self.max_tokens));
+        let limit = model.max_tokens.map_or(self.max_tokens, |n| n.min(self.max_tokens));
+        let max_tokens = request.max_output_tokens.map_or(limit, |n| n.max(MIN_MAX_TOKENS).min(limit));
         let mut body = json!({
-            "model": self.model,
+            "model": model.id,
             "max_tokens": max_tokens,
             "stream": true,
             "system": [{"type": "text", "text": system, "cache_control": cache}],
             "messages": messages,
         });
-        if self.thinking {
+        if self.thinking.unwrap_or(model.adaptive_thinking) {
             body["thinking"] = json!({"type": "adaptive", "display": "summarized"});
         }
         if let Some(effort) = &self.effort {
@@ -510,7 +512,18 @@ mod tests {
         let direct = settings.resolve().unwrap();
         assert_eq!(direct.url(), "https://gw.example.com/anthropic/v1/messages");
         assert!(direct.credential == Credential::Bearer("t".into()));
-        assert_eq!(direct.model, DEFAULT_MODEL);
+    }
+
+    #[test]
+    fn the_request_follows_the_model_and_settings_win() {
+        let small = ModelInfo { images: false, adaptive_thinking: false, max_tokens: Some(8000), ..ModelInfo::unknown("small") };
+        let mut direct = direct();
+        let body = direct.body(&small, &request(vec![InputItem::user_text("x")]), true);
+        assert_eq!((&body["model"], &body["max_tokens"]), (&json!("small"), &json!(8000)));
+        assert!(body.get("thinking").is_none() && !direct.supports_images(&small));
+        (direct.thinking, direct.images) = (Some(true), Some(true));
+        assert!(direct.body(&small, &request(Vec::new()), true).get("thinking").is_some());
+        assert!(direct.supports_images(&small));
     }
 
     #[test]
@@ -539,7 +552,7 @@ mod tests {
             input.push(InputItem::Typed(TypedItem::FunctionCallOutput { call_id: id.into(), output: "好".into() }));
         }
         input.push(InputItem::user_text("接着"));
-        let body = direct().body(&request(input.clone()), true);
+        let body = direct().body(&ModelInfo::unknown("m"), &request(input.clone()), true);
         let messages = body["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 3);
         assert_eq!(
@@ -558,7 +571,7 @@ mod tests {
         let system = field(&body["system"][0], "text");
         assert!(system.starts_with("## OpenSCAD Code Generator") && system.ends_with("本轮说明"));
 
-        let stripped = direct().body(&request(input), false);
+        let stripped = direct().body(&ModelInfo::unknown("m"), &request(input), false);
         assert_eq!(stripped["messages"][1]["content"][0]["type"], "tool_use");
     }
 

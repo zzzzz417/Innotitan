@@ -49,7 +49,7 @@ pub struct TurnRecord {
     pub error: Option<String>,
     #[serde(default)]
     pub usage: Usage,
-    /// 本轮使用的档位模型 ID（`tier-low` 等）。
+    /// 本轮使用的模型 ID；以前版本的记录里是 `tier-low` 这样的档位。
     #[serde(default)]
     pub model: String,
     /// Unix 毫秒。

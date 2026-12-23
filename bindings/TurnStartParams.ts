@@ -3,6 +3,10 @@ import type { UserImage } from "./UserImage";
 
 export type TurnStartParams = { threadId: string, text: string, 
 /**
- * 参考图，最多 4 张。只有支持看图的档位能带；否则请求报错。
+ * 参考图，最多 4 张。只有能看图的模型能带；否则请求报错。
  */
-images?: Array<UserImage>, };
+images?: Array<UserImage>, 
+/**
+ * 从这一轮起用这个模型；不给就接着用这段对话现在的（新对话是默认模型）。
+ */
+model?: string, };
