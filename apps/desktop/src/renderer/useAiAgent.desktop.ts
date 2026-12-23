@@ -28,6 +28,7 @@ import {
 } from './projectConversationScope.web';
 import { includeStreamingAssistantInRecovery } from './conversationSnapshotPersistence.web';
 import { createKernelModel, recordKernelInput, registerKernelTurn, startKernelStream } from './desktop/agentStream';
+import { externalizeConversationImages } from './conversationImages.desktop';
 
 type UseAiAgentOptions = Parameters<typeof useSharedAiAgent>[0];
 type UseAiAgentReturn = ReturnType<typeof useSharedAiAgent>;
@@ -67,6 +68,14 @@ function serializeAttachments(attachments: AttachmentStore): string {
 function mergeAttachments(restored: AttachmentStore | undefined, active: AttachmentStore): AttachmentStore {
   return { ...(restored ?? {}), ...active };
 }
+
+// 交给共享 hook 的替换函数必须是稳定的引用：它的 effect 把这些函数当依赖，
+// 每次渲染换一个新函数会让 effect 反复执行、反复 setState，界面卡死。
+// 对话不经过后端网关：没有绑定的路由能力，也没有要取消的服务端请求。
+const noRouteCapabilities = async () => null;
+const noCancelConversationAttempt = async () => undefined;
+// 内核自己带 MCP 和工具，界面这边不拉目录。
+const emptyMcpCatalog = async () => ({ revision: 0, servers: [] });
 
 function persist(snapshot: Snapshot): void {
   saveLocalAiConversation(snapshot.conversationId, {
@@ -137,28 +146,36 @@ export function useAiAgent(options: UseAiAgentOptions = {}): UseAiAgentReturn {
     setRestoredAttachmentsBySession((previous) => ({ ...previous, [targetSessionId]: attachments }));
   }, []);
 
-  const agent = useSharedAiAgent({
-    ...options,
-    activeTabId: sessionId,
-    activeProjectPath: activeTab?.projectPath ?? options.activeProjectPath ?? null,
-    promptDraftScope: {
-      projectId: activeFileId ? `file:${activeFileId}` : `tab:${workspaceTabId}`,
-      conversationId: activeConversationId,
-    },
-    onTurnStarted: handleTurnStarted,
-    maxAgentSteps: 100,
-    testOverrides: {
+  const testOverrides = useMemo(
+    () => ({
       ...options.testOverrides,
       createModel: createKernelModel,
       startAiStream: startKernelStream as unknown as typeof startAiStream,
       messagesToModelMessages: messagesToModelMessagesForKernel as typeof messagesToModelMessages,
       getAiConversation: options.testOverrides?.getAiConversation ?? getAiConversation,
-      // 对话不经过后端网关：没有绑定的路由能力，也没有要取消的服务端请求。
-      getConversationRouteCapabilities: async () => null,
-      cancelConversationAttempt: async () => undefined,
-      // 内核自己带 MCP 和工具，界面这边不拉目录。
-      refreshMcpCatalog: async () => ({ revision: 0, servers: [] }),
-    },
+      getConversationRouteCapabilities: noRouteCapabilities,
+      cancelConversationAttempt: noCancelConversationAttempt,
+      refreshMcpCatalog: emptyMcpCatalog,
+    }),
+    [messagesToModelMessagesForKernel, options.testOverrides]
+  );
+
+  const promptDraftScope = useMemo(
+    () => ({
+      projectId: activeFileId ? `file:${activeFileId}` : `tab:${workspaceTabId}`,
+      conversationId: activeConversationId,
+    }),
+    [activeConversationId, activeFileId, workspaceTabId]
+  );
+
+  const agent = useSharedAiAgent({
+    ...options,
+    activeTabId: sessionId,
+    activeProjectPath: activeTab?.projectPath ?? options.activeProjectPath ?? null,
+    promptDraftScope,
+    onTurnStarted: handleTurnStarted,
+    maxAgentSteps: 100,
+    testOverrides,
   });
 
   const sharedLoadConversationRef = useRef(agent.loadConversation);
@@ -242,7 +259,10 @@ export function useAiAgent(options: UseAiAgentOptions = {}): UseAiAgentReturn {
     }
 
     const mergedAttachments = mergeAttachments(restoredAttachmentsBySession[sessionId], agent.attachments);
-    const messagesJson = serializeConversationMessages(recoveryMessages);
+    // 截图单独存文件，消息里只留 ID；不拿出来的话序列化时会被换成占位文字。
+    const messagesJson = serializeConversationMessages(
+      externalizeConversationImages(activeConversationId, recoveryMessages)
+    );
     const attachments = getPersistableAttachments(recoveryMessages, mergedAttachments);
     const attachmentsJson = serializeAttachments(attachments);
     const snapshot: Snapshot = {

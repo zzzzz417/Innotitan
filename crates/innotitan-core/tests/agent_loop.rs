@@ -742,3 +742,88 @@ async fn reference_images_run_isolated_analysis() {
     let available = last["x-cad-dynamic-context"].as_str().unwrap().lines().nth(2).unwrap();
     assert!(available.ends_with("update_design_state, analyze_reference_images, compare_reference_to_render."), "{available}");
 }
+
+fn direct_step(id: &str, blocks: Vec<Value>, stop: &str) -> Reply {
+    let mut events = vec![json!({"type":"message_start","message":{"id":id,"usage":{"input_tokens":10}}})];
+    for (index, block) in blocks.into_iter().enumerate() {
+        // 工具参数走增量，其他块直接放在开头。
+        let mut start = block.clone();
+        if block["type"] == "tool_use" {
+            start["input"] = json!({});
+        }
+        events.push(json!({"type":"content_block_start","index":index,"content_block":start}));
+        if block["type"] == "tool_use" {
+            events.push(json!({"type":"content_block_delta","index":index,"delta":{"type":"input_json_delta","partial_json":block["input"].to_string()}}));
+        }
+        events.push(json!({"type":"content_block_stop","index":index}));
+    }
+    events.push(json!({"type":"message_delta","delta":{"stop_reason":stop},"usage":{"output_tokens":3}}));
+    events.push(json!({"type":"message_stop"}));
+    Reply::Sse(events)
+}
+
+/// 直连 Anthropic 协议：建模一轮，请求只追加、工具列表不变；思考块被拒时去掉重发；下一轮带上历史。
+#[tokio::test]
+async fn direct_mode_runs_a_turn_with_append_only_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let openscad = fake_openscad(dir.path());
+    let project_dir = dir.path().join("project");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    let thinking = |n: u32| json!({"type":"thinking","thinking":format!("想{n}"),"signature":format!("S{n}")});
+    let (base, recorded) = start_backend(vec![
+        direct_step(
+            "msg_1",
+            vec![thinking(1), json!({"type":"tool_use","id":"t1","name":"replace_file","input":{"new_content":"cube([10,10,10]);\n"}})],
+            "tool_use",
+        ),
+        direct_step("msg_2", vec![thinking(2), json!({"type":"tool_use","id":"t2","name":"inspect_geometry","input":{}})], "tool_use"),
+        Reply::Status(400, r#"{"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0: Invalid `signature` in `thinking` block."}}"#),
+        direct_step("msg_3", vec![json!({"type":"text","text":"做好了。"})], "end_turn"),
+        direct_step("msg_4", vec![json!({"type":"text","text":"不客气。"})], "end_turn"),
+    ])
+    .await;
+
+    let mut agent = agent(&base, &project_dir, openscad);
+    let settings: innotitan_core::anthropic::AnthropicSettings =
+        serde_json::from_value(json!({"baseUrl": base, "apiKey": "sk-test", "model": "test-model"})).unwrap();
+    let client = agent.client().clone().with_direct(settings.resolve().unwrap()).unwrap();
+    agent = Agent::new(client, agent.toolbox, agent.config, Thread::new());
+
+    let outcome = agent.run_turn("做一个 10mm 的立方体", &CancellationToken::new(), &mut |_| {}).await;
+    assert_eq!(outcome.error, None);
+    assert_eq!(outcome.final_text, "做好了。");
+    assert_eq!(std::fs::read_to_string(project_dir.join("main.scad")).unwrap(), "cube([10,10,10]);\n");
+    let outcome = agent.run_turn("谢谢", &CancellationToken::new(), &mut |_| {}).await;
+    assert_eq!(outcome.final_text, "不客气。");
+
+    let requests = recorded.lock().unwrap().clone();
+    assert_eq!(requests.len(), 5);
+    let first = &requests[0];
+    assert_eq!(first.path, "/v1/messages");
+    assert_eq!(first.header("x-api-key"), Some("sk-test"));
+    assert_eq!(first.header("authorization"), None, "登录令牌不能发给模型服务");
+    assert_eq!(first.body["model"], "test-model");
+    // 去掉缓存标记后，每个请求都以前一个请求的内容开头。
+    let clean = |body: &Value| {
+        let mut messages = body["messages"].clone();
+        for message in messages.as_array_mut().unwrap() {
+            for block in message["content"].as_array_mut().unwrap() {
+                block.as_object_mut().unwrap().remove("cache_control");
+            }
+        }
+        messages.as_array().unwrap().clone()
+    };
+    for pair in requests[..3].windows(2) {
+        assert_eq!(pair[0].body["system"], pair[1].body["system"]);
+        assert_eq!(pair[0].body["tools"], pair[1].body["tools"]);
+        let (before, after) = (clean(&pair[0].body), clean(&pair[1].body));
+        assert_eq!(before[..], after[..before.len()]);
+    }
+    let third = clean(&requests[2].body);
+    assert_eq!(third[1]["content"][0], thinking(1));
+    assert_eq!(third[3]["content"][0], thinking(2));
+    assert_eq!(clean(&requests[3].body)[1]["content"][0]["type"], "tool_use", "重发时应去掉思考块");
+    // 历史里没有思考块，工具调用和结果成对。
+    let history = requests[4].body["messages"].to_string();
+    assert!(history.contains("tool_result") && !history.contains("\"thinking\""), "{history}");
+}

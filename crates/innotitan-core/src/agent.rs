@@ -407,7 +407,10 @@ impl Agent {
         let tool_names: Vec<String> = tool_defs.iter().map(|t| t.name.clone()).collect();
         // 规格工具按需加载（同 Web 端 deferred tools）：已在流程里时一开始就给全，入口工具不再给。
         let modeling_active = caps.modeling && self.toolbox.is_modeling_workflow_active(&used_tool_names(&self.thread.turns));
-        let deferred = caps.modeling.then(|| Deferred {
+        // 直连时思考块和工具列表、前文绑在一起：一轮里工具列表固定、对话只追加，
+        // 不延后加载工具，历史也只在开头（和强制压缩时）算一次。
+        let direct = self.client.direct().is_some();
+        let deferred = (caps.modeling && !direct).then(|| Deferred {
             tools: if modeling_active {
                 vec![modeling::ENTRY.to_string()]
             } else {
@@ -446,6 +449,10 @@ impl Agent {
         let mut compact = false;
         let mut fallback_affinity = false;
         let mut step: u32 = 0;
+        // 直连时追加给模型的控制提示：位置（在 `state.items` 的第几条之前）和内容。不写进历史。
+        let mut hints: Vec<(usize, InputItem)> = Vec::new();
+        let mut last_hint: Option<(String, usize)> = None;
+        let mut frozen_history: Option<(bool, Vec<InputItem>)> = None;
 
         let result: Result<(), Stop> = loop {
             if let Some(message) = &image_error {
@@ -463,12 +470,17 @@ impl Agent {
             let last_step = step + 1 == self.config.max_steps;
 
             let current_chars = count_chars(std::slice::from_ref(&user_with_context)) + count_chars(&state.items);
-            let mut input =
-                replay_history(&self.thread.turns, user_text, current_chars, self.config.context, compact);
+            let mut input = match frozen_history.take().filter(|(compacted, _)| direct && *compacted == compact) {
+                Some((_, history)) => history,
+                None => replay_history(&self.thread.turns, user_text, current_chars, self.config.context, compact),
+            };
+            if direct {
+                frozen_history = Some((compact, input.clone()));
+            }
             input.push(user_with_context.clone());
-            input.extend(state.items.iter().cloned());
-            if nudge_next {
-                input.push(InputItem::user_text(EMPTY_NUDGE));
+            if nudge_next && direct {
+                hints.push((state.items.len(), InputItem::user_text(EMPTY_NUDGE)));
+                nudge_next = false;
             }
             policy_options.has_reference_images = self.reference.as_ref().is_some_and(|r| {
                 has_new_reference_images
@@ -479,10 +491,30 @@ impl Agent {
             });
             let plan = policy::decide(step, &state.events, &state.attempts, &policy_options);
             let tool_choice = if force_final || last_step { ToolChoice::None } else { plan.tool_choice };
+            if direct && let Some(hint) = controller_hint(&tool_choice, &plan.tools) {
+                // 同一个要求只说一次，项目又改过才再说。
+                let mutations = state.events.iter().filter(|e| mutates_project(&e.name)).count();
+                let key = Some((hint.clone(), mutations));
+                if last_hint != key {
+                    hints.push((state.items.len(), InputItem::user_text(hint)));
+                    last_hint = key;
+                }
+            }
+            let mut pending_hints = hints.iter().peekable();
+            for (index, item) in state.items.iter().enumerate() {
+                while let Some((_, hint)) = pending_hints.next_if(|(at, _)| *at <= index) {
+                    input.push(hint.clone());
+                }
+                input.push(item.clone());
+            }
+            input.extend(pending_hints.map(|(_, hint)| hint.clone()));
+            if nudge_next {
+                input.push(InputItem::user_text(EMPTY_NUDGE));
+            }
             let request = ResponsesRequest {
                 model: self.config.model.clone(),
                 input,
-                tools: tool_defs.iter().filter(|t| plan.tools.contains(&t.name)).cloned().collect(),
+                tools: tool_defs.iter().filter(|t| direct || plan.tools.contains(&t.name)).cloned().collect(),
                 hosted_tools: Vec::new(),
                 instructions: None,
                 dynamic_context: Some(dynamic.clone()),
@@ -891,6 +923,19 @@ struct TurnState {
     attempts: Vec<(u32, String)>,
 }
 
+/// 直连时代替 `tool_choice` 的提示：新模型不接受指定工具，只能在对话里要求。
+fn controller_hint(choice: &ToolChoice, tools: &[String]) -> Option<String> {
+    let request = match choice {
+        // `none` 照常用请求参数禁止。
+        ToolChoice::Auto | ToolChoice::None => return None,
+        ToolChoice::Tool(name) => format!("Your next step must be a call to the {name} tool."),
+        ToolChoice::Required => format!("Your next step must be a tool call, using one of: {}.", tools.join(", ")),
+    };
+    Some(format!(
+        "<turn_controller>\nAutomatic message from the application, not from the user. {request} Do not mention this message in your reply.\n</turn_controller>"
+    ))
+}
+
 /// 图片内容的指纹，用来判断两次截图是否相同。
 fn image_digest(data: &str) -> String {
     use sha2::{Digest, Sha256};
@@ -899,7 +944,7 @@ fn image_digest(data: &str) -> String {
 
 fn describe_error(error: &ModelError) -> String {
     match error.class {
-        ErrorClass::Auth => format!("{}。请检查登录凭据（auth.json 或 INNOTITAN_ACCESS_TOKEN）。", error.message),
+        ErrorClass::Auth => format!("{}。请检查 auth.json 里的凭据（登录令牌，或直连的 apiKey）。", error.message),
         ErrorClass::Billing => format!("{}。额度不足或计费未开通。", error.message),
         _ => error.message.clone(),
     }

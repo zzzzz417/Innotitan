@@ -162,7 +162,7 @@ async function startTurn(threadId: string, text: string, images: UserImage[]): P
 
 function describeStartError(error: unknown): string {
   if (error instanceof KernelError) {
-    if (error.code === ErrorCode.projectBusy) return '另一段对话正在修改项目，等它这一轮结束再发。';
+    if (error.code === ErrorCode.projectBusy) return '这个项目的另一段对话正在跑，等它这一轮结束再发。';
     if (error.code === ErrorCode.turnInProgress) return '这段对话上一轮还没结束。';
     if (error.code === ErrorCode.kernelGone) return '内核没有运行，稍后再试。';
     return error.message;

@@ -67,7 +67,10 @@ export interface WorkspaceBridge {
   saveMeta(meta: WorkspaceMeta): Promise<void>;
 }
 
-/** 一段对话（`<数据目录>/conversations/<id>.json`）。消息同 Web 端的 `messagesJson`，图片内联。 */
+/**
+ * 一段对话（`<数据目录>/conversations/<id>.json`）。消息同 Web 端的 `messagesJson`；工具结果里的截图
+ * 单独存在 `<id>.images/`，消息里只留 `image_asset_id`（同 Web 端存进 IndexedDB 的做法）。
+ */
 export interface ConversationRecord {
   version: 1;
   conversationId: string;
@@ -87,6 +90,15 @@ export interface ConversationBridge {
   load(): Promise<ConversationRecord[]>;
   save(record: ConversationRecord): Promise<void>;
   remove(conversationId: string): Promise<void>;
+  /** 存一张工具结果里的截图；同一个 ID 再存就覆盖。 */
+  saveImage(conversationId: string, imageId: string, image: ConversationImage): Promise<void>;
+  /** 读截图；没有就是 null。 */
+  loadImage(conversationId: string, imageId: string): Promise<ConversationImage | null>;
+}
+
+export interface ConversationImage {
+  mimeType: string;
+  bytes: Uint8Array;
 }
 
 export interface DesktopBridge {
@@ -136,6 +148,8 @@ export const IPC = {
   conversationsLoad: 'conversations:load',
   conversationsSave: 'conversations:save',
   conversationsRemove: 'conversations:remove',
+  conversationsSaveImage: 'conversations:saveImage',
+  conversationsLoadImage: 'conversations:loadImage',
 } as const;
 
 export interface RespondMessage {

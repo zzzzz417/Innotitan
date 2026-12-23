@@ -61,7 +61,7 @@ enum Command {
     },
     /// 浏览器登录，令牌写入 auth.json
     Login {
-        /// 不自动打开浏览器，只打印网址
+        /// 不自动打开浏览器，只打印网址；网址可以在别的机器上打开（如 SSH 登录时）
         #[arg(long)]
         no_browser: bool,
         #[command(flatten)]

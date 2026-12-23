@@ -17,6 +17,12 @@ import type { ConversationRecord } from '../shared/bridge';
 import { getProjectConversationIdPrefix } from './projectConversationScope.web';
 import { getWebFileConversationId } from './webConversationScope';
 import { call, desktopBridge, KernelError } from './desktop/kernel';
+import {
+  flushConversationImages,
+  forgetConversationImages,
+  hydrateConversationImages,
+} from './conversationImages.desktop';
+import type { Message } from '@ui/types/aiChat';
 
 export const AI_CONVERSATIONS_CHANGED_EVENT = 'innocad:ai-conversations-changed';
 export const AI_CONVERSATION_SYNC_STATE_EVENT = 'innocad:ai-conversation-sync-state';
@@ -103,6 +109,7 @@ async function writeNow(conversationId: string): Promise<void> {
 /** 等所有待写的对话落盘。 */
 export async function flushPendingAiConversations(_options: { force?: boolean } = {}): Promise<void> {
   await Promise.all([...writes.keys()].map((id) => writeNow(id)));
+  await flushConversationImages();
 }
 
 export function conversationWriteError(): string | null {
@@ -180,11 +187,21 @@ export async function listAiConversations(
   return visibleRecords(filter).slice(start, start + size).map(toListItem);
 }
 
+/** 载入对话：截图从文件读回消息里（见 conversationImages.desktop）。 */
 export async function getAiConversation(conversationId: string): Promise<AiConversationDetail> {
   requireLoaded();
   const record = records.get(conversationId);
   if (!record) throw new Error('对话不存在');
-  return toDetail(record);
+  const detail = toDetail(record);
+  let messages: unknown;
+  try {
+    messages = JSON.parse(record.messagesJson);
+  } catch {
+    return detail;
+  }
+  if (!Array.isArray(messages)) return detail;
+  const hydrated = await hydrateConversationImages(conversationId, messages as Message[]);
+  return { ...detail, messagesJson: JSON.stringify(hydrated) };
 }
 
 export function getLocalAiConversation(conversationId: string): AiConversationDetail | null {
@@ -306,6 +323,7 @@ export async function deleteAiConversation(conversationId: string): Promise<void
   records.delete(conversationId);
   clearConversationModel(conversationId);
   await writeNow(conversationId);
+  forgetConversationImages(conversationId);
   notifyChanged();
 }
 

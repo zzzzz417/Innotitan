@@ -4,7 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { ConversationRecord } from '../shared/bridge.js';
-import { loadConversations, removeConversation, saveConversation } from './conversations.js';
+import {
+  loadConversationImage,
+  loadConversations,
+  removeConversation,
+  saveConversation,
+  saveConversationImage,
+} from './conversations.js';
 
 function record(conversationId: string, title = '对话'): ConversationRecord {
   return {
@@ -49,4 +55,30 @@ test('读的时候跳过坏文件和不认识的记录；存之前检查记录',
 
   await assert.rejects(saveConversation(dir, { ...record('x'), version: 2 }), /对话记录无效/);
   await assert.rejects(removeConversation(dir, ''), /对话 ID 无效/);
+});
+
+test('截图存在对话旁边，读得回来，删对话时一起删', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'conversations-'));
+  const id = 'web-project-conv:f1:abc';
+  await saveConversation(dir, record(id));
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+  await saveConversationImage(dir, id, 'call_1', { mimeType: 'image/png', bytes: png });
+  await saveConversationImage(dir, id, '../call_2', { mimeType: 'image/jpeg', bytes: new Uint8Array([1]) });
+
+  // 截图目录不会被当成对话。
+  assert.deepEqual((await loadConversations(dir)).map((r) => r.conversationId), [id]);
+  assert.deepEqual(await loadConversationImage(dir, id, 'call_1'), { mimeType: 'image/png', bytes: png });
+  assert.equal((await loadConversationImage(dir, id, '../call_2'))?.mimeType, 'image/jpeg');
+  assert.equal(await loadConversationImage(dir, id, 'missing'), null);
+
+  // 同一个 ID 换了格式：只留新的。
+  await saveConversationImage(dir, id, 'call_1', { mimeType: 'image/webp', bytes: new Uint8Array([9]) });
+  assert.equal((await loadConversationImage(dir, id, 'call_1'))?.mimeType, 'image/webp');
+
+  await assert.rejects(saveConversationImage(dir, id, 'x', { mimeType: 'image/svg+xml', bytes: png }), /图片无效/);
+  await assert.rejects(saveConversationImage(dir, id, 'x', { mimeType: 'image/png', bytes: 'abc' }), /图片无效/);
+
+  await removeConversation(dir, id);
+  assert.deepEqual(await readdir(dir), []);
+  assert.equal(await loadConversationImage(dir, id, 'call_1'), null);
 });

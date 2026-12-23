@@ -11,3 +11,5 @@ allowBuilds:
   core-js: false
   tesseract.js: false
   tree-sitter-openscad: false
+  # electron-builder 带的 Squirrel 安装器，Windows 用的是 NSIS，用不上。
+  electron-winstaller: false

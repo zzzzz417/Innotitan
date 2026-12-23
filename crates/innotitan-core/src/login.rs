@@ -6,7 +6,12 @@
 //! 4. `POST /sessions/:id/complete {verifier, ticket, claimId}` 领取会话。
 //! 5. 写进 auth.json 后 `POST /sessions/:id/ack` 让后端清掉临时结果。
 //!
-//! 这条路不需要应用协议回调，适合 CLI 和没装协议关联的环境。令牌之后走桌面刷新接口。
+//! 这条路不需要回调，适合浏览器在另一台机器上（SSH）的情况。令牌之后走桌面刷新接口。
+//!
+//! 另外两种方式直接打开 SSO 登录页，拿到授权码后 `POST /exchange` 兑换：
+//! - 本机回环回调（见 [`crate::loopback`]）：终端和桌面端共用。后端在建事务的响应里用
+//!   `loopbackCallbackUris` 声明支持才用，不写端口表示任意端口。
+//! - 应用协议回调（`innocad://auth/callback`）：只有装了桌面端才收得到。
 
 use std::time::Duration;
 
@@ -18,6 +23,7 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use crate::auth::Session;
+use crate::loopback::LoopbackServer;
 use crate::session::now_ms;
 
 const PREFIX: &str = "/api/sso/desktop";
@@ -31,6 +37,9 @@ pub enum LoginError {
     Cancelled,
     #[error("登录请求已过期，请重新登录")]
     Expired,
+    /// 回调不属于这次登录（地址或 state 对不上）：忽略它，这次登录接着等。
+    #[error("{0}")]
+    NotThisLogin(&'static str),
     #[error("{0}")]
     Rejected(String),
     #[error("{0}")]
@@ -44,6 +53,11 @@ pub struct PendingLogin {
     pub browser_url: String,
     /// Unix 毫秒。
     pub expires_at: u64,
+    pub app_callback_uri: Option<String>,
+    pub client_id: Option<String>,
+    pub sso_login_url: Option<String>,
+    /// 后端允许的本机回环回调地址；空表示不支持。
+    pub loopback_callback_uris: Vec<String>,
     verifier: String,
 }
 
@@ -104,6 +118,14 @@ struct Created {
     request_id: String,
     browser_url: String,
     expires_at: u64,
+    #[serde(default)]
+    app_callback_uri: Option<String>,
+    #[serde(default)]
+    client_id: Option<String>,
+    #[serde(default)]
+    sso_login_url: Option<String>,
+    #[serde(default)]
+    loopback_callback_uris: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -124,8 +146,183 @@ pub async fn start(http: &reqwest::Client, api_base: &str) -> Result<PendingLogi
         request_id: created.request_id,
         browser_url: created.browser_url,
         expires_at: created.expires_at,
+        app_callback_uri: created.app_callback_uri,
+        client_id: created.client_id,
+        sso_login_url: created.sso_login_url,
+        loopback_callback_uris: created.loopback_callback_uris,
         verifier,
     })
+}
+
+/// 一次待回调（本机回环或 `innocad://auth/callback`）完成的登录。
+#[derive(Clone)]
+pub struct PendingCallbackLogin {
+    pub login_id: String,
+    pub authorize_url: String,
+    pub app_callback_uri: String,
+    pub client_id: String,
+    pub expires_at: u64,
+    verifier: String,
+    state: String,
+}
+
+impl PendingCallbackLogin {
+    pub fn state_ref(&self) -> &str {
+        &self.state
+    }
+}
+
+impl std::fmt::Debug for PendingCallbackLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingCallbackLogin")
+            .field("login_id", &self.login_id)
+            .field("authorize_url", &self.authorize_url)
+            .field("app_callback_uri", &self.app_callback_uri)
+            .field("client_id", &self.client_id)
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// 用应用协议回调（`innocad://…`）登录：直接构造 SSO 授权地址（不经过 Web 代理）。
+/// `created` 事务只用来读后端配置的客户端参数，这里取消掉。
+pub async fn into_callback(
+    http: &reqwest::Client,
+    api_base: &str,
+    created: PendingLogin,
+) -> Result<PendingCallbackLogin, LoginError> {
+    let uri = created.app_callback_uri.clone().filter(|s| !s.trim().is_empty());
+    let result = uri
+        .ok_or_else(|| LoginError::Rejected("后端未配置桌面协议回调地址（SSO_DESKTOP_APP_CALLBACK_URI）".into()))
+        .and_then(|uri| authorize(&created, uri));
+    discard(http, api_base, &created).await;
+    result
+}
+
+/// 用本机回环回调登录。后端没声明支持（`loopbackCallbackUris`）、端口都被占用或缺配置时返回 None，
+/// `created` 事务原样留着给别的方式用；成功时取消它。
+pub async fn try_loopback(
+    http: &reqwest::Client,
+    api_base: &str,
+    created: &PendingLogin,
+) -> Option<(LoopbackServer, PendingCallbackLogin)> {
+    let server = LoopbackServer::bind(&created.loopback_callback_uris).await?;
+    let pending = authorize(created, server.redirect_uri().to_string()).ok()?;
+    discard(http, api_base, created).await;
+    Some((server, pending))
+}
+
+async fn discard(http: &reqwest::Client, api_base: &str, created: &PendingLogin) {
+    let path = format!("/sessions/{}/cancel", created.request_id);
+    let _ = post(http, api_base, &path, json!({ "verifier": created.verifier })).await;
+}
+
+/// 生成 verifier 和 state，拼出 SSO 授权地址。
+fn authorize(created: &PendingLogin, redirect_uri: String) -> Result<PendingCallbackLogin, LoginError> {
+    let filled = |value: &Option<String>| value.clone().filter(|s| !s.trim().is_empty());
+    let client_id = filled(&created.client_id)
+        .ok_or_else(|| LoginError::Rejected("后端未配置桌面客户端 ID（SSO_DESKTOP_CLIENT_ID）".into()))?;
+    let sso_login_url = filled(&created.sso_login_url)
+        .ok_or_else(|| LoginError::Rejected("后端未配置 SSO 登录地址".into()))?;
+
+    let verifier = random_token()?;
+    let state = random_token()?;
+    let mut url = reqwest::Url::parse(&sso_login_url)
+        .map_err(|e| LoginError::Rejected(format!("SSO 登录地址无效：{e}")))?;
+    url.query_pairs_mut()
+        .append_pair("client_id", &client_id)
+        .append_pair("redirect_uri", &redirect_uri)
+        .append_pair("response_type", "code")
+        .append_pair("state", &state)
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("code_challenge", &challenge_for(&verifier));
+
+    Ok(PendingCallbackLogin {
+        login_id: state.clone(),
+        authorize_url: url.into(),
+        app_callback_uri: redirect_uri,
+        client_id,
+        expires_at: created.expires_at,
+        verifier,
+        state,
+    })
+}
+
+/// 校验并提取回调 URL 中的授权码。地址或 state 对不上报 [`LoginError::NotThisLogin`]。
+pub fn parse_callback_url(raw_url: &str, expected_uri: &str, expected_state: &str) -> Result<String, LoginError> {
+    let mut url =
+        reqwest::Url::parse(raw_url).map_err(|_| LoginError::NotThisLogin("登录回调地址格式无效"))?;
+    let expected =
+        reqwest::Url::parse(expected_uri).map_err(|_| LoginError::Rejected("预期的应用回调地址无效".into()))?;
+
+    let mut state: Option<String> = None;
+    let mut code: Option<String> = None;
+    let mut error: Option<String> = None;
+    let mut state_count = 0usize;
+    let mut code_count = 0usize;
+    let mut error_count = 0usize;
+    for (k, v) in url.query_pairs() {
+        match k.as_ref() {
+            "state" => {
+                state_count += 1;
+                state = Some(v.into_owned());
+            }
+            "code" => {
+                code_count += 1;
+                code = Some(v.into_owned());
+            }
+            "error" => {
+                error_count += 1;
+                error = Some(v.into_owned());
+            }
+            _ => {}
+        }
+    }
+    url.set_query(None);
+    url.set_fragment(None);
+    if url.as_str() != expected.as_str() {
+        return Err(LoginError::NotThisLogin("登录回调地址与预期不匹配"));
+    }
+    if state_count != 1 || state.as_deref() != Some(expected_state) {
+        return Err(LoginError::NotThisLogin("登录回调 state 校验失败"));
+    }
+    if code_count > 1 || error_count > 1 || code.is_some() == error.is_some() {
+        return Err(LoginError::Rejected("登录回调参数不完整，请重新登录".into()));
+    }
+    if let Some(err) = error {
+        return Err(LoginError::Rejected(format!("SSO 登录未完成：{err}")));
+    }
+    let code = code.filter(|c| !c.is_empty() && c.len() <= 4096)
+        .ok_or_else(|| LoginError::Rejected("登录回调缺少有效授权码".into()))?;
+    Ok(code)
+}
+
+/// 用回调拿到的授权码向后端 `/api/sso/desktop/exchange` 换取会话。
+pub async fn exchange(
+    http: &reqwest::Client,
+    api_base: &str,
+    pending: &PendingCallbackLogin,
+    code: &str,
+) -> Result<Session, LoginError> {
+    if now_ms() >= pending.expires_at {
+        return Err(LoginError::Expired);
+    }
+    let (status, result) = post(
+        http,
+        api_base,
+        "/exchange",
+        json!({
+            "code": code,
+            "verifier": pending.verifier,
+            "clientId": pending.client_id,
+            "redirectUri": pending.app_callback_uri,
+        }),
+    )
+    .await?;
+    let data = result.map_err(|message| if status == 410 { LoginError::Expired } else { LoginError::Rejected(message) })?;
+    let session: Session =
+        serde_json::from_value(data).map_err(|e| LoginError::Rejected(format!("登录结果格式不对：{e}")))?;
+    session.usable().ok_or_else(|| LoginError::Rejected("登录结果没有令牌".into()))
 }
 
 /// 等用户在浏览器里完成登录，领取会话。`on_phase` 在状态变化时调用（`pending`、

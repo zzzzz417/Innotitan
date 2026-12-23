@@ -3,6 +3,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::anthropic::Direct;
 use crate::responses::{ErrorClass, ModelError, ResponsesClient, classify_http_error};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -99,7 +100,29 @@ pub fn parse_catalog(envelope: &Value) -> Result<TierCatalog, String> {
     })
 }
 
+/// 直连时唯一的档位，能力按本地配置来。
+pub const DIRECT_TIER: &str = "direct";
+
+fn direct_catalog(direct: &Direct) -> TierCatalog {
+    TierCatalog {
+        tiers: vec![Tier {
+            code: DIRECT_TIER.into(),
+            label: direct.model.clone(),
+            description: "直连".into(),
+            supports_images: direct.images,
+            // 原生搜索工具的格式和 Responses 不同，还没接。
+            supports_web_search: false,
+        }],
+        default_tier_code: Some(DIRECT_TIER.into()),
+        max_agent_steps: DEFAULT_MAX_AGENT_STEPS,
+        tool_limits: ToolLimits::default(),
+    }
+}
+
 pub async fn fetch_catalog(client: &ResponsesClient) -> Result<TierCatalog, ModelError> {
+    if let Some(direct) = client.direct() {
+        return Ok(direct_catalog(direct));
+    }
     let url = client.context().url("/api/ai/tiers");
     let response = client.send_authorized(|_, _| client.http().get(&url)).await?;
     let status = response.status().as_u16();

@@ -24,6 +24,7 @@ import {
   type DesktopAccessSnapshot,
   type Envelope,
   type IncomingRequest,
+  type KernelState,
   type RespondMessage,
 } from '../shared/bridge.js';
 import { Kernel, RpcFailure } from './kernel.js';
@@ -38,7 +39,13 @@ import {
   saveWorkspaceMeta,
   writeWorkspaceFile,
 } from './projectFiles.js';
-import { loadConversations, removeConversation, saveConversation } from './conversations.js';
+import {
+  loadConversationImage,
+  loadConversations,
+  removeConversation,
+  saveConversation,
+  saveConversationImage,
+} from './conversations.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const RENDERER_DIR = resolve(here, '../renderer');
@@ -68,8 +75,28 @@ let win: BrowserWindow | null = null;
 const pendingRequests = new Set<string>();
 
 let kernelLog: WriteStream | null = null;
+/** 安装包编译时带的默认后端（环境变量 `INNOTITAN_DEFAULT_API_BASE`，见 scripts/build-main.mjs）。 */
+declare const __INNOTITAN_DEFAULT_API_BASE__: string;
+
+/**
+ * 内核的环境变量：用户没在 settings.json 或环境变量里配后端时，用安装包带的默认后端。
+ * 用环境变量传，优先级同用户自己设的 INNOTITAN_API_BASE，所以只在用户没配时才加。
+ */
+function kernelEnv(): NodeJS.ProcessEnv {
+  const fallback = __INNOTITAN_DEFAULT_API_BASE__;
+  if (!fallback || process.env.INNOTITAN_API_BASE) return process.env;
+  try {
+    const settings = JSON.parse(readFileSync(join(DATA_HOME, 'settings.json'), 'utf8')) as { apiBase?: unknown };
+    if (typeof settings.apiBase === 'string' && settings.apiBase.trim()) return process.env;
+  } catch {
+    // 还没有 settings.json（第一次运行）或读不了：用默认后端。
+  }
+  return { ...process.env, INNOTITAN_API_BASE: fallback };
+}
+
 const kernel = new Kernel({
   binary: kernelBinary(),
+  env: kernelEnv(),
   initialize: {
     clientInfo: { name: 'innotitan-desktop', version: app.getVersion() },
     capabilities: { askUser: true, stepExport: false, render: true },
@@ -236,18 +263,28 @@ function failure(error: unknown): Envelope<never> {
 }
 
 /** 等内核就绪（启动或重启中）；超时报错。 */
-function kernelReady(timeoutMs = 30_000): Promise<void> {
-  if (kernel.current.status === 'ready') return Promise.resolve();
+/**
+ * 等内核 initialize 完。`failFast` 时内核起不来（没配后端、版本不对）马上报它的原因，界面启动时
+ * 显示出来，不干等；刷新令牌这类不加，内核崩溃重启的那几秒里照样等着。
+ */
+function kernelReady({ timeoutMs = 30_000, failFast = false } = {}): Promise<void> {
+  const current = kernel.current;
+  if (current.status === 'ready') return Promise.resolve();
+  if (failFast && current.status === 'failed') return Promise.reject(new Error(current.message));
   return new Promise((resolveReady, reject) => {
-    const timer = setTimeout(() => {
-      kernel.off('state', listener);
-      reject(new Error('内核没有准备好'));
-    }, timeoutMs);
-    const listener = (state: { status: string }) => {
-      if (state.status !== 'ready') return;
+    const finish = (error?: Error) => {
       clearTimeout(timer);
       kernel.off('state', listener);
-      resolveReady();
+      if (error) reject(error);
+      else resolveReady();
+    };
+    const timer = setTimeout(() => {
+      const last = kernel.current;
+      finish(new Error(last.status === 'failed' ? `内核没有准备好：${last.message}` : '内核没有准备好'));
+    }, timeoutMs);
+    const listener = (state: KernelState) => {
+      if (state.status === 'ready') finish();
+      else if (failFast && state.status === 'failed') finish(new Error(state.message));
     };
     kernel.on('state', listener);
   });
@@ -261,8 +298,8 @@ let authRevision = 0;
 let authToken: string | null | undefined;
 let authSnapshot: DesktopAccessSnapshot = { revision: 0, session: null };
 
-async function fetchAuth(rejectedAccessToken?: string): Promise<DesktopAccessSnapshot> {
-  await kernelReady();
+async function fetchAuth(rejectedAccessToken?: string, failFast = false): Promise<DesktopAccessSnapshot> {
+  await kernelReady({ failFast });
   const result = (await kernel.request(
     'account/session',
     rejectedAccessToken ? { rejectedAccessToken } : {}
@@ -302,16 +339,63 @@ kernel.on('notification', (method, params) => {
   if (completed.loginId !== loginId) return;
   loginId = null;
   if (completed.success) {
+    // 本机回环回调不会唤起应用，自己把窗口带到前面。
+    if (win?.isMinimized()) win.restore();
+    win?.show();
     void refreshAuth().then(() => win?.webContents.reload());
   }
 });
 
+/** 内核优先自己监听本机回环回调；后端还不支持时用 innocad:// 回调，由 handleProtocolCallback 转给内核。 */
 async function startLogin(): Promise<void> {
   await kernelReady();
-  const started = (await kernel.request('account/login/start', {})) as { loginId: string; browserUrl: string };
+  const started = (await kernel.request('account/login/start', { mode: 'callback', preferLoopback: true })) as {
+    loginId: string;
+    browserUrl: string;
+  };
   loginId = started.loginId;
   if (!isExternalUrl(started.browserUrl)) throw new Error('登录地址无效');
   await shell.openExternal(started.browserUrl);
+}
+
+const LOGIN_PROTOCOL = 'innocad';
+
+function extractCallbackUrl(argv: readonly string[]): string | undefined {
+  return argv.find((arg) => arg.startsWith(`${LOGIN_PROTOCOL}://`));
+}
+
+function registerProtocolClient(): void {
+  if (process.defaultApp && process.argv.length >= 2) {
+    app.setAsDefaultProtocolClient(LOGIN_PROTOCOL, process.execPath, [resolve(process.argv[1])]);
+  } else {
+    app.setAsDefaultProtocolClient(LOGIN_PROTOCOL);
+  }
+}
+
+/**
+ * SSO 直接跳回来的回调都带 `state`。终端 `innotitan login` 轮询登录时，后端页面也会打开
+ * `innocad://auth/callback?request_id=…&ticket=…`，那是给终端的，桌面端不管。
+ */
+function isLoginCallback(url: string): boolean {
+  try {
+    return new URL(url).searchParams.has('state');
+  } catch {
+    return false;
+  }
+}
+
+async function handleProtocolCallback(url: string): Promise<void> {
+  if (!url.startsWith(`${LOGIN_PROTOCOL}://`) || !isLoginCallback(url)) return;
+  if (win && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  }
+  try {
+    await kernelReady();
+    await kernel.request('account/login/callback', { url });
+  } catch (error) {
+    console.error('处理登录回调失败:', error);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -348,7 +432,7 @@ function registerIpc(): void {
     await shell.openExternal(url);
   });
 
-  handle(IPC.authGet, () => fetchAuth());
+  handle(IPC.authGet, () => fetchAuth(undefined, true));
   handle(IPC.authRefresh, (rejected) => fetchAuth(typeof rejected === 'string' ? rejected : undefined));
   handle(IPC.authLogin, () => startLogin());
   handle(IPC.authLogout, async () => {
@@ -369,6 +453,8 @@ function registerIpc(): void {
   handle(IPC.conversationsLoad, () => loadConversations(CONVERSATIONS));
   handle(IPC.conversationsSave, (record) => saveConversation(CONVERSATIONS, record));
   handle(IPC.conversationsRemove, (id) => removeConversation(CONVERSATIONS, id));
+  handle(IPC.conversationsSaveImage, (id, imageId, image) => saveConversationImage(CONVERSATIONS, id, imageId, image));
+  handle(IPC.conversationsLoadImage, (id, imageId) => loadConversationImage(CONVERSATIONS, id, imageId));
 }
 
 // ---------------------------------------------------------------------------
@@ -473,7 +559,15 @@ let quitting = false;
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  app.on('open-url', (event, url) => {
+    event.preventDefault();
+    void handleProtocolCallback(url);
+  });
+
+  app.on('second-instance', (_event, argv) => {
+    const callbackUrl = extractCallbackUrl(argv);
+    if (callbackUrl && !isLoginCallback(callbackUrl)) return;
+    if (callbackUrl) void handleProtocolCallback(callbackUrl);
     if (!win) {
       createWindow();
       return;
@@ -499,11 +593,14 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   void app.whenReady().then(() => {
+    registerProtocolClient();
     kernelLog = createWriteStream(join(app.getPath('logs'), 'kernel.log'), { flags: 'a' });
     serveRenderer();
     registerIpc();
     buildMenu();
     kernel.start();
     createWindow();
+    const initialCallback = extractCallbackUrl(process.argv);
+    if (initialCallback) void handleProtocolCallback(initialCallback);
   });
 }

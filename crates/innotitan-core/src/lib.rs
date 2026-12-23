@@ -3,11 +3,13 @@
 pub use innotitan_protocol as protocol;
 
 pub mod agent;
+pub mod anthropic;
 pub mod auth;
 pub mod config;
 pub mod edit;
 pub mod history;
 pub mod login;
+pub mod loopback;
 pub mod mesh;
 pub mod modeling;
 pub mod policy;

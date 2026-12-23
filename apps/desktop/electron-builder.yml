@@ -1,0 +1,42 @@
+# 安装包：pnpm dist（在 apps/desktop）或仓库根目录 pnpm desktop:dist，输出到 release/。
+# 主进程、preload、界面都已经打包成单文件，安装包里只放 dist 和内核，不带 node_modules。
+appId: com.innotitan.desktop
+productName: Innotitan
+artifactName: ${productName}-${version}-${os}-${arch}.${ext}
+protocols:
+  - name: Innotitan
+    schemes:
+      - innocad
+directories:
+  output: release
+files:
+  - package.json
+  - dist/main/**
+  - dist/preload/**
+  - dist/renderer/**
+  - "!**/*.map"
+extraResources:
+  - from: dist/kernel
+    to: bin
+npmRebuild: false
+publish: null
+
+mac:
+  icon: public/icon-512.png
+  category: public.app-category.graphics-design
+  target: [dmg, zip]
+  hardenedRuntime: true
+dmg:
+  title: ${productName} ${version}
+
+win:
+  icon: public/icon-512.png
+  target: nsis
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+
+linux:
+  icon: public/icon-512.png
+  category: Graphics
+  target: AppImage

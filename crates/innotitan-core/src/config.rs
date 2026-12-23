@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::anthropic::Direct;
 use crate::auth::{Auth, AuthFile, AuthLock, Session, TokenSource, normalize_origin};
 
 pub const SETTINGS_FILE: &str = "settings.json";
@@ -32,6 +33,11 @@ const AUTH_TEMPLATE: &str = r#"{
   "session": {
     "accessToken": "",
     "refreshToken": ""
+  },
+  "anthropic": {
+    "baseUrl": "https://api.anthropic.com",
+    "apiKey": "",
+    "model": "claude-opus-5-6"
   }
 }"#;
 
@@ -138,6 +144,8 @@ pub struct Config {
     pub openscad_path: Option<PathBuf>,
     pub auth: Auth,
     pub auth_origin: Origin,
+    /// 直连配置（auth.json 的 `anthropic`），有就不走后端。
+    pub direct: Option<Direct>,
     /// 不致命但用户应该知道的问题，例如凭据属于另一个后端。
     pub warnings: Vec<String>,
 }
@@ -175,6 +183,7 @@ impl Config {
         let access_token = non_empty(overrides.access_token);
         let refresh_token = non_empty(overrides.refresh_token);
         let auth_path = home.join(AUTH_FILE);
+        let direct = AuthFile::read(&auth_path)?.and_then(|f| f.anthropic).and_then(|a| a.resolve());
         let (auth, auth_origin) = if access_token.is_some() || refresh_token.is_some() {
             // 只给了刷新令牌：第一次请求前先刷新出访问令牌。
             let session = Session {
@@ -224,6 +233,7 @@ impl Config {
                 .filter(|p| !p.as_os_str().is_empty()),
             auth,
             auth_origin,
+            direct,
             warnings,
         })
     }
@@ -368,5 +378,20 @@ mod tests {
         assert_eq!(cleared["session"]["accessToken"], "");
         assert_eq!(cleared["clientId"], "cad2AppTest");
         assert_eq!(clear_login(dir.path()).unwrap(), None);
+    }
+
+    #[test]
+    fn direct_section_enables_direct_mode_and_survives_login() {
+        let dir = tempfile::tempdir().unwrap();
+        ensure_default_files(dir.path()).unwrap();
+        assert!(Config::load_from(dir.path().into(), Overrides::default()).unwrap().direct.is_none());
+        write(dir.path(), AUTH_FILE, r#"{"anthropic":{"apiKey":"sk-1","model":"m","note":"留着"}}"#);
+        let session =
+            Session { access_token: "a".into(), refresh_token: None, access_token_expire_at: None, user: None };
+        save_login(dir.path(), "https://cad.example.com", TokenSource::Desktop, session).unwrap();
+        clear_login(dir.path()).unwrap();
+        let direct = Config::load_from(dir.path().into(), Overrides::default()).unwrap().direct.unwrap();
+        assert_eq!((direct.credential.secret(), direct.model.as_str()), ("sk-1", "m"));
+        assert!(std::fs::read_to_string(dir.path().join(AUTH_FILE)).unwrap().contains("留着"));
     }
 }
