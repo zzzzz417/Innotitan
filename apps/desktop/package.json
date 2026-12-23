@@ -12,7 +12,7 @@
     "build:renderer": "node scripts/sync-openscad-threaded.mjs && vite build",
     "type-check": "tsc -p tsconfig.main.json && tsc -p tsconfig.json && tsc -p tsconfig.node.json",
     "test": "node scripts/build-main.mjs && node --test dist/test/",
-    "test:e2e": "cargo build -p innotitan-cli && pnpm build && node tests/e2e.mjs",
+    "test:e2e": "cargo build -p innotitan-cli && pnpm build && node tests/e2e.mjs && node tests/e2e-link.mjs",
     "dist": "pnpm build && node scripts/stage-kernel.mjs && electron-builder --publish never"
   },
   "devDependencies": {
