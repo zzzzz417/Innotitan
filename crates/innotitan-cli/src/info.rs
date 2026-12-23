@@ -3,11 +3,11 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use innotitan_core::auth::mask;
 use innotitan_core::mesh;
 use innotitan_core::project::Project;
-use innotitan_core::render::{RenderInput, Renderer, View, format_diagnostics};
+use innotitan_core::render::{Camera, PresetView, RenderInput, Renderer, View, format_diagnostics};
 
 use crate::common::{load_config, runtime};
 
@@ -39,7 +39,69 @@ pub async fn models() -> Result<i32> {
     Ok(0)
 }
 
-pub async fn render(project: PathBuf) -> Result<i32> {
+/// `render` 的截图选项。
+#[derive(clap::Args)]
+pub struct ShotArgs {
+    /// 同时截图，写到这个 PNG 文件（不需要窗口和显卡）
+    #[arg(long, value_name = "FILE")]
+    png: Option<PathBuf>,
+    /// 固定视角；2D 模型总是俯视
+    #[arg(long, default_value = "isometric", requires = "png",
+          value_parser = ["isometric", "front", "back", "left", "right", "top", "bottom"])]
+    view: String,
+    /// 任意视角的方位角（度）：0 正面，90 右侧，180 背面。不给时用 --view 的
+    #[arg(long, value_name = "DEG", requires = "png", allow_negative_numbers = true, value_parser = angle)]
+    azimuth: Option<f64>,
+    /// 任意视角的仰角（度，-90 到 90）：0 平视，90 俯视，-90 仰视。不给时用 --view 的
+    #[arg(long, value_name = "DEG", requires = "png", allow_negative_numbers = true, value_parser = elevation)]
+    elevation: Option<f64>,
+    /// 投影方式。默认固定的正视图用正交，其余用透视
+    #[arg(long, requires = "png", value_parser = ["perspective", "orthographic"])]
+    projection: Option<String>,
+    /// 图片尺寸，宽x高，每边 16 到 4096
+    #[arg(long, value_name = "WxH", default_value = "1200x900", requires = "png", value_parser = image_size)]
+    size: (u32, u32),
+}
+
+fn angle(text: &str) -> Result<f64, String> {
+    text.parse().ok().filter(|v: &f64| v.is_finite()).ok_or_else(|| "要填角度数字".into())
+}
+
+fn elevation(text: &str) -> Result<f64, String> {
+    angle(text).ok().filter(|v| v.abs() <= 90.0).ok_or_else(|| "要在 -90 到 90 之间".into())
+}
+
+fn image_size(text: &str) -> Result<(u32, u32), String> {
+    text.split_once(['x', 'X'])
+        .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+        .filter(|(w, h)| [w, h].iter().all(|v| (16..=4096).contains(*v)))
+        .ok_or_else(|| "格式是 宽x高，例如 1200x900，每边 16 到 4096".into())
+}
+
+impl ShotArgs {
+    fn camera(&self, view: View) -> Camera {
+        let (width, height) = self.size;
+        if view == View::TwoD {
+            return Camera { azimuth: 0.0, elevation: 90.0, orthographic: true, width, height };
+        }
+        // clap 已经检查过名字。
+        let preset = PresetView::parse(&self.view).unwrap_or(PresetView::Isometric);
+        let (azimuth, elevation) = preset.angles();
+        let custom = self.azimuth.is_some() || self.elevation.is_some();
+        Camera {
+            azimuth: self.azimuth.unwrap_or(azimuth),
+            elevation: self.elevation.unwrap_or(elevation),
+            orthographic: match self.projection.as_deref() {
+                Some(name) => name == "orthographic",
+                None => !custom && preset != PresetView::Isometric,
+            },
+            width,
+            height,
+        }
+    }
+}
+
+pub async fn render(project: PathBuf, shot: ShotArgs) -> Result<i32> {
     let config = load_config()?;
     let project = Project::open(&project)?;
     let renderer = Renderer::system(config.openscad_path.as_deref());
@@ -65,5 +127,42 @@ pub async fn render(project: PathBuf) -> Result<i32> {
         }
         View::TwoD => println!("2D 模型，SVG {} 字节", result.output.len()),
     }
+    if let Some(path) = &shot.png {
+        let snapshot = renderer.snapshot(&input, shot.camera(result.view), None).await.map_err(anyhow::Error::msg)?;
+        std::fs::write(path, snapshot.png).with_context(|| format!("写入 {} 失败", path.display()))?;
+        eprintln!("截图：{}", path.display());
+    }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::*;
+
+    #[derive(Parser)]
+    struct Args {
+        #[command(flatten)]
+        shot: ShotArgs,
+    }
+
+    fn camera(args: &[&str]) -> Result<Camera, clap::Error> {
+        let args = ["render", "--png", "a.png"].iter().chain(args);
+        Args::try_parse_from(args).map(|a| a.shot.camera(View::ThreeD))
+    }
+
+    #[test]
+    fn shot_options_pick_any_angle() {
+        let custom = camera(&["--azimuth", "-30", "--elevation", "15.5", "--size", "800x600"]).unwrap();
+        assert_eq!(custom, Camera { azimuth: -30.0, elevation: 15.5, orthographic: false, width: 800, height: 600 });
+        // 只给一个角度时，另一个用固定视角的。
+        let mixed = camera(&["--view", "right", "--elevation", "20"]).unwrap();
+        assert_eq!((mixed.azimuth, mixed.elevation, mixed.orthographic), (90.0, 20.0, false));
+        assert!(camera(&["--view", "front"]).unwrap().orthographic);
+        assert!(camera(&["--azimuth", "10", "--projection", "orthographic"]).unwrap().orthographic);
+        for bad in [["--elevation", "91"], ["--azimuth", "nan"], ["--size", "800"], ["--size", "9x9000"]] {
+            assert!(camera(&bad).is_err(), "{bad:?}");
+        }
+    }
 }

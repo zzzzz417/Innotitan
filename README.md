@@ -143,8 +143,8 @@ printf '%s\n' \
 
 内核通过 `RenderEngine` 接口（`crates/innotitan-render`）编译和截图：给源码，拿回网格（OFF）或 SVG 和结构化的诊断；
 给网格或源码，拿回 PNG。命令行参数、错误文字解析这些 OpenSCAD 特有的东西都在 `openscad/` 里。网格截图有内置的纯 CPU 实现
-（`raster.rs`），新引擎不用自己做
-换引擎分两处：
+（`raster.rs`），新引擎不用自己做；`innotitan render --png out.png` 可以直接出图：
+`--view front` 选固定视角，`--azimuth 30 --elevation 20` 指定任意视角，另有 `--projection`、`--size 宽x高`。换引擎分两处：
 
 - **命令行**：实现 `RenderEngine`，再改 `core/render.rs` 的 `Renderer::system`。
 - **桌面端里内核发起的渲染**：实现 `renderEngine.ts` 的接口，再改 `renderHost.ts` 里的 `engine`
