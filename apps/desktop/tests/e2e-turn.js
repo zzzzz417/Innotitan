@@ -18,6 +18,13 @@
       (b) => (b.innerText || '').trim() === label || b.getAttribute('aria-label') === label
     );
 
+  // 还没填密钥时的提示（第一次启动）；填好后自动进入。
+  let boot = '';
+  if (!reopen) {
+    await until(() => document.body.innerText.includes('auth.json'), 4000);
+    boot = document.body.innerText.replace(/\s+/g, ' ');
+  }
+
   // 第一次在首页，点进工作区；重开时直接回到上次的工作区。
   if (!(await until(() => button('进入工作区') || button('发送'), 20000))) {
     return `没有工作区：${document.body.innerText.slice(0, 300)}`;
@@ -68,5 +75,5 @@
   }
   // 等对话和项目文件写盘（防抖 1 秒）。
   await wait(3000);
-  return reopen ? `${document.body.innerText}\nE2E-IMAGES: ${restoredImages}` : document.body.innerText;
+  return reopen ? `${document.body.innerText}\nE2E-IMAGES: ${restoredImages}` : `${document.body.innerText}\nE2E-BOOT: ${boot}`;
 })();
