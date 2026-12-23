@@ -38,7 +38,13 @@ import {
   saveWorkspaceMeta,
   writeWorkspaceFile,
 } from './projectFiles.js';
-import { loadConversations, removeConversation, saveConversation } from './conversations.js';
+import {
+  loadConversationImage,
+  loadConversations,
+  removeConversation,
+  saveConversation,
+  saveConversationImage,
+} from './conversations.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const RENDERER_DIR = resolve(here, '../renderer');
@@ -416,6 +422,8 @@ function registerIpc(): void {
   handle(IPC.conversationsLoad, () => loadConversations(CONVERSATIONS));
   handle(IPC.conversationsSave, (record) => saveConversation(CONVERSATIONS, record));
   handle(IPC.conversationsRemove, (id) => removeConversation(CONVERSATIONS, id));
+  handle(IPC.conversationsSaveImage, (id, imageId, image) => saveConversationImage(CONVERSATIONS, id, imageId, image));
+  handle(IPC.conversationsLoadImage, (id, imageId) => loadConversationImage(CONVERSATIONS, id, imageId));
 }
 
 // ---------------------------------------------------------------------------

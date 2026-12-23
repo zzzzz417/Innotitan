@@ -28,6 +28,7 @@ import {
 } from './projectConversationScope.web';
 import { includeStreamingAssistantInRecovery } from './conversationSnapshotPersistence.web';
 import { createKernelModel, recordKernelInput, registerKernelTurn, startKernelStream } from './desktop/agentStream';
+import { externalizeConversationImages } from './conversationImages.desktop';
 
 type UseAiAgentOptions = Parameters<typeof useSharedAiAgent>[0];
 type UseAiAgentReturn = ReturnType<typeof useSharedAiAgent>;
@@ -258,7 +259,10 @@ export function useAiAgent(options: UseAiAgentOptions = {}): UseAiAgentReturn {
     }
 
     const mergedAttachments = mergeAttachments(restoredAttachmentsBySession[sessionId], agent.attachments);
-    const messagesJson = serializeConversationMessages(recoveryMessages);
+    // 截图单独存文件，消息里只留 ID；不拿出来的话序列化时会被换成占位文字。
+    const messagesJson = serializeConversationMessages(
+      externalizeConversationImages(activeConversationId, recoveryMessages)
+    );
     const attachments = getPersistableAttachments(recoveryMessages, mergedAttachments);
     const attachmentsJson = serializeAttachments(attachments);
     const snapshot: Snapshot = {

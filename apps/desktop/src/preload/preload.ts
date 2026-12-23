@@ -42,6 +42,9 @@ const bridge: DesktopBridge = {
     load: () => ipcRenderer.invoke(IPC.conversationsLoad),
     save: (record) => ipcRenderer.invoke(IPC.conversationsSave, record),
     remove: (conversationId) => ipcRenderer.invoke(IPC.conversationsRemove, conversationId),
+    saveImage: (conversationId, imageId, image) =>
+      ipcRenderer.invoke(IPC.conversationsSaveImage, conversationId, imageId, image),
+    loadImage: (conversationId, imageId) => ipcRenderer.invoke(IPC.conversationsLoadImage, conversationId, imageId),
   },
   openExternal: (url) => ipcRenderer.invoke(IPC.openExternal, url),
 };

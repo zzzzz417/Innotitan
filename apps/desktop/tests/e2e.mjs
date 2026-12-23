@@ -123,6 +123,11 @@ const record = JSON.parse(readFileSync(join(home, 'conversations', conversations
 assert.match(record.messagesJson, /做好了/);
 assert.ok(record.threadId, '对话没有记内核会话');
 assert.ok(existsSync(join(home, 'sessions')), '内核没有存会话');
+// 截图单独存文件，对话里只留 ID，不会被换成占位文字。
+assert.doesNotMatch(record.messagesJson, /本地图片未上传/, '截图被换成了占位文字');
+assert.match(record.messagesJson, /image_asset_id/, '对话里没有截图的 ID');
+const imageDir = join(home, 'conversations', conversations[0].replace(/\.json$/, '.images'));
+assert.ok(existsSync(imageDir) && readdirSync(imageDir).some((n) => n.endsWith('.png')), '截图没有存下来');
 
 // 第二步的输入里有 replace_file 的结果：编译通过（由 Electron 渲染）。
 const outputs = requests.flatMap((r) => r.input).filter((i) => i.type === 'function_call_output');
@@ -139,6 +144,8 @@ const before = requests.length;
 const reopened = await launch('reopen', true);
 server.close();
 assert.match(reopened, /好的。/, '重开后的一轮没有完成');
+assert.match(reopened, /E2E-IMAGES: [1-9]/, '重开后截图没有恢复');
+assert.doesNotMatch(reopened, /本地图片未上传/);
 const after = JSON.parse(readFileSync(join(home, 'conversations', conversations[0]), 'utf8'));
 assert.equal(readdirSync(join(home, 'conversations')).filter((n) => n.endsWith('.json')).length, 1);
 assert.equal(after.threadId, record.threadId, '重开后换了内核会话');

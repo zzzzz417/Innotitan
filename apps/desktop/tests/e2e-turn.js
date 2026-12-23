@@ -39,6 +39,19 @@
   if (reopen && !(await until(() => document.body.innerText.includes('做好了'), 15000))) {
     return `上次的对话没有恢复：\n${document.body.innerText.slice(0, 1500)}`;
   }
+  // 恢复出来的对话里截图还在：展开工作过程和工具，数一数截图。
+  let restoredImages = 0;
+  if (reopen) {
+    for (let round = 0; round < 4; round += 1) {
+      for (const toggle of document.querySelectorAll('button[aria-expanded="false"]')) {
+        if (toggle.closest('[class*="ai-work"]') || (toggle.getAttribute('aria-label') || '').includes('展开工作过程')) {
+          toggle.click();
+        }
+      }
+      await wait(300);
+    }
+    restoredImages = document.querySelectorAll('img[src^="data:image/"]').length;
+  }
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(composer, prompt);
   composer.dispatchEvent(new Event('input', { bubbles: true }));
   await wait(300);
@@ -55,5 +68,5 @@
   }
   // 等对话和项目文件写盘（防抖 1 秒）。
   await wait(3000);
-  return document.body.innerText;
+  return reopen ? `${document.body.innerText}\nE2E-IMAGES: ${restoredImages}` : document.body.innerText;
 })();
