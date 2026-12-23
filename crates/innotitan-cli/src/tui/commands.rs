@@ -10,14 +10,17 @@ use innotitan_core::render::{Camera, PresetView, RenderInput, View, format_diagn
 use innotitan_core::runtime::Runtime;
 
 use super::app::Choice;
+use super::params::Change;
 use super::text::{Line, bold, dim, plain, text_width};
 
 /// (名字, 必填参数, 说明)
-const COMMANDS: [(&str, &str, &str); 10] = [
+const COMMANDS: [(&str, &str, &str); 12] = [
     ("model", "", "换模型；/model <ID> 可以用列表之外的"),
     ("new", "", "开一段新对话"),
     ("resume", "", "接着以前的会话"),
     ("image", "<路径>", "附一张参考图，也可以直接把图片拖进来"),
+    ("params", "", "调尺寸、选项和开关，改完截图；/params width=80 直接改"),
+    ("paramsWithoutShot", "", "同 /params，改完不截图"),
     ("render", "", "编译当前模型，看诊断和尺寸"),
     ("shot", "", "截图并打开，不影响正在进行的一轮；/shot front，或 /shot 30 20（方位角 仰角）"),
     ("target", "", "换渲染目标"),
@@ -39,7 +42,7 @@ pub fn parse(text: &str) -> Option<(&str, &str)> {
 pub fn matching(prefix: &str) -> Vec<Choice> {
     COMMANDS
         .iter()
-        .filter(|(name, ..)| name.starts_with(prefix) && (*name != "exit" || prefix.starts_with('e')))
+        .filter(|(name, ..)| name.to_lowercase().starts_with(&prefix.to_lowercase()) && (*name != "exit" || prefix.starts_with('e')))
         .map(|(name, argument, detail)| Choice {
             label: format!("/{name}"),
             detail: detail.to_string(),
@@ -62,7 +65,7 @@ pub fn help() -> Vec<Line> {
         ("选中文字", "按住 Option（iTerm2）、Fn（系统终端）或 Shift（多数其他终端）再拖动"),
     ];
     let row = |name: String, detail: &str| {
-        let padding = " ".repeat(16usize.saturating_sub(text_width(&name)).max(1));
+        let padding = " ".repeat(20usize.saturating_sub(text_width(&name)).max(1));
         vec![plain(format!("  {name}{padding}")), dim(detail)]
     };
     let mut lines = vec![vec![bold("命令")]];
@@ -121,6 +124,38 @@ pub async fn render(runtime: &Runtime, root: &Path, target: &str, shot: Option<(
     let path = project.save_screenshot(&label, &shot.png).map_err(|e| format!("保存截图失败：{e}"))?;
     open(&project.root().join(&path));
     Ok(format!("截图：{path}"))
+}
+
+/// 参数改动写进文件，`shot` 时再截一张图。先用新内容编译，有错误就不写。
+pub async fn set_params(runtime: &Runtime, root: &Path, change: Change, shot: bool) -> Result<String, String> {
+    let Change { file, before, after, summary } = change;
+    let project = Project::open(root).map_err(|e| e.to_string())?;
+    let overrides = HashMap::from([(file.clone(), after.clone())]);
+    let input = RenderInput { project: &project, target: &file, overrides: &overrides };
+    let result = runtime.renderer().check(&input).await.map_err(|e| e.to_string())?;
+    if result.errors().next().is_some() {
+        return Err(format!("这样改编译不过，文件没有改动：\n{}", format_diagnostics(&result.diagnostics)));
+    }
+    if project.read_file(&file).as_deref() != Some(before.as_str()) {
+        return Err(format!("{file} 刚被改过，参数没有写进去，请重新打开 /params"));
+    }
+    project.write_file(&file, &after).map_err(|e| e.to_string())?;
+    let mut lines = summary;
+    if !result.diagnostics.is_empty() {
+        lines.push(format_diagnostics(&result.diagnostics));
+    }
+    if result.view == View::ThreeD
+        && let Ok(report) = mesh::analyze_off(&result.output)
+    {
+        let report = mesh::format_report(&report);
+        lines.extend(report.lines().filter(|line| line.starts_with("Bounding box:")).map(str::to_string));
+    }
+    if shot {
+        // 参数已经改好了，截图失败只提一句。
+        let shot = render(runtime, root, &file, Some(camera("")?)).await;
+        lines.push(shot.unwrap_or_else(|error| format!("参数已改好，但截图失败：{error}")));
+    }
+    Ok(lines.join("\n"))
 }
 
 /// 用系统默认的看图程序打开；打不开（例如远程登录）就算了，路径已经显示出来。

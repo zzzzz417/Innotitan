@@ -9,6 +9,7 @@ mod clipboard;
 mod commands;
 mod editor;
 mod markdown;
+mod params;
 mod screen;
 mod text;
 

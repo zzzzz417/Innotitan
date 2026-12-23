@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::clipboard::{self, Content};
 use super::editor::Editor;
+use super::params::{Outcome, Panel};
 use super::screen::Frame;
 use super::text::{Line, bold, colored, dim, line_width, plain, text_width, wrap};
 use super::{Prompter, blocks, commands, markdown};
@@ -194,6 +195,7 @@ pub struct App {
     streaming: String,
     ask: Option<Ask>,
     picker: Option<Picker>,
+    params: Option<Panel>,
     selected: usize,
     /// 用 Esc 关掉了补全，内容变了再出现。
     dismissed: Option<String>,
@@ -230,6 +232,7 @@ impl App {
             streaming: String::new(),
             ask: None,
             picker: None,
+            params: None,
             selected: 0,
             dismissed: None,
             quit_armed: None,
@@ -656,6 +659,9 @@ impl App {
         if let Some(typing) = self.ask.as_mut().and_then(|ask| ask.typing.as_mut()) {
             return typing.insert(&text.replace(['\r', '\n'], " "));
         }
+        if let Some(panel) = &mut self.params {
+            return panel.paste(text);
+        }
         if self.ask.is_some() || self.picker.is_some() {
             return;
         }
@@ -707,6 +713,10 @@ impl App {
         if self.picker.is_some() {
             return self.picker_key(key);
         }
+        if self.params.is_some() {
+            self.params_key(key);
+            return Action::None;
+        }
         if let Some(completion) = self.completion()
             && let Some(action) = self.completion_key(key, completion)
         {
@@ -743,7 +753,7 @@ impl App {
         }
         if self.busy() {
             self.interrupt();
-        } else if self.picker.take().is_none() && !(self.editor.is_empty() && self.images.is_empty()) {
+        } else if self.picker.take().is_none() && self.params.take().is_none() && !(self.editor.is_empty() && self.images.is_empty()) {
             let draft = self.editor.take();
             self.editor.remember(&draft);
             self.images.clear();
@@ -812,6 +822,8 @@ impl App {
                 self.pick(PickerKind::Target, "选择渲染目标", choices, current.as_deref());
             }
             "target" => self.set_target(argument),
+            "params" => self.open_params(argument, true),
+            _ if name.eq_ignore_ascii_case("paramsWithoutShot") => self.open_params(argument, false),
             "render" => self.start_job("渲染中", None),
             "shot" => match commands::camera(argument) {
                 Ok(shot) => self.start_job("截图中", Some(shot)),
@@ -838,6 +850,50 @@ impl App {
             let _ = tx.send(Message::JobDone(id, work.await));
         });
         self.jobs.push(Job { id, label, started: Instant::now(), handle: task.abort_handle() });
+    }
+
+    // ---- 调参数 ----
+
+    /// 没带参数就打开面板，`名称=值` 直接改。
+    fn open_params(&mut self, argument: &str, shot: bool) {
+        let Some(target) = self.target.clone() else {
+            return self.error("项目没有渲染目标，先用 /target 选一个");
+        };
+        let source = match std::fs::read_to_string(self.project_root.join(&target)) {
+            Ok(source) => source,
+            Err(error) => return self.error(&format!("读取 {target} 失败：{error}")),
+        };
+        let Some(mut panel) = Panel::new(target.clone(), source, shot) else {
+            return self.note(&format!("{target} 里没有可调的参数。可以让模型把常改的尺寸和选项提到文件开头"));
+        };
+        if argument.is_empty() {
+            self.params = Some(panel);
+            return;
+        }
+        match panel.assign(argument) {
+            Ok(()) => self.apply_params(&panel),
+            Err(error) => self.error(&error),
+        }
+    }
+
+    fn params_key(&mut self, key: KeyEvent) {
+        let width = self.input_width();
+        let Some(panel) = &mut self.params else { return };
+        match panel.key(key, width) {
+            Outcome::Open => {}
+            Outcome::Close => self.params = None,
+            Outcome::Apply => {
+                if let Some(panel) = self.params.take() {
+                    self.apply_params(&panel);
+                }
+            }
+        }
+    }
+
+    fn apply_params(&mut self, panel: &Panel) {
+        let Some(change) = panel.change() else { return self.note("参数没有改动") };
+        let (runtime, root, shot) = (self.runtime.clone(), self.project_root.clone(), panel.shot);
+        self.spawn_job("应用参数", async move { commands::set_params(&runtime, &root, change, shot).await });
     }
 
     // ---- 选择列表 ----
@@ -1030,6 +1086,8 @@ impl App {
             lines.push(vec![bold(picker.title)]);
             lines.extend(list(&picker.choices, picker.selected, self.width));
             lines.push(vec![dim("↑↓ 选择 · Enter 确定 · Esc 取消")]);
+        } else if let Some(panel) = &self.params {
+            panel.view(self.width, &mut lines, &mut cursor);
         } else {
             self.input_view(&mut lines, &mut cursor);
         }
@@ -1184,7 +1242,7 @@ impl App {
 }
 
 /// 上下移动选中项；不是方向键时返回 false。
-fn step(selected: &mut usize, count: usize, code: KeyCode) -> bool {
+pub(super) fn step(selected: &mut usize, count: usize, code: KeyCode) -> bool {
     match code {
         KeyCode::Up => *selected = (*selected + count - 1) % count,
         KeyCode::Down => *selected = (*selected + 1) % count,
@@ -1214,7 +1272,7 @@ fn list(choices: &[Choice], selected: usize, width: usize) -> Vec<Line> {
 }
 
 /// 普通的编辑按键，输入框和“自己填”共用。
-fn edit(editor: &mut Editor, key: KeyEvent, width: usize) {
+pub(super) fn edit(editor: &mut Editor, key: KeyEvent, width: usize) {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
     match key.code {

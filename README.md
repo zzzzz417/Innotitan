@@ -43,6 +43,8 @@ innotitan app-server                               # JSON-RPC 服务，供桌面
 ← 回上一题修改；一次问几道题时，提交前会先列出回答供核对。
 
 - **命令**：`/model` 换模型，`/new` 新对话，`/resume` 接着以前的会话，`/image` 附参考图（也可以把图片拖进来），
+  `/params` 调模型的尺寸、选项和开关（同桌面端的参数面板，`/params width=80` 直接改；
+  编译通过才写进文件，写完截图并打开），`/paramsWithoutShot` 同上但不截图，
   `/render` 看诊断和尺寸，`/shot [front | 方位角 仰角]` 截图并打开（这两个在后台跑，AI 干活时也能用），
   `/target` 换渲染目标，`/help`，`/quit`。
 - **粘贴**：Ctrl+V（Windows 用 Alt+V）粘贴剪贴板里的图片，也可以是在访达里复制的图片文件；超过 8 行或 800 字的文字

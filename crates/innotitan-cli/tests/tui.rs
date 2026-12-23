@@ -21,6 +21,7 @@ use common::{Reply, answer, call, start_model, texts, tool_output};
 const CTRL_C: &str = "\x03";
 const ESC: &str = "\x1b";
 const DOWN: &str = "\x1b[B";
+const RIGHT: &str = "\x1b[C";
 const PAGE_DOWN: &str = "\x1b[6~";
 const WHEEL_UP: &str = "\x1b[<64;5;5M";
 
@@ -256,6 +257,61 @@ async fn goes_back_to_change_answers() {
 
     let output = tool_output(&requests.lock().unwrap()[1].body, "ask_1");
     assert!(output.contains("90×50") && output.contains("乙"), "{output}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn adjusts_model_parameters() {
+    let (dir, requests) = setup(vec![answer("好。")]).await;
+    let model = dir.path().join("project/main.scad");
+    let source = "/* [尺寸] */\n// @studio {\"label\":\"宽度\",\"unit\":\"mm\"}\nwidth = 60; // [40:5:120]\n\
+        /* [外观] */\nstyle = \"round\"; // [round:圆角, square:直角, bevel:倒角]\nlid = true;\ncube(width);\n";
+    std::fs::write(&model, source).unwrap();
+    let terminal = Terminal::start(dir.path(), &[]);
+    terminal.see("描述想做的模型");
+
+    terminal.say("/params");
+    let screen = terminal.see("Enter 应用并截图");
+    for text in ["尺寸", "› 宽度 width", "60 mm  40 – 120", "圆角 / 直角 / 倒角", "lid", "开"] {
+        assert!(screen.contains(text), "缺少 {text}：\n{screen}");
+    }
+    terminal.send(RIGHT);
+    terminal.see("60 mm → 65 mm");
+    // 超出范围不收，改好再确定。
+    terminal.send("200\r");
+    terminal.see("width 要在 40 到 120 之间");
+    terminal.send("\x7f\x7f\x7f80\r");
+    terminal.see("60 mm → 80 mm");
+    terminal.send(DOWN);
+    terminal.see("› style");
+    terminal.send(RIGHT);
+    terminal.see("圆角 → 直角");
+    terminal.send(DOWN);
+    terminal.send(" ");
+    terminal.see("开 → 关");
+    assert_eq!(std::fs::read_to_string(&model).unwrap(), source, "确定之前不写文件");
+    terminal.send("\r");
+    let shot = ".innotitan/screenshots/0001-isometric.png";
+    let screen = terminal.see(shot);
+    assert!(dir.path().join("project").join(shot).is_file());
+    assert!(screen.contains("Bounding box: 9 × 9 × 9") && screen.contains("宽度 width：60 mm → 80 mm") && screen.contains("lid：开 → 关"), "{screen}");
+    let expected = source.replace("= 60", "= 80").replace("\"round\"", "\"square\"").replace("= true", "= false");
+    assert_eq!(std::fs::read_to_string(&model).unwrap(), expected);
+
+    // 直接改，不截图；不合适的值不写。
+    std::fs::remove_dir_all(dir.path().join("project/.innotitan")).unwrap();
+    terminal.say("/paramsWithoutShot width=100 style=bevel");
+    terminal.see("80 mm → 100 mm");
+    assert!(!dir.path().join("project/.innotitan/screenshots").exists());
+    terminal.say("/params depth=5");
+    terminal.see("不认识 depth=5");
+    let expected = expected.replace("= 80", "= 100").replace("square\"", "bevel\"");
+    assert_eq!(std::fs::read_to_string(&model).unwrap(), expected);
+
+    // 模型下一轮看到的是新值。
+    terminal.say("继续");
+    terminal.see("好。");
+    terminal.quit();
+    assert!(texts(&requests.lock().unwrap()[0].body).iter().any(|text| text.contains("width = 100;")));
 }
 
 /// 一轮进行中也能截图；模型自己截的图同样存在项目里。
