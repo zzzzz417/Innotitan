@@ -43,6 +43,11 @@ const server = createServer((req, res) => {
   req.on('data', (chunk) => (body += chunk));
   req.on('end', () => {
     const url = new URL(req.url, 'http://x');
+    if (url.pathname === '/v1/models') {
+      const data = [{ id: 'model-a', display_name: '模型甲' }, { id: 'model-b', display_name: '模型乙' }];
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data, has_more: false }));
+      return;
+    }
     if (url.pathname === '/v1/messages' && req.headers['x-api-key'] === 'key-e2e') {
       requests.push(JSON.parse(body));
       // 策略可能插入额外的步骤（如强制 update_design_state）：脚本用完后一律回答。
@@ -90,7 +95,7 @@ async function launch(name, reopen) {
 
 setTimeout(() => {
   mkdirSync(home, { recursive: true });
-  const anthropic = { baseUrl: base, apiKey: 'key-e2e', model: 'claude-e2e' };
+  const anthropic = { baseUrl: base, apiKey: 'key-e2e' };
   writeFileSync(join(home, 'auth.json'), JSON.stringify({ anthropic }));
 }, 6000);
 const text = await launch('first', false);
@@ -98,6 +103,10 @@ assert.match(text, /E2E-BOOT: .*auth\.json/, '没填密钥时没有提示');
 assert.doesNotMatch(text, /登录|公告|社区/, '界面上还有依赖后端的入口');
 assert.match(text, /做好了/, '这一轮没有完成');
 assert.equal(readFileSync(join(home, 'projects', 'main.scad'), 'utf8'), 'cube([20, 20, 20]);\n');
+
+// 不选时是默认模型（列表第一个），这一轮用的是在界面上换的那个。
+assert.match(text, /E2E-MODEL: 模型甲 → 模型乙/, '没有选到模型');
+assert.deepEqual([...new Set(requests.map((r) => r.model))], ['model-b'], '没有用选的模型');
 
 // 对话存在数据目录里，记着内核会话。
 const conversations = readdirSync(join(home, 'conversations')).filter((name) => name.endsWith('.json'));
@@ -125,6 +134,11 @@ assert.match(output, /Bounding box: 20 × 20 × 20/, output);
 // 截图交给了模型：Electron 用 three.js 画的 PNG。
 assert.match(JSON.stringify(requests.at(-1).messages), /"media_type":"image\/png"/, '截图没有交给模型');
 
+// 把对话改成以前版本的样子（绑着后端的档位）：重开后要能接着聊，用上次选的模型。
+const legacy = record.messagesJson.replaceAll('tier-model-b', 'tier-high');
+assert.notEqual(legacy, record.messagesJson, '对话里没有记模型');
+writeFileSync(join(home, 'conversations', conversations[0]), JSON.stringify({ ...record, messagesJson: legacy }));
+
 // 重开应用：对话从数据目录恢复，接着问一句，还是同一个内核会话（重启后 thread/resume）。
 const before = requests.length;
 const reopened = await launch('reopen', true);
@@ -138,5 +152,6 @@ assert.equal(after.threadId, record.threadId, '重开后换了内核会话');
 assert.match(after.messagesJson, /再高一点/);
 // 内核把上一轮带给了模型。
 assert.ok(requests.length > before, '重开后没有请求模型');
+assert.equal(requests.at(-1).model, 'model-b', '重开后没有用上次选的模型');
 assert.match(JSON.stringify(requests.at(-1).messages), /做一个 20 毫米的立方体/, '上一轮没有带上');
 console.log('通过');
