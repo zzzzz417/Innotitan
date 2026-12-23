@@ -68,6 +68,11 @@ impl Runtime {
         self.catalog.list(&self.client.http, &self.client.direct).await
     }
 
+    /// 没从模型服务取到列表，[`Runtime::models`] 给的是内置的。
+    pub fn models_are_builtin(&self) -> bool {
+        self.catalog.is_builtin()
+    }
+
     /// 用户选的模型，ID 不在列表里也行。
     pub fn model(&self, id: &str) -> ModelInfo {
         self.catalog.find(id)
