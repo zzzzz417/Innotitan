@@ -60,6 +60,10 @@ async fn renders_vision_tools_with_openscad() {
     for (file, tool, args, size) in cases {
         let output = toolbox.execute(tool, &args.to_string()).await;
         assert_eq!(save(file, &png_of(&output)), size, "{file}");
+        // 项目里也存了一份，再截一次还是同一张。
+        let (_, path) = output.text.split_once("Saved to ").unwrap();
+        assert_eq!(std::fs::read(dir.path().join(path)).unwrap(), png_of(&output), "{path}");
+        assert_eq!(toolbox.execute(tool, &args.to_string()).await.text, output.text);
     }
 
     // 2D：截图换成俯视、1200×630；三视图拒绝。

@@ -9,7 +9,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKi
 use crossterm::style::Color;
 use innotitan_core::agent::{Agent, new_id};
 use innotitan_core::history::TurnStatus;
-use innotitan_core::protocol::{AskAnswer, AskQuestion, DeltaKind, Event, Item};
+use innotitan_core::protocol::{AskAnswer, AskQuestion, DeltaKind, Event, Item, ToolCallStatus};
 use innotitan_core::runtime::{ManagedThread, Runtime};
 use innotitan_core::tools::ask_user;
 use innotitan_core::tools::reference::{MAX_REFERENCE_IMAGES, ReferenceImage};
@@ -40,7 +40,7 @@ pub enum Message {
     TurnDone(Option<Box<ManagedThread>>, Option<String>),
     Clipboard(Result<Content, String>),
     /// `/render`、`/shot` 的结果。
-    JobDone(Result<String, String>),
+    JobDone(u64, Result<String, String>),
 }
 
 /// 要由事件循环去做的事：需要等网络，或要退出。
@@ -66,7 +66,9 @@ struct Running {
     status: String,
 }
 
+/// `/render`、`/shot`：在后台跑，不占用对话，可以同时有几个。
 struct Job {
+    id: u64,
     label: &'static str,
     started: Instant,
     handle: AbortHandle,
@@ -187,7 +189,8 @@ pub struct App {
     pasted_images: usize,
     queue: VecDeque<(String, Vec<ReferenceImage>)>,
     running: Option<Running>,
-    job: Option<Job>,
+    jobs: Vec<Job>,
+    next_job: u64,
     streaming: String,
     ask: Option<Ask>,
     picker: Option<Picker>,
@@ -222,7 +225,8 @@ impl App {
             pasted_images: 0,
             queue: VecDeque::new(),
             running: None,
-            job: None,
+            jobs: Vec::new(),
+            next_job: 0,
             streaming: String::new(),
             ask: None,
             picker: None,
@@ -434,12 +438,12 @@ impl App {
     }
 
     pub fn busy(&self) -> bool {
-        self.running.is_some() || self.job.is_some()
+        self.running.is_some()
     }
 
     /// 需要定时重画：转圈，或等着取消“再按一次退出”。
     pub fn animating(&self) -> bool {
-        self.busy() || self.quit_armed.is_some()
+        self.busy() || !self.jobs.is_empty() || self.quit_armed.is_some()
     }
 
     pub fn tick(&mut self) {
@@ -498,10 +502,11 @@ impl App {
             running.status = "正在中断".into();
             self.ask = None;
             self.restore_queue();
-        } else if let Some(job) = self.job.take() {
-            job.handle.abort();
+        } else if !self.jobs.is_empty() {
+            for job in self.jobs.drain(..) {
+                job.handle.abort();
+            }
             self.note("已取消");
-            self.restore_queue();
         }
     }
 
@@ -565,9 +570,10 @@ impl App {
             }
             Message::Clipboard(Ok(Content::Text(text))) => self.paste(&text),
             Message::Clipboard(Err(error)) => self.error(&error),
-            Message::JobDone(result) => {
+            Message::JobDone(id, result) => {
                 // 取消之后才到的结果不要。
-                if self.job.take().is_some() {
+                if let Some(index) = self.jobs.iter().position(|job| job.id == id) {
+                    self.jobs.remove(index);
                     match result {
                         Ok(text) => {
                             let render = move |width| text.lines().flat_map(|line| wrap(&vec![plain(line)], width, 2)).collect();
@@ -575,7 +581,6 @@ impl App {
                         }
                         Err(text) => self.error(&text),
                     }
-                    self.send_next();
                 }
             }
         }
@@ -606,6 +611,14 @@ impl App {
             Event::ItemCompleted { item } => {
                 if matches!(item, Item::AgentMessage { .. }) {
                     self.streaming.clear();
+                }
+                // 之后的 `/shot`、`/render` 跟着换到新的渲染目标。
+                if let Item::ToolCall { name, arguments, status: ToolCallStatus::Completed, .. } = &item
+                    && name == "set_render_target"
+                    && let Ok(input) = serde_json::from_str::<serde_json::Value>(arguments)
+                    && let Some(path) = input["file_path"].as_str()
+                {
+                    self.target = Some(path.trim_start_matches("./").to_string());
                 }
                 // 回答已经写进记录了，不重复。流断了重来时，作废的条目文字是空的，排出来没有内容。
                 if !matches!(&item, Item::ToolCall { name, .. } if name == ask_user::NAME) {
@@ -772,7 +785,7 @@ impl App {
     }
 
     fn command(&mut self, name: &str, argument: &str) -> Action {
-        let needs_idle = !matches!(name, "help" | "quit" | "image");
+        let needs_idle = !matches!(name, "help" | "quit" | "image" | "render" | "shot");
         if needs_idle && self.busy() {
             self.error(&format!("/{name} 要等这一轮结束，或先按 Esc 中断"));
             return Action::None;
@@ -801,7 +814,7 @@ impl App {
             "target" => self.set_target(argument),
             "render" => self.start_job("渲染中", None),
             "shot" => match commands::camera(argument) {
-                Ok(camera) => self.start_job("截图中", Some(camera)),
+                Ok(shot) => self.start_job("截图中", Some(shot)),
                 Err(message) => self.error(&message),
             },
             other => self.error(&format!("没有 /{other} 这个命令，输入 /help 查看")),
@@ -809,16 +822,22 @@ impl App {
         Action::None
     }
 
-    fn start_job(&mut self, label: &'static str, camera: Option<innotitan_core::render::Camera>) {
+    fn start_job(&mut self, label: &'static str, shot: Option<(String, innotitan_core::render::Camera)>) {
         let Some(target) = self.target.clone() else {
             return self.error("项目没有渲染目标，先用 /target 选一个");
         };
-        let (runtime, root, tx) = (self.runtime.clone(), self.project_root.clone(), self.tx.clone());
+        let (runtime, root) = (self.runtime.clone(), self.project_root.clone());
+        self.spawn_job(label, async move { commands::render(&runtime, &root, &target, shot).await });
+    }
+
+    fn spawn_job(&mut self, label: &'static str, work: impl Future<Output = Result<String, String>> + Send + 'static) {
+        let tx = self.tx.clone();
+        let id = self.next_job;
+        self.next_job += 1;
         let task = tokio::spawn(async move {
-            let result = commands::render(&runtime, &root, &target, camera).await;
-            let _ = tx.send(Message::JobDone(result));
+            let _ = tx.send(Message::JobDone(id, work.await));
         });
-        self.job = Some(Job { label, started: Instant::now(), handle: task.abort_handle() });
+        self.jobs.push(Job { id, label, started: Instant::now(), handle: task.abort_handle() });
     }
 
     // ---- 选择列表 ----
@@ -1038,11 +1057,12 @@ impl App {
     }
 
     fn activity(&self) -> Option<Line> {
-        let (label, started) = match (&self.running, &self.job) {
+        let (label, started) = match (&self.running, self.jobs.first()) {
             // 等用户回答，不是在忙。
             (Some(_), _) if self.ask.is_some() => return None,
-            (Some(running), _) => (running.status.as_str(), running.started),
-            (None, Some(job)) => (job.label, job.started),
+            (Some(running), None) => (running.status.clone(), running.started),
+            (Some(running), Some(job)) => (format!("{} · 后台{}", running.status, job.label), running.started),
+            (None, Some(job)) => (job.label.to_string(), job.started),
             (None, None) => return None,
         };
         let elapsed = started.elapsed();

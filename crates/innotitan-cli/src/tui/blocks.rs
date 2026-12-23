@@ -2,7 +2,7 @@
 
 use crossterm::style::{Color, ContentStyle, Stylize};
 use innotitan_core::protocol::{AskAnswer, AskQuestion, Item, ToolCallStatus, Usage};
-use innotitan_core::tools::ask_user;
+use innotitan_core::tools::{ask_user, vision};
 use serde_json::Value;
 
 use super::text::{Line, bold, colored, dim, plain, styled, wrap};
@@ -132,6 +132,10 @@ pub fn tool(item: &Item, width: usize) -> Vec<Line> {
         "replace_file" | "create_file" => {
             let content = value["new_content"].as_str().or(value["content"].as_str()).unwrap_or("");
             out.push(vec![dim(format!("  {} 行", content.lines().count()))]);
+        }
+        _ if vision::NAMES.contains(&name.as_str()) && output.contains(vision::SAVED_TO) => {
+            let path = output.rsplit_once(vision::SAVED_TO).map_or("", |(_, path)| path);
+            out.extend(wrap(&vec![dim(format!("  {path}"))], width, 2));
         }
         _ => {
             if let Some(first) = lines.first() {

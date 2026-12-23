@@ -43,7 +43,7 @@ innotitan app-server                               # JSON-RPC 服务，供桌面
 ← 回上一题修改；一次问几道题时，提交前会先列出回答供核对。
 
 - **命令**：`/model` 换模型，`/new` 新对话，`/resume` 接着以前的会话，`/image` 附参考图（也可以把图片拖进来），
-  `/render` 看诊断和尺寸，`/shot [front | 方位角 仰角]` 截图并打开（存在 `<项目>/.innotitan/shot.png`），
+  `/render` 看诊断和尺寸，`/shot [front | 方位角 仰角]` 截图并打开（这两个在后台跑，AI 干活时也能用），
   `/target` 换渲染目标，`/help`，`/quit`。
 - **粘贴**：Ctrl+V（Windows 用 Alt+V）粘贴剪贴板里的图片，也可以是在访达里复制的图片文件；超过 8 行或 800 字的文字
   折叠成 `[粘贴 #1，120 行]`，发送时换回全文。远程登录时读到的是远程机器的剪贴板，图片请用 `/image`。
@@ -157,6 +157,8 @@ printf '%s\n' \
 ```
 
 项目目录没有 `.scad` 文件时会创建带起始代码的 `main.scad`。渲染目标记在 `<项目>/.innotitan/project.json`。
+截图存在 `<项目>/.innotitan/screenshots/`，如 `0003-front.png`：AI 自己截的（单张、三视图、剖面）和 `/shot` 截的都在这里，
+内容一样的不重复存，不进 git，也不会自动清理。
 
 ### 渲染引擎
 

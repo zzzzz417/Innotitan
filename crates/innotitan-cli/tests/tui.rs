@@ -160,8 +160,9 @@ async fn edits_a_model_and_resumes_the_session() {
     terminal.say("/render");
     terminal.see("Bounding box: 9 × 9 × 9");
     terminal.say("/shot 30 20");
-    terminal.see("shot.png");
-    assert!(std::fs::read(dir.path().join("project/.innotitan/shot.png")).unwrap().starts_with(b"\x89PNG"));
+    let shot = ".innotitan/screenshots/0001-az30-el20.png";
+    terminal.see(shot);
+    assert!(std::fs::read(dir.path().join("project").join(shot)).unwrap().starts_with(b"\x89PNG"));
     let screen = terminal.quit();
     assert!(screen.contains("继续这段对话：innotitan --resume"), "{screen}");
     // 全屏界面收起来了，终端原来的内容还在。
@@ -255,6 +256,26 @@ async fn goes_back_to_change_answers() {
 
     let output = tool_output(&requests.lock().unwrap()[1].body, "ask_1");
     assert!(output.contains("90×50") && output.contains("乙"), "{output}");
+}
+
+/// 一轮进行中也能截图；模型自己截的图同样存在项目里。
+#[tokio::test(flavor = "multi_thread")]
+async fn takes_screenshots_while_a_turn_runs() {
+    let shot = call("shot_1", "get_preview_screenshot", json!({"view": "top"}));
+    // 第一次请求失败，等重试的时候这一轮还在进行。
+    let (dir, requests) = setup(vec![Reply::Status(529, "{}"), shot, answer("看过了。")]).await;
+    let terminal = Terminal::start(dir.path(), &[]);
+    terminal.see("描述想做的模型");
+    terminal.say("看看顶面");
+    terminal.see("次重试");
+    terminal.say("/shot front");
+    terminal.say("/shot left");
+    let screen = terminal.wait("两张截图", |screen| screen.contains("-front.png") && screen.contains("-left.png"));
+    assert!(!screen.contains("看过了。") && screen.contains("Esc 中断"), "{screen}");
+    let screen = terminal.see("看过了。");
+    assert!(screen.contains("● 截图 top") && screen.contains(".innotitan/screenshots/0003-top.png"), "{screen}");
+    terminal.quit();
+    assert!(tool_output(&requests.lock().unwrap()[2].body, "shot_1").contains("0003-top.png"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
