@@ -188,6 +188,17 @@ export async function listAiConversations(
 }
 
 /** 载入对话：截图从文件读回消息里（见 conversationImages.desktop）。 */
+/** 以前版本的对话绑着后端的档位，现在没有了：去掉绑定，接着聊时用新对话的模型。 */
+const RETIRED_TIER = /^tier-(low|medium|high|ultra|direct)$/;
+
+function dropRetiredTiers(messages: Message[]): Message[] {
+  return messages.map((message) => {
+    if (message.type !== 'user' || !message.routing || !RETIRED_TIER.test(message.routing.tier)) return message;
+    const { routing: _routing, ...rest } = message;
+    return rest;
+  });
+}
+
 export async function getAiConversation(conversationId: string): Promise<AiConversationDetail> {
   requireLoaded();
   const record = records.get(conversationId);
@@ -200,7 +211,7 @@ export async function getAiConversation(conversationId: string): Promise<AiConve
     return detail;
   }
   if (!Array.isArray(messages)) return detail;
-  const hydrated = await hydrateConversationImages(conversationId, messages as Message[]);
+  const hydrated = await hydrateConversationImages(conversationId, dropRetiredTiers(messages as Message[]));
   return { ...detail, messagesJson: JSON.stringify(hydrated) };
 }
 
