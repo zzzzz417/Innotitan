@@ -1,6 +1,6 @@
 # innotitan 桌面端
 
-Electron 壳，界面是整套 Web 端界面（`apps/ui` + 这里 `src/renderer` 的 Web 覆盖层），去掉了云同步；对话交给内核 `innotitan app-server` 跑（协议见 `crates/innotitan-protocol`，TypeScript 类型在 `bindings/`）。
+Electron 壳，界面是整套 Web 端界面（`apps/ui` + 这里 `src/renderer` 的 Web 覆盖层），去掉了登录、云同步、社区等依赖后端的功能；对话交给内核 `innotitan app-server` 跑（协议见 `crates/innotitan-protocol`，TypeScript 类型在 `bindings/`）。
 
 ## 运行
 
@@ -9,6 +9,8 @@ cargo build -p innotitan-cli   # 在仓库根目录，生成 target/debug/innoti
 pnpm install                   # 在仓库根目录（pnpm 工作区：apps/desktop、apps/ui、packages/shared）
 pnpm desktop                   # 构建并启动
 ```
+
+第一次用要在 `~/.innotitan/auth.json` 里填模型服务的密钥（见仓库根目录 README 的“配置”）。没填时启动页会提示，填好后自动进入；菜单“文件 → 打开配置目录”可以直接打开所在目录。进入之后再改密钥或模型，要重启应用。
 
 内核可执行文件按顺序找：环境变量 `INNOTITAN_BIN`、打包后的 `resources/bin`、仓库的 `target/debug/innotitan`。内核日志在 Electron 的日志目录下的 `kernel.log`。
 
@@ -21,15 +23,14 @@ pnpm desktop:dist                        # 输出到 apps/desktop/release/
 
 用 electron-builder 打包（配置在 `electron-builder.yml`），本机平台的安装包：macOS 出 `.dmg` 和 `.zip`，Windows 出 NSIS 安装程序，Linux 出 AppImage。release 内核放在安装包的 `resources/bin`；交叉编译的内核用 `INNOTITAN_KERNEL=路径` 指定。
 
-- **默认后端**：编译时设 `INNOTITAN_DEFAULT_API_BASE=https://…`，用户没在 `settings.json` 或环境变量里配后端时用它。不设的话，没配后端的用户启动时会看到提示。
 - **签名**：钥匙串里有开发者证书时 electron-builder 会自动用；不想签就加 `CSC_IDENTITY_AUTO_DISCOVERY=false`。未签名的 `.dmg` 在别的 Mac 上会被拦，要右键打开或 `xattr -cr /Applications/Innotitan.app`。
-- **GitHub Actions**：推送 `v*` tag 时 `release.yml` 编译 macOS（Apple 芯片、Intel）、Windows、Linux 的安装包并发布；在 Actions 页面手动运行只编译，安装包在 artifacts 里。默认后端和签名证书在仓库的变量和密钥里配，见 `release.yml` 开头。
+- **GitHub Actions**：推送 `v*` tag 时 `release.yml` 编译 macOS（Apple 芯片、Intel）、Windows、Linux 的安装包并发布；在 Actions 页面手动运行只编译，安装包在 artifacts 里。签名证书在仓库的密钥里配，见 `release.yml` 开头。
 
 ## 数据
 
 都在数据目录（`INNOTITAN_HOME`，默认 `~/.innotitan`），和命令行共用：
 
-- `auth.json`：登录凭据，内核管。
+- `auth.json`：模型服务的地址、密钥和模型名，内核读。
 - `projects/`：工作区。Web 端的项目文件树原样存在这里，一个入口 `.scad` 就是一个项目；`projects/.innotitan/desktop.json` 记文件 ID 和渲染目标。
 - `conversations/`：对话记录，一段对话一个文件（Web 端的消息格式），记着对应的内核会话。
 - `sessions/`：内核会话。
@@ -38,20 +39,21 @@ pnpm desktop:dist                        # 输出到 apps/desktop/release/
 
 ## 结构
 
-- `src/main`：主进程。`kernel.ts` 管内核子进程（JSON-RPC、重启）；`main.ts` 管窗口、`app://` 协议（跨源隔离头、`/api` 代理到后端）、登录桥；`projectFiles.ts`、`conversations.ts` 替界面读写工作区和对话。
-- `src/preload`：暴露 `window.innotitan`（内核、工作区、对话，见 `src/shared/bridge.ts`）和 Web 端认的登录桥 `window.innocadDesktop`。
+- `src/main`：主进程。`kernel.ts` 管内核子进程（JSON-RPC、重启）；`main.ts` 管窗口、`app://` 协议（跨源隔离头、`/api` 只在本地答模型列表，其他 404）；`projectFiles.ts`、`conversations.ts` 替界面读写工作区和对话。
+- `src/preload`：暴露 `window.innotitan`（内核、工作区、对话，见 `src/shared/bridge.ts`）和 Web 端用来认桌面端的 `window.innocadDesktop`（永远是未登录）。
 - `src/renderer`：Web 端覆盖层（`*.web.ts(x)`，来自 CAD 仓库 `apps/web`）和桌面版替换（`*.desktop.ts(x)`）。替换规则在 `vite.config.ts`。
   - `desktop/workspace.ts`：工作区和磁盘双向同步。
   - `desktop/agentStream.ts`：把内核一轮的通知翻成 `useAiAgent` 读的 AI SDK 流。
   - `desktop/renderHost.ts`：内核的 `render/run`、`render/snapshot` 用 Web 端的 OpenSCAD worker 和离屏 three.js 做。
   - `aiConversationService.desktop.ts`、`useAiAgent.desktop.ts`、`localAutoSave.desktop.ts`、`useAutoSave.desktop.ts`：替换 Web 端对应模块，去掉云同步。
+  - `LoginButton`、`AnnouncementCenter`、`communityAvailability`、`WelcomeTemplateBrowser` 的 `.desktop` 版：去掉依赖后端的入口。`apps/ui` 本身不改，方便以后同步 Web 端。
 
 ## 检查
 
 ```sh
 pnpm type-check
 pnpm test       # 主进程单元测试（假内核）
-pnpm test:e2e   # 假后端 + 真内核 + 真 Electron：两次启动，建模、对话保存和恢复
+pnpm test:e2e   # 假模型服务 + 真内核 + 真 Electron：两次启动，没填密钥的提示、建模、对话保存和恢复
 ```
 
 开发自测：`INNOTITAN_DESKTOP_SMOKE=图片路径`（可加 `_SCRIPT`、`_WAIT`）启动后截图退出；`INNOTITAN_DESKTOP_USER_DATA=目录` 把界面的浏览器存储放到别处。
