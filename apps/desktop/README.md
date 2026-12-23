@@ -12,6 +12,19 @@ pnpm desktop                   # 构建并启动
 
 内核可执行文件按顺序找：环境变量 `INNOTITAN_BIN`、打包后的 `resources/bin`、仓库的 `target/debug/innotitan`。内核日志在 Electron 的日志目录下的 `kernel.log`。
 
+## 安装包
+
+```sh
+cargo build --release -p innotitan-cli   # 仓库根目录
+pnpm desktop:dist                        # 输出到 apps/desktop/release/
+```
+
+用 electron-builder 打包（配置在 `electron-builder.yml`），本机平台的安装包：macOS 出 `.dmg` 和 `.zip`，Windows 出 NSIS 安装程序，Linux 出 AppImage。release 内核放在安装包的 `resources/bin`；交叉编译的内核用 `INNOTITAN_KERNEL=路径` 指定。
+
+- **默认后端**：编译时设 `INNOTITAN_DEFAULT_API_BASE=https://…`，用户没在 `settings.json` 或环境变量里配后端时用它。不设的话，没配后端的用户启动时会看到提示。
+- **签名**：钥匙串里有开发者证书时 electron-builder 会自动用；不想签就加 `CSC_IDENTITY_AUTO_DISCOVERY=false`。未签名的 `.dmg` 在别的 Mac 上会被拦，要右键打开或 `xattr -cr /Applications/Innotitan.app`。
+- **GitHub Actions**：推送 `v*` tag 时 `release.yml` 编译 macOS（Apple 芯片、Intel）、Windows、Linux 的安装包并发布；在 Actions 页面手动运行只编译，安装包在 artifacts 里。默认后端和签名证书在仓库的变量和密钥里配，见 `release.yml` 开头。
+
 ## 数据
 
 都在数据目录（`INNOTITAN_HOME`，默认 `~/.innotitan`），和命令行共用：

@@ -24,6 +24,7 @@ import {
   type DesktopAccessSnapshot,
   type Envelope,
   type IncomingRequest,
+  type KernelState,
   type RespondMessage,
 } from '../shared/bridge.js';
 import { Kernel, RpcFailure } from './kernel.js';
@@ -74,8 +75,28 @@ let win: BrowserWindow | null = null;
 const pendingRequests = new Set<string>();
 
 let kernelLog: WriteStream | null = null;
+/** 安装包编译时带的默认后端（环境变量 `INNOTITAN_DEFAULT_API_BASE`，见 scripts/build-main.mjs）。 */
+declare const __INNOTITAN_DEFAULT_API_BASE__: string;
+
+/**
+ * 内核的环境变量：用户没在 settings.json 或环境变量里配后端时，用安装包带的默认后端。
+ * 用环境变量传，优先级同用户自己设的 INNOTITAN_API_BASE，所以只在用户没配时才加。
+ */
+function kernelEnv(): NodeJS.ProcessEnv {
+  const fallback = __INNOTITAN_DEFAULT_API_BASE__;
+  if (!fallback || process.env.INNOTITAN_API_BASE) return process.env;
+  try {
+    const settings = JSON.parse(readFileSync(join(DATA_HOME, 'settings.json'), 'utf8')) as { apiBase?: unknown };
+    if (typeof settings.apiBase === 'string' && settings.apiBase.trim()) return process.env;
+  } catch {
+    // 还没有 settings.json（第一次运行）或读不了：用默认后端。
+  }
+  return { ...process.env, INNOTITAN_API_BASE: fallback };
+}
+
 const kernel = new Kernel({
   binary: kernelBinary(),
+  env: kernelEnv(),
   initialize: {
     clientInfo: { name: 'innotitan-desktop', version: app.getVersion() },
     capabilities: { askUser: true, stepExport: false, render: true },
@@ -242,18 +263,28 @@ function failure(error: unknown): Envelope<never> {
 }
 
 /** 等内核就绪（启动或重启中）；超时报错。 */
-function kernelReady(timeoutMs = 30_000): Promise<void> {
-  if (kernel.current.status === 'ready') return Promise.resolve();
+/**
+ * 等内核 initialize 完。`failFast` 时内核起不来（没配后端、版本不对）马上报它的原因，界面启动时
+ * 显示出来，不干等；刷新令牌这类不加，内核崩溃重启的那几秒里照样等着。
+ */
+function kernelReady({ timeoutMs = 30_000, failFast = false } = {}): Promise<void> {
+  const current = kernel.current;
+  if (current.status === 'ready') return Promise.resolve();
+  if (failFast && current.status === 'failed') return Promise.reject(new Error(current.message));
   return new Promise((resolveReady, reject) => {
-    const timer = setTimeout(() => {
-      kernel.off('state', listener);
-      reject(new Error('内核没有准备好'));
-    }, timeoutMs);
-    const listener = (state: { status: string }) => {
-      if (state.status !== 'ready') return;
+    const finish = (error?: Error) => {
       clearTimeout(timer);
       kernel.off('state', listener);
-      resolveReady();
+      if (error) reject(error);
+      else resolveReady();
+    };
+    const timer = setTimeout(() => {
+      const last = kernel.current;
+      finish(new Error(last.status === 'failed' ? `内核没有准备好：${last.message}` : '内核没有准备好'));
+    }, timeoutMs);
+    const listener = (state: KernelState) => {
+      if (state.status === 'ready') finish();
+      else if (failFast && state.status === 'failed') finish(new Error(state.message));
     };
     kernel.on('state', listener);
   });
@@ -267,8 +298,8 @@ let authRevision = 0;
 let authToken: string | null | undefined;
 let authSnapshot: DesktopAccessSnapshot = { revision: 0, session: null };
 
-async function fetchAuth(rejectedAccessToken?: string): Promise<DesktopAccessSnapshot> {
-  await kernelReady();
+async function fetchAuth(rejectedAccessToken?: string, failFast = false): Promise<DesktopAccessSnapshot> {
+  await kernelReady({ failFast });
   const result = (await kernel.request(
     'account/session',
     rejectedAccessToken ? { rejectedAccessToken } : {}
@@ -401,7 +432,7 @@ function registerIpc(): void {
     await shell.openExternal(url);
   });
 
-  handle(IPC.authGet, () => fetchAuth());
+  handle(IPC.authGet, () => fetchAuth(undefined, true));
   handle(IPC.authRefresh, (rejected) => fetchAuth(typeof rejected === 'string' ? rejected : undefined));
   handle(IPC.authLogin, () => startLogin());
   handle(IPC.authLogout, async () => {

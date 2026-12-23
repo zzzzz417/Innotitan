@@ -8,6 +8,8 @@ const common = {
   external: ['electron'],
   sourcemap: true,
   logLevel: 'warning',
+  // 安装包默认连的后端；不设时用户要在 ~/.innotitan/settings.json 里写 apiBase。
+  define: { __INNOTITAN_DEFAULT_API_BASE__: JSON.stringify(process.env.INNOTITAN_DEFAULT_API_BASE ?? '') },
 };
 
 await Promise.all([

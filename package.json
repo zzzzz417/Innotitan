@@ -5,9 +5,13 @@
   "scripts": {
     "desktop": "pnpm --filter innotitan-desktop dev",
     "desktop:build": "pnpm --filter innotitan-desktop build",
-    "type-check": "pnpm --filter innotitan-desktop type-check"
+    "type-check": "pnpm --filter innotitan-desktop type-check",
+    "desktop:dist": "pnpm --filter innotitan-desktop dist"
   },
   "engines": {
     "node": ">=22.12"
+  },
+  "dependencies": {
+    "electron-builder": "^26.18.0"
   }
 }
