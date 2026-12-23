@@ -107,6 +107,8 @@ impl Runtime {
         if catalog.tiers.is_empty() {
             return Err(RuntimeError::NoTiers);
         }
+        // 直连只有一个档位，settings.json 里留着的后端档位不算错。
+        let requested = requested.filter(|_| self.client.direct().is_none());
         catalog.resolve(requested).cloned().ok_or_else(|| {
             let codes: Vec<_> = catalog.tiers.iter().map(|t| t.code.as_str()).collect();
             RuntimeError::UnknownTier(requested.unwrap_or_default().to_string(), codes.join(", "))

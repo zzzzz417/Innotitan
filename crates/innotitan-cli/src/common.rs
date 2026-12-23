@@ -5,7 +5,7 @@ use std::sync::Arc;
 use anyhow::{Result, bail};
 use innotitan_core::VERSION;
 use innotitan_core::auth::TokenSource;
-use innotitan_core::config::{Config, Overrides, SETTINGS_FILE, ensure_default_files, home_dir};
+use innotitan_core::config::{AUTH_FILE, Config, Overrides, SETTINGS_FILE, ensure_default_files, home_dir};
 use innotitan_core::render::Renderer;
 use innotitan_core::responses::{ClientContext, ResponsesClient};
 use innotitan_core::runtime::Runtime;
@@ -71,8 +71,10 @@ pub fn require_api_base(config: &Config) -> Result<String> {
     match &config.api_base {
         Some(api_base) => Ok(api_base.clone()),
         None => bail!(
-            "没有设置后端地址：用 --api-base、环境变量 INNOTITAN_API_BASE，或在 {} 里写 apiBase",
-            config.home.join(SETTINGS_FILE).display()
+            "没有设置后端地址：用 --api-base、环境变量 INNOTITAN_API_BASE，或在 {} 里写 apiBase；\
+             也可以在 {} 的 anthropic 里填 apiKey，直连模型服务",
+            config.home.join(SETTINGS_FILE).display(),
+            config.home.join(AUTH_FILE).display()
         ),
     }
 }
@@ -80,14 +82,22 @@ pub fn require_api_base(config: &Config) -> Result<String> {
 /// 建客户端。`config.auth` 被移进客户端，其他字段照常可用。
 pub fn client(config: &mut Config) -> Result<ResponsesClient> {
     let context = ClientContext {
-        api_base: require_api_base(config)?,
+        // 直连时不需要后端地址。
+        api_base: match (&config.api_base, &config.direct) {
+            (None, Some(_)) => String::new(),
+            _ => require_api_base(config)?,
+        },
         device_id: config.device_id().map_err(anyhow::Error::msg)?,
         // 后端现在只区分 web 和 desktop；内核属于桌面端。
         client: "desktop",
         client_version: VERSION.to_string(),
     };
     let auth = std::mem::replace(&mut config.auth, innotitan_core::auth::Auth::anonymous());
-    Ok(ResponsesClient::new(context, Arc::new(auth))?)
+    let client = ResponsesClient::new(context, Arc::new(auth))?;
+    Ok(match config.direct.clone() {
+        Some(direct) => client.with_direct(direct)?,
+        None => client,
+    })
 }
 
 /// 建运行时：客户端、本机渲染器、档位列表、会话存储。

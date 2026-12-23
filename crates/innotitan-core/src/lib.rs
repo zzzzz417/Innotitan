@@ -3,6 +3,7 @@
 pub use innotitan_protocol as protocol;
 
 pub mod agent;
+pub mod anthropic;
 pub mod auth;
 pub mod config;
 pub mod edit;

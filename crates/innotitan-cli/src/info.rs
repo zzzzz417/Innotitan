@@ -16,6 +16,11 @@ use crate::common::{ApiArgs, client, load_config, load_overrides};
 pub async fn show_config(api: ApiArgs) -> Result<i32> {
     let config = load_config(api, None)?;
     println!("配置目录      {}", config.home.display());
+    if let Some(direct) = &config.direct {
+        println!("模型服务      直连 {}（auth.json 的 anthropic，不走后端）", direct.base_url);
+        println!("模型          {}", direct.model);
+        println!("密钥          {}", mask(direct.credential.secret()));
+    }
     println!(
         "后端地址      {}（{}）",
         config.api_base.as_deref().unwrap_or("-"),

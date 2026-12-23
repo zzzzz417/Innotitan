@@ -27,6 +27,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::anthropic::AnthropicSettings;
 use tokio::sync::Mutex;
 
 /// 距过期不到这么久就先刷新，同 Web 端 `isAccessTokenExpiringSoon` 的 60 秒。
@@ -121,6 +123,9 @@ pub struct AuthFile {
     pub token_source: TokenSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<Session>,
+    /// 直连 Anthropic 协议的模型服务，填了密钥就不走后端。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anthropic: Option<AnthropicSettings>,
     /// 其他字段（例如 Electron 的 `clientId`、`pending`）原样保留。
     #[serde(flatten)]
     pub extra: serde_json::Map<String, Value>,

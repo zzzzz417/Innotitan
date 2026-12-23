@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
+use crate::anthropic::{self, Direct};
 use crate::auth::Auth;
 
 use crate::sse::{SseFrame, SseParser};
@@ -501,7 +502,7 @@ pub fn classify_http_error(status: u16, body: &str) -> ModelError {
     ModelError::new(class, Some(status), format!("HTTP {status}: {message}"))
 }
 
-fn classify_stream_error(value: &Value) -> ModelError {
+pub(crate) fn classify_stream_error(value: &Value) -> ModelError {
     let error = value
         .pointer("/response/error")
         .or_else(|| value.get("error"))
@@ -511,7 +512,12 @@ fn classify_stream_error(value: &Value) -> ModelError {
         .and_then(Value::as_str)
         .unwrap_or("模型返回错误")
         .to_string();
-    let code = error.get("code").and_then(Value::as_str).unwrap_or_default();
+    // Anthropic 协议没有 code，错误种类在 type 里（如 `overloaded_error`）。
+    let code = error
+        .get("code")
+        .or_else(|| error.get("type").filter(|t| *t != "error"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let combined = format!("{message} {code}");
     let class = if is_context_overflow(&combined) {
         ErrorClass::ContextOverflow
@@ -522,6 +528,7 @@ fn classify_stream_error(value: &Value) -> ModelError {
         } else if lower.contains("timeout") || lower.contains("timed out") {
             ErrorClass::Timeout
         } else if lower.contains("server_error")
+            || lower.contains("api_error")
             || lower.contains("internal")
             || lower.contains("upstream")
             || lower.contains("unavailable")
@@ -608,6 +615,8 @@ pub struct ResponsesClient {
     http: reqwest::Client,
     context: ClientContext,
     auth: Arc<Auth>,
+    /// 直连 Anthropic 协议的模型服务，不经过后端。
+    direct: Option<Arc<Direct>>,
     pub watchdog: Watchdog,
 }
 
@@ -618,7 +627,23 @@ impl ResponsesClient {
             .user_agent(format!("innotitan/{}", context.client_version))
             .build()
             .map_err(|e| ModelError::new(ErrorClass::Other, None, e.to_string()))?;
-        Ok(Self { http, context, auth, watchdog: Watchdog::default() })
+        Ok(Self { http, context, auth, direct: None, watchdog: Watchdog::default() })
+    }
+
+    /// 改为直连。不跟随重定向，免得把密钥带到别的主机。
+    pub fn with_direct(mut self, direct: Direct) -> Result<Self, ModelError> {
+        self.http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(format!("innotitan/{}", self.context.client_version))
+            .build()
+            .map_err(|e| ModelError::new(ErrorClass::Other, None, e.to_string()))?;
+        self.direct = Some(Arc::new(direct));
+        Ok(self)
+    }
+
+    pub fn direct(&self) -> Option<&Direct> {
+        self.direct.as_deref()
     }
 
     pub fn auth(&self) -> &Auth {
@@ -675,6 +700,9 @@ impl ResponsesClient {
         cancel: &CancellationToken,
         on_delta: &mut (dyn FnMut(StreamDelta) + Send),
     ) -> Result<(StepResult, Option<String>), ModelError> {
+        if let Some(direct) = &self.direct {
+            return self.stream_direct(direct, request, cancel, on_delta).await.map(|result| (result, None));
+        }
         let started = Instant::now();
         let body = request.body();
         let build = |token: Option<&str>, _user_id: Option<&str>| {
@@ -725,66 +753,17 @@ impl ResponsesClient {
             return Err(classify_http_error(status, &body));
         }
 
-        let mut body = response.bytes_stream();
-        let mut parser = SseParser::new();
         let mut state = StreamState::default();
-        let mut first_event_ms = None;
-        let mut saw_event = false;
-        let deadline = started + self.watchdog.step;
-
-        loop {
-            let wait = if saw_event { self.watchdog.idle } else { self.watchdog.first_data };
-            let wait = wait.min(deadline.saturating_duration_since(Instant::now()));
-            let next = tokio::select! {
-                _ = cancel.cancelled() => return Err(ModelError::cancelled()),
-                next = tokio::time::timeout(wait, body.next()) => next,
-            };
-            let chunk = match next {
-                Err(_) => {
-                    let message = if Instant::now() >= deadline {
-                        "模型步骤超过时间上限"
-                    } else if saw_event {
-                        "模型输出中断：长时间没有新数据"
-                    } else {
-                        "等待模型首个输出超时"
-                    };
-                    return Err(ModelError::new(ErrorClass::Timeout, None, message));
+        let first_event_ms = self
+            .read_events(response, started, cancel, on_delta, |event, on_delta| match event {
+                // 带保活的流在知道走哪条路由之前就发了响应头，fallback 改用注释宣告。
+                StreamEvent::LeadingComment(comment) => {
+                    used_fallback |= comment.trim() == FALLBACK_HEADER;
+                    Ok(false)
                 }
-                Ok(None) => break,
-                Ok(Some(Err(e))) => {
-                    return Err(ModelError::new(ErrorClass::Network, None, format!("读取模型输出失败：{e}")));
-                }
-                Ok(Some(Ok(chunk))) => chunk,
-            };
-            for frame in parser.push(&chunk) {
-                match frame {
-                    SseFrame::Comment(comment) => {
-                        // 带保活的流在知道走哪条路由之前就发了响应头，fallback 改用注释宣告。
-                        if !saw_event && comment.trim() == FALLBACK_HEADER {
-                            used_fallback = true;
-                        }
-                    }
-                    SseFrame::Event { data, .. } => {
-                        if !saw_event {
-                            saw_event = true;
-                            first_event_ms = Some(started.elapsed().as_millis() as u64);
-                            on_delta(StreamDelta::FirstEvent);
-                        }
-                        if state.handle(&data, on_delta)? {
-                            break;
-                        }
-                    }
-                }
-            }
-            if state.done {
-                break;
-            }
-        }
-        for frame in parser.finish() {
-            if let SseFrame::Event { data, .. } = frame {
-                state.handle(&data, on_delta)?;
-            }
-        }
+                StreamEvent::Data(data) => state.handle(data, on_delta),
+            })
+            .await?;
 
         if state.finish.is_none() && !state.done {
             // 部分兼容网关以干净的 EOF 结束而不发终止事件；后端会为同协议流补一个，
@@ -799,11 +778,128 @@ impl ResponsesClient {
             routing_token,
         ))
     }
+
+    /// 直连：发一步 Messages 请求并读完整个流。
+    async fn stream_direct(
+        &self,
+        direct: &Direct,
+        request: &ResponsesRequest,
+        cancel: &CancellationToken,
+        on_delta: &mut (dyn FnMut(StreamDelta) + Send),
+    ) -> Result<StepResult, ModelError> {
+        let started = Instant::now();
+        let mut replay_thinking = true;
+        let response = loop {
+            let builder = self
+                .http
+                .post(direct.url())
+                .header("accept", "text/event-stream")
+                .header("anthropic-version", anthropic::API_VERSION)
+                .json(&direct.body(request, replay_thinking));
+            let sent = tokio::select! {
+                _ = cancel.cancelled() => return Err(ModelError::cancelled()),
+                sent = tokio::time::timeout(self.watchdog.first_data, direct.authorize(builder).send()) => sent,
+            };
+            let response = match sent {
+                Err(_) => return Err(ModelError::new(ErrorClass::Timeout, None, "等待模型响应超时")),
+                Ok(Err(e)) => return Err(ModelError::new(ErrorClass::Network, None, format!("请求模型服务失败：{e}"))),
+                Ok(Ok(response)) => response,
+            };
+            let status = response.status().as_u16();
+            if (200..300).contains(&status) {
+                break response;
+            }
+            let error = classify_http_error(status, &response.text().await.unwrap_or_default());
+            if replay_thinking && anthropic::is_thinking_rejected(&error) {
+                replay_thinking = false;
+                continue;
+            }
+            return Err(error);
+        };
+        let mut state = anthropic::StreamState::default();
+        let first_event_ms = self
+            .read_events(response, started, cancel, on_delta, |event, on_delta| match event {
+                StreamEvent::LeadingComment(_) => Ok(false),
+                StreamEvent::Data(data) => state.handle(data, on_delta),
+            })
+            .await?;
+        let (output, usage, finish) = state.finish()?;
+        Ok(StepResult { output, usage, finish, first_event_ms, used_fallback: false, sources: Vec::new() })
+    }
+
+    /// 读 SSE 流，逐个交给 `handle`，它返回 true 时停。带卡住检测和取消。
+    /// 返回第一个事件的耗时。
+    async fn read_events(
+        &self,
+        response: reqwest::Response,
+        started: Instant,
+        cancel: &CancellationToken,
+        on_delta: &mut (dyn FnMut(StreamDelta) + Send),
+        mut handle: impl FnMut(StreamEvent<'_>, &mut (dyn FnMut(StreamDelta) + Send)) -> Result<bool, ModelError>,
+    ) -> Result<Option<u64>, ModelError> {
+        let mut body = response.bytes_stream();
+        let mut parser = SseParser::new();
+        let mut first_event_ms = None;
+        let deadline = started + self.watchdog.step;
+        loop {
+            let saw_event = first_event_ms.is_some();
+            let wait = if saw_event { self.watchdog.idle } else { self.watchdog.first_data };
+            let wait = wait.min(deadline.saturating_duration_since(Instant::now()));
+            let next = tokio::select! {
+                _ = cancel.cancelled() => return Err(ModelError::cancelled()),
+                next = tokio::time::timeout(wait, body.next()) => next,
+            };
+            let (frames, ended) = match next {
+                Err(_) => {
+                    let message = if Instant::now() >= deadline {
+                        "模型步骤超过时间上限"
+                    } else if saw_event {
+                        "模型输出中断：长时间没有新数据"
+                    } else {
+                        "等待模型首个输出超时"
+                    };
+                    return Err(ModelError::new(ErrorClass::Timeout, None, message));
+                }
+                Ok(Some(Err(e))) => {
+                    return Err(ModelError::new(ErrorClass::Network, None, format!("读取模型输出失败：{e}")));
+                }
+                Ok(Some(Ok(chunk))) => (parser.push(&chunk), false),
+                Ok(None) => (parser.finish(), true),
+            };
+            for frame in frames {
+                let done = match frame {
+                    SseFrame::Comment(comment) if first_event_ms.is_none() => {
+                        handle(StreamEvent::LeadingComment(&comment), on_delta)?
+                    }
+                    SseFrame::Comment(_) => false,
+                    SseFrame::Event { data, .. } => {
+                        if first_event_ms.is_none() {
+                            first_event_ms = Some(started.elapsed().as_millis() as u64);
+                            on_delta(StreamDelta::FirstEvent);
+                        }
+                        handle(StreamEvent::Data(&data), on_delta)?
+                    }
+                };
+                if done {
+                    return Ok(first_event_ms);
+                }
+            }
+            if ended {
+                return Ok(first_event_ms);
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
 // 流状态
 // ---------------------------------------------------------------------------
+
+enum StreamEvent<'a> {
+    /// 第一个事件之前的注释行。
+    LeadingComment(&'a str),
+    Data(&'a str),
+}
 
 /// 按 `output_index` 收集一步的输出条目。`output_item.done` 给出完整条目；只有增量、
 /// 没有 done 的条目（部分网关）用累积的增量补齐。

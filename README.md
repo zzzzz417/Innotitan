@@ -95,7 +95,8 @@ OpenSCAD 的标准错误，诊断由内核解析）；`render/snapshot` 多一�
 - 项目文件：`project/files/list`、`project/files/read`（带 `revision`）、`project/files/write`（带
   `expectedRevision` 时对不上报 `-32006`）。模型或客户端改了文件后推 `project/filesChanged`。
 - `modeling/report {threadId}`：最近一次规格验收报告的 HTML。
-- 同一个项目目录同时只能有一个对话在跑，否则 `turn/start` 报 `-32004`；项目里有一轮在跑时写文件也报 `-32004`。
+- 同一个项目目录里，渲染目标相同（或有一方没有渲染目标）的对话同时只能跑一个，否则 `turn/start` 报 `-32004`；
+  正在跑的一轮可能改到某个文件时，写这个文件也报 `-32004`。
 
 ```bash
 printf '%s\n' \
@@ -129,6 +130,29 @@ printf '%s\n' \
 }
 ```
 
+#### 直连模型服务
+
+在 `auth.json` 里加 `anthropic` 一节并填上 `apiKey`，内核就直接请求 Anthropic 协议的 `/v1/messages`，不用登录，
+也不用配后端地址；删掉密钥就恢复走后端。`innotitan config` 会显示现在走哪条路。
+
+```json
+{
+  "anthropic": {
+    "baseUrl": "https://api.anthropic.com",
+    "apiKey": "...",
+    "model": "claude-opus-5-6"
+  }
+}
+```
+
+- `baseUrl` 可以换成兼容 Anthropic 协议的网关；网关用 `Authorization: Bearer` 时把 `apiKey` 换成 `authToken`。
+- 可选：`maxTokens`（默认 64000）、`effort`（`low` 到 `max`，不写用模型默认）、`thinking`（默认 `true`，
+  模型或网关不支持自适应思考时设 `false`）、`images`（默认 `true`，模型不能看图时设 `false`）。
+- 只有一个档位 `direct`，没有联网搜索。系统提示词用内置的 `core/system_prompt.md`（取自 CAD 仓库的默认版），
+  不含后台改过的内容。
+
+#### 登录令牌
+
 - `tokenSource`：`web`（默认，网页登录的令牌，刷新走 `/api/sso/token/refresh`）或 `desktop`（桌面 SSO 登录，走 `/api/sso/desktop/token/refresh`）。
 - 访问令牌过期前 60 秒自动刷新；请求被 401 拒绝时串行刷新一次再重发。刷新后的新令牌写回 `auth.json`。
 - `origin` 与当前后端地址不同时不使用这份凭据。
@@ -148,6 +172,7 @@ OpenSCAD 藏在 `RenderBackend` 接口后面（`core/render/`），现在用系�
 | 模块 | 内容 | 对应 CAD 仓库 |
 |---|---|---|
 | `core/responses.rs`、`sse.rs` | Responses 请求、SSE 流解析、错误分类、流卡住检测 | `aiProviderTransport.ts`、`openAiResponsesCompatibility.ts`、`agentRuntime/` |
+| `core/anthropic.rs`、`system_prompt.md` | 直连 Anthropic Messages 协议：请求和流的转换、内置系统提示词 | `defaultSystemPrompt.ts` |
 | `core/agent.rs` | 一轮的主循环：上下文注入、工具执行、重试、压缩、空回复催促、预算 | `useAiAgent.ts` |
 | `core/history.rs` | 按轮保存的历史和回放压缩 | `aiMessages.ts` 的 `messagesToModelMessages` |
 | `core/session.rs` | 会话文件读写、列表、按前缀查找 | — |

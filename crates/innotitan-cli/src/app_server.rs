@@ -542,7 +542,11 @@ impl Server {
                 // 不拿走：这次失败（后端连不上等）后，客户端重试 initialize 还要用。
                 let api = self.api.lock().ok().and_then(|a| a.clone()).unwrap_or_default();
                 let config: Config = load_config(api, None)?;
-                let api_base = crate::common::require_api_base(&config)?;
+                let api_base = match (&config.api_base, &config.direct) {
+                    // 直连时没有后端也能用。
+                    (None, Some(_)) => String::new(),
+                    _ => crate::common::require_api_base(&config)?,
+                };
                 let renderer = params.capabilities.as_ref().is_some_and(|c| c.render).then(|| {
                     Renderer::new(Arc::new(ClientRenderer { server: Arc::downgrade(self) }))
                 });
