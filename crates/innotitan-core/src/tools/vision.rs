@@ -18,6 +18,9 @@ pub const ORTHOGRAPHIC: &str = "get_orthographic_views";
 pub const SECTION: &str = "get_section_view";
 pub const NAMES: [&str; 3] = [SCREENSHOT, ORTHOGRAPHIC, SECTION];
 
+/// 工具结果里，截图存放路径前面的文字。
+pub const SAVED_TO: &str = "Saved to ";
+
 /// 同 Web 端 `AI_PREVIEW_CAPTURE_*`。
 const CAPTURE_WIDTH: u32 = 1200;
 const CAPTURE_HEIGHT: u32 = 900;
@@ -101,10 +104,6 @@ fn preset(args: &Value, key: &str) -> Result<Option<PresetView>, String> {
     }
 }
 
-fn image_output(png: Vec<u8>, text: &str) -> ToolOutput {
-    ToolOutput { text: text.to_string(), failed: false, images: vec![ImageData::png(&png)] }
-}
-
 /// 截图面向切面的默认视角，同 Web 端 `defaultSectionView`。
 fn default_section_view(axis: usize, keep_below: bool) -> PresetView {
     match (axis, keep_below) {
@@ -118,6 +117,15 @@ fn default_section_view(axis: usize, keep_below: bool) -> PresetView {
 }
 
 impl Toolbox {
+    /// 图给模型，同时在项目里存一份给用户看。存不了（目录只读等）不影响这次截图。
+    fn image_output(&self, png: Vec<u8>, label: &str, text: &str) -> ToolOutput {
+        let text = match self.project.save_screenshot(label, &png) {
+            Ok(path) => format!("{text} {SAVED_TO}{path}"),
+            Err(_) => text.to_string(),
+        };
+        ToolOutput { text, failed: false, images: vec![ImageData::png(&png)] }
+    }
+
     pub(super) async fn execute_vision(&self, name: &str, args: &Value) -> Result<ToolOutput, String> {
         let Some(target) = self.project.render_target() else {
             return Err("❌ No render target set, so there is no preview to capture.".into());
@@ -131,10 +139,12 @@ impl Toolbox {
                     Some(_) => preset(args, "view")?,
                 };
                 let (azimuth, elevation) = (number(args, "azimuth")?, number(args, "elevation")?);
-                let (az, el) = if azimuth.is_some() || elevation.is_some() {
-                    (azimuth.unwrap_or(45.0), elevation.unwrap_or(30.0))
+                let (az, el, mut label) = if azimuth.is_some() || elevation.is_some() {
+                    let (az, el) = (azimuth.unwrap_or(45.0), elevation.unwrap_or(30.0));
+                    (az, el, format!("az{az}-el{el}"))
                 } else {
-                    view.unwrap_or(PresetView::Isometric).angles()
+                    let view = view.unwrap_or(PresetView::Isometric);
+                    (view.angles().0, view.angles().1, view.name().to_string())
                 };
                 let mut camera =
                     Camera { azimuth: az, elevation: el, orthographic: false, width: CAPTURE_WIDTH, height: CAPTURE_HEIGHT };
@@ -148,7 +158,10 @@ impl Toolbox {
                     shot = self.renderer.snapshot(&input, camera, None).await;
                 }
                 let shot = shot.map_err(|e| format!("Failed to capture screenshot: {e}"))?;
-                Ok(image_output(shot.png, "Screenshot captured successfully."))
+                if shot.view == View::TwoD {
+                    label = "2d".into();
+                }
+                Ok(self.image_output(shot.png, &label, "Screenshot captured successfully."))
             }
             ORTHOGRAPHIC => {
                 let views: Vec<PresetView> = match args.get("views").and_then(Value::as_array) {
@@ -189,7 +202,7 @@ impl Toolbox {
                 }
                 let sheet = contact_sheet(&cells, cell_w, cell_h)
                     .map_err(|e| format!("Failed to capture orthographic views: {e}"))?;
-                Ok(image_output(sheet, "Orthographic contact sheet captured."))
+                Ok(self.image_output(sheet, "views", "Orthographic contact sheet captured."))
             }
             SECTION => {
                 let axis = match args.get("axis").and_then(Value::as_str) {
@@ -212,7 +225,7 @@ impl Toolbox {
                     .snapshot(&input, camera, Some(cut))
                     .await
                     .map_err(|e| format!("Failed to capture section view: {e}"))?;
-                Ok(image_output(shot.png, "Section view captured."))
+                Ok(self.image_output(shot.png, &format!("section-{}", ["x", "y", "z"][axis]), "Section view captured."))
             }
             _ => Err(format!("❌ Unknown tool: {name}.")),
         }

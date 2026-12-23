@@ -10,16 +10,19 @@ use innotitan_core::render::{Camera, PresetView, RenderInput, View, format_diagn
 use innotitan_core::runtime::Runtime;
 
 use super::app::Choice;
+use super::params::Change;
 use super::text::{Line, bold, dim, plain, text_width};
 
 /// (名字, 必填参数, 说明)
-const COMMANDS: [(&str, &str, &str); 10] = [
+const COMMANDS: [(&str, &str, &str); 12] = [
     ("model", "", "换模型；/model <ID> 可以用列表之外的"),
     ("new", "", "开一段新对话"),
     ("resume", "", "接着以前的会话"),
     ("image", "<路径>", "附一张参考图，也可以直接把图片拖进来"),
+    ("params", "", "调尺寸、选项和开关，改完截图；/params width=80 直接改"),
+    ("paramsWithoutShot", "", "同 /params，改完不截图"),
     ("render", "", "编译当前模型，看诊断和尺寸"),
-    ("shot", "", "截图并打开；/shot front，或 /shot 30 20（方位角 仰角）"),
+    ("shot", "", "截图并打开，不影响正在进行的一轮；/shot front，或 /shot 30 20（方位角 仰角）"),
     ("target", "", "换渲染目标"),
     ("help", "", "命令和快捷键"),
     ("quit", "", "退出"),
@@ -39,7 +42,7 @@ pub fn parse(text: &str) -> Option<(&str, &str)> {
 pub fn matching(prefix: &str) -> Vec<Choice> {
     COMMANDS
         .iter()
-        .filter(|(name, ..)| name.starts_with(prefix) && (*name != "exit" || prefix.starts_with('e')))
+        .filter(|(name, ..)| name.to_lowercase().starts_with(&prefix.to_lowercase()) && (*name != "exit" || prefix.starts_with('e')))
         .map(|(name, argument, detail)| Choice {
             label: format!("/{name}"),
             detail: detail.to_string(),
@@ -53,6 +56,7 @@ pub fn help() -> Vec<Line> {
         ("Enter", "发送；一轮进行中时排队"),
         ("Ctrl+J", "换行（Shift+Enter、Alt+Enter 或行尾 \\ 再回车也行）"),
         ("Ctrl+V", "粘贴剪贴板里的图片（Windows 用 Alt+V）；长文字粘贴后会折叠显示"),
+        ("←", "回答提问时回上一题修改"),
         ("Esc", "中断这一轮"),
         ("↑ ↓", "翻以前说过的话"),
         ("滚轮 PgUp PgDn", "翻看记录；Shift+↑↓ 一次一行"),
@@ -61,7 +65,7 @@ pub fn help() -> Vec<Line> {
         ("选中文字", "按住 Option（iTerm2）、Fn（系统终端）或 Shift（多数其他终端）再拖动"),
     ];
     let row = |name: String, detail: &str| {
-        let padding = " ".repeat(16usize.saturating_sub(text_width(&name)).max(1));
+        let padding = " ".repeat(20usize.saturating_sub(text_width(&name)).max(1));
         vec![plain(format!("  {name}{padding}")), dim(detail)]
     };
     let mut lines = vec![vec![bold("命令")]];
@@ -73,27 +77,29 @@ pub fn help() -> Vec<Line> {
 }
 
 /// `/shot` 的参数：空、固定视角的名字，或方位角和仰角。
-pub fn camera(argument: &str) -> Result<Camera, String> {
+pub fn camera(argument: &str) -> Result<(String, Camera), String> {
     let usage = "用法：/shot、/shot front（back、left、right、top、bottom、isometric），或 /shot 方位角 仰角（仰角 -90 到 90）";
     let words: Vec<&str> = argument.split_whitespace().collect();
-    let (azimuth, elevation, orthographic) = match words[..] {
-        [] => (PresetView::Isometric.angles().0, PresetView::Isometric.angles().1, false),
-        [name] => {
-            let preset = PresetView::parse(name).ok_or(usage)?;
-            (preset.angles().0, preset.angles().1, preset != PresetView::Isometric)
-        }
+    let named = |preset: PresetView| {
+        let (azimuth, elevation) = preset.angles();
+        (preset.name().to_string(), azimuth, elevation, preset != PresetView::Isometric)
+    };
+    let (label, azimuth, elevation, orthographic) = match words[..] {
+        [] => named(PresetView::Isometric),
+        [name] => named(PresetView::parse(name).ok_or(usage)?),
         [azimuth, elevation] => {
             let number = |text: &str| text.parse::<f64>().ok().filter(|v| v.is_finite());
             let azimuth = number(azimuth).ok_or(usage)?;
-            (azimuth, number(elevation).filter(|v| v.abs() <= 90.0).ok_or(usage)?, false)
+            let elevation = number(elevation).filter(|v| v.abs() <= 90.0).ok_or(usage)?;
+            (format!("az{azimuth}-el{elevation}"), azimuth, elevation, false)
         }
         _ => return Err(usage.into()),
     };
-    Ok(Camera { azimuth, elevation, orthographic, width: 1200, height: 900 })
+    Ok((label, Camera { azimuth, elevation, orthographic, width: 1200, height: 900 }))
 }
 
-/// 渲染当前目标：没给相机就报告诊断和尺寸，给了就截图、存进项目的 `.innotitan` 并打开。
-pub async fn render(runtime: &Runtime, root: &Path, target: &str, camera: Option<Camera>) -> Result<String, String> {
+/// 渲染当前目标：没给相机就报告诊断和尺寸，给了就截图、存进项目并打开。`shot` 是截图的名称和相机。
+pub async fn render(runtime: &Runtime, root: &Path, target: &str, shot: Option<(String, Camera)>) -> Result<String, String> {
     let project = Project::open(root).map_err(|e| e.to_string())?;
     let overrides = HashMap::new();
     let input = RenderInput { project: &project, target, overrides: &overrides };
@@ -102,7 +108,7 @@ pub async fn render(runtime: &Runtime, root: &Path, target: &str, camera: Option
     if result.errors().next().is_some() {
         return Err(format_diagnostics(&result.diagnostics));
     }
-    let Some(mut camera) = camera else {
+    let Some((mut label, mut camera)) = shot else {
         let report = match result.view {
             View::ThreeD => mesh::format_report(&mesh::analyze_off(&result.output)?),
             View::TwoD => "2D 图形，编译通过".to_string(),
@@ -111,14 +117,45 @@ pub async fn render(runtime: &Runtime, root: &Path, target: &str, camera: Option
         return Ok(format!("{diagnostics}\n{report}").trim().to_string());
     };
     if result.view == View::TwoD {
+        label = "2d".into();
         camera = Camera { azimuth: 0.0, elevation: 90.0, orthographic: true, ..camera };
     }
     let shot = renderer.snapshot(&input, camera, None).await?;
-    let path = project.root().join(".innotitan").join("shot.png");
-    std::fs::create_dir_all(path.parent().unwrap_or(root)).map_err(|e| e.to_string())?;
-    std::fs::write(&path, shot.png).map_err(|e| format!("写入 {} 失败：{e}", path.display()))?;
-    open(&path);
-    Ok(format!("截图：{}", path.display()))
+    let path = project.save_screenshot(&label, &shot.png).map_err(|e| format!("保存截图失败：{e}"))?;
+    open(&project.root().join(&path));
+    Ok(format!("截图：{path}"))
+}
+
+/// 参数改动写进文件，`shot` 时再截一张图。先用新内容编译，有错误就不写。
+pub async fn set_params(runtime: &Runtime, root: &Path, change: Change, shot: bool) -> Result<String, String> {
+    let Change { file, before, after, summary } = change;
+    let project = Project::open(root).map_err(|e| e.to_string())?;
+    let overrides = HashMap::from([(file.clone(), after.clone())]);
+    let input = RenderInput { project: &project, target: &file, overrides: &overrides };
+    let result = runtime.renderer().check(&input).await.map_err(|e| e.to_string())?;
+    if result.errors().next().is_some() {
+        return Err(format!("这样改编译不过，文件没有改动：\n{}", format_diagnostics(&result.diagnostics)));
+    }
+    if project.read_file(&file).as_deref() != Some(before.as_str()) {
+        return Err(format!("{file} 刚被改过，参数没有写进去，请重新打开 /params"));
+    }
+    project.write_file(&file, &after).map_err(|e| e.to_string())?;
+    let mut lines = summary;
+    if !result.diagnostics.is_empty() {
+        lines.push(format_diagnostics(&result.diagnostics));
+    }
+    if result.view == View::ThreeD
+        && let Ok(report) = mesh::analyze_off(&result.output)
+    {
+        let report = mesh::format_report(&report);
+        lines.extend(report.lines().filter(|line| line.starts_with("Bounding box:")).map(str::to_string));
+    }
+    if shot {
+        // 参数已经改好了，截图失败只提一句。
+        let shot = render(runtime, root, &file, Some(camera("")?)).await;
+        lines.push(shot.unwrap_or_else(|error| format!("参数已改好，但截图失败：{error}")));
+    }
+    Ok(lines.join("\n"))
 }
 
 /// 用系统默认的看图程序打开；打不开（例如远程登录）就算了，路径已经显示出来。
@@ -149,8 +186,9 @@ mod tests {
 
     #[test]
     fn parses_shot_angles() {
-        assert!(camera("front").unwrap().orthographic);
-        let custom = camera("-30 20").unwrap();
+        assert!(camera("front").unwrap().1.orthographic);
+        let (label, custom) = camera("-30 20").unwrap();
+        assert_eq!(label, "az-30-el20");
         assert_eq!((custom.azimuth, custom.elevation, custom.orthographic), (-30.0, 20.0, false));
         for bad in ["side", "30 120", "1 2 3"] {
             assert!(camera(bad).is_err(), "{bad}");

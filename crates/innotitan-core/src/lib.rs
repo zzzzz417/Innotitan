@@ -6,6 +6,7 @@ pub mod agent;
 pub mod anthropic;
 pub mod auth;
 pub mod config;
+pub mod customizer;
 pub mod edit;
 pub mod history;
 pub mod limits;

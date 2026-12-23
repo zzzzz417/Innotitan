@@ -39,10 +39,13 @@ innotitan app-server                               # JSON-RPC 服务，供桌面
 ### 交互界面
 
 占满整个终端：上面是对话记录，用滚轮、PgUp / PgDn 或 Shift+↑↓ 翻看，输入框固定在底部；退出后终端原来的内容还在。
-滚轮被界面接管，要选中文字复制时按住 Option（iTerm2）、Fn（macOS 自带终端）或 Shift（多数其他终端）再拖动。改代码时显示增删的行，模型提问时用方向键或数字选。
+滚轮被界面接管，要选中文字复制时按住 Option（iTerm2）、Fn（macOS 自带终端）或 Shift（多数其他终端）再拖动。改代码时显示增删的行，模型提问时用方向键或数字选，
+← 回上一题修改；一次问几道题时，提交前会先列出回答供核对。
 
 - **命令**：`/model` 换模型，`/new` 新对话，`/resume` 接着以前的会话，`/image` 附参考图（也可以把图片拖进来），
-  `/render` 看诊断和尺寸，`/shot [front | 方位角 仰角]` 截图并打开（存在 `<项目>/.innotitan/shot.png`），
+  `/params` 调模型的尺寸、选项和开关（同桌面端的参数面板，`/params width=80` 直接改；
+  编译通过才写进文件，写完截图并打开），`/paramsWithoutShot` 同上但不截图，
+  `/render` 看诊断和尺寸，`/shot [front | 方位角 仰角]` 截图并打开（这两个在后台跑，AI 干活时也能用），
   `/target` 换渲染目标，`/help`，`/quit`。
 - **粘贴**：Ctrl+V（Windows 用 Alt+V）粘贴剪贴板里的图片，也可以是在访达里复制的图片文件；超过 8 行或 800 字的文字
   折叠成 `[粘贴 #1，120 行]`，发送时换回全文。远程登录时读到的是远程机器的剪贴板，图片请用 `/image`。
@@ -146,7 +149,7 @@ printf '%s\n' \
   命令行可以直接写列表里没有的模型 ID。
 - 可选：`maxTokens`（默认 64000）、`effort`（`low` 到 `max`，不写用模型默认）、`thinking` 和 `images`
   （要不要自适应思考、能不能看图；不写时按模型列表里的能力，对所有模型生效）。
-- 没有联网搜索。系统提示词用内置的 `core/system_prompt.md`（取自 CAD 仓库的默认版），不含后台改过的内容。
+- 没有联网搜索。系统提示词用内置的 `core/system_prompt.md`（由 CAD 仓库的默认版改写），不含后台改过的内容。
 - 旧版文件里的 `origin`、`tokenSource`、`session` 和 `anthropic.model` 不再使用，留着也不影响。
 
 `settings.json` 只有一项，不写时自动找：
@@ -156,6 +159,8 @@ printf '%s\n' \
 ```
 
 项目目录没有 `.scad` 文件时会创建带起始代码的 `main.scad`。渲染目标记在 `<项目>/.innotitan/project.json`。
+截图存在 `<项目>/.innotitan/screenshots/`，如 `0003-front.png`：AI 自己截的（单张、三视图、剖面）和 `/shot` 截的都在这里，
+内容一样的不重复存，不进 git，也不会自动清理。
 
 ### 渲染引擎
 

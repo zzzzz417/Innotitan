@@ -21,6 +21,7 @@ use common::{Reply, answer, call, start_model, texts, tool_output};
 const CTRL_C: &str = "\x03";
 const ESC: &str = "\x1b";
 const DOWN: &str = "\x1b[B";
+const RIGHT: &str = "\x1b[C";
 const PAGE_DOWN: &str = "\x1b[6~";
 const WHEEL_UP: &str = "\x1b[<64;5;5M";
 
@@ -160,8 +161,9 @@ async fn edits_a_model_and_resumes_the_session() {
     terminal.say("/render");
     terminal.see("Bounding box: 9 × 9 × 9");
     terminal.say("/shot 30 20");
-    terminal.see("shot.png");
-    assert!(std::fs::read(dir.path().join("project/.innotitan/shot.png")).unwrap().starts_with(b"\x89PNG"));
+    let shot = ".innotitan/screenshots/0001-az30-el20.png";
+    terminal.see(shot);
+    assert!(std::fs::read(dir.path().join("project").join(shot)).unwrap().starts_with(b"\x89PNG"));
     let screen = terminal.quit();
     assert!(screen.contains("继续这段对话：innotitan --resume"), "{screen}");
     // 全屏界面收起来了，终端原来的内容还在。
@@ -212,6 +214,124 @@ async fn answers_questions_and_interrupts() {
     assert_eq!(requests.len(), 4);
     assert_eq!(requests[0].body["model"], "blind-model");
     assert!(tool_output(&requests[1].body, "ask_1").contains("80×50"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn goes_back_to_change_answers() {
+    let ask = |header: &str, question: &str| {
+        json!({"header": header, "question": question, "options": [{"label": "甲", "recommended": true}, {"label": "乙"}]})
+    };
+    let input = json!({"questions": [ask("尺寸", "多大？"), ask("固定", "怎么固定？")]});
+    let (dir, requests) = setup(vec![call("ask_1", "ask_user", input), answer("明白。")]).await;
+    let terminal = Terminal::start(dir.path(), &[]);
+    terminal.see("描述想做的模型");
+    terminal.say("做个盒子");
+    terminal.see("多大？");
+    terminal.send("1");
+    terminal.see("怎么固定？");
+
+    // 回上一题，之前的选择还在；改成自己填。
+    terminal.send("\x1b[D");
+    let screen = terminal.see("多大？");
+    assert!(screen.contains("› 1. 甲（推荐） ✓"), "{screen}");
+    terminal.send("3");
+    terminal.see("Esc 返回选项");
+    terminal.send("90");
+    terminal.see("自己填：90");
+    terminal.send("\r");
+    terminal.see("怎么固定？");
+    terminal.send("2");
+
+    // 核对页里再改一次，填过的内容接着改。
+    let screen = terminal.see("核对回答");
+    assert!(screen.contains("1. 尺寸：90") && screen.contains("2. 固定：乙") && screen.contains("› 3. 提交"), "{screen}");
+    terminal.send("1");
+    terminal.see("多大？");
+    terminal.send("\r");
+    terminal.see("自己填 ✓：90");
+    terminal.send("×50\r");
+    terminal.see("1. 尺寸：90×50");
+    terminal.send("\r");
+    terminal.see("明白。");
+    terminal.quit();
+
+    let output = tool_output(&requests.lock().unwrap()[1].body, "ask_1");
+    assert!(output.contains("90×50") && output.contains("乙"), "{output}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn adjusts_model_parameters() {
+    let (dir, requests) = setup(vec![answer("好。")]).await;
+    let model = dir.path().join("project/main.scad");
+    let source = "/* [尺寸] */\n// @studio {\"label\":\"宽度\",\"unit\":\"mm\"}\nwidth = 60; // [40:5:120]\n\
+        /* [外观] */\nstyle = \"round\"; // [round:圆角, square:直角, bevel:倒角]\nlid = true;\ncube(width);\n";
+    std::fs::write(&model, source).unwrap();
+    let terminal = Terminal::start(dir.path(), &[]);
+    terminal.see("描述想做的模型");
+
+    terminal.say("/params");
+    let screen = terminal.see("Enter 应用并截图");
+    for text in ["尺寸", "› 宽度 width", "60 mm  40 – 120", "圆角 / 直角 / 倒角", "lid", "开"] {
+        assert!(screen.contains(text), "缺少 {text}：\n{screen}");
+    }
+    terminal.send(RIGHT);
+    terminal.see("60 mm → 65 mm");
+    // 超出范围不收，改好再确定。
+    terminal.send("200\r");
+    terminal.see("width 要在 40 到 120 之间");
+    terminal.send("\x7f\x7f\x7f80\r");
+    terminal.see("60 mm → 80 mm");
+    terminal.send(DOWN);
+    terminal.see("› style");
+    terminal.send(RIGHT);
+    terminal.see("圆角 → 直角");
+    terminal.send(DOWN);
+    terminal.send(" ");
+    terminal.see("开 → 关");
+    assert_eq!(std::fs::read_to_string(&model).unwrap(), source, "确定之前不写文件");
+    terminal.send("\r");
+    let shot = ".innotitan/screenshots/0001-isometric.png";
+    let screen = terminal.see(shot);
+    assert!(dir.path().join("project").join(shot).is_file());
+    assert!(screen.contains("Bounding box: 9 × 9 × 9") && screen.contains("宽度 width：60 mm → 80 mm") && screen.contains("lid：开 → 关"), "{screen}");
+    let expected = source.replace("= 60", "= 80").replace("\"round\"", "\"square\"").replace("= true", "= false");
+    assert_eq!(std::fs::read_to_string(&model).unwrap(), expected);
+
+    // 直接改，不截图；不合适的值不写。
+    std::fs::remove_dir_all(dir.path().join("project/.innotitan")).unwrap();
+    terminal.say("/paramsWithoutShot width=100 style=bevel");
+    terminal.see("80 mm → 100 mm");
+    assert!(!dir.path().join("project/.innotitan/screenshots").exists());
+    terminal.say("/params depth=5");
+    terminal.see("不认识 depth=5");
+    let expected = expected.replace("= 80", "= 100").replace("square\"", "bevel\"");
+    assert_eq!(std::fs::read_to_string(&model).unwrap(), expected);
+
+    // 模型下一轮看到的是新值。
+    terminal.say("继续");
+    terminal.see("好。");
+    terminal.quit();
+    assert!(texts(&requests.lock().unwrap()[0].body).iter().any(|text| text.contains("width = 100;")));
+}
+
+/// 一轮进行中也能截图；模型自己截的图同样存在项目里。
+#[tokio::test(flavor = "multi_thread")]
+async fn takes_screenshots_while_a_turn_runs() {
+    let shot = call("shot_1", "get_preview_screenshot", json!({"view": "top"}));
+    // 第一次请求失败，等重试的时候这一轮还在进行。
+    let (dir, requests) = setup(vec![Reply::Status(529, "{}"), shot, answer("看过了。")]).await;
+    let terminal = Terminal::start(dir.path(), &[]);
+    terminal.see("描述想做的模型");
+    terminal.say("看看顶面");
+    terminal.see("次重试");
+    terminal.say("/shot front");
+    terminal.say("/shot left");
+    let screen = terminal.wait("两张截图", |screen| screen.contains("-front.png") && screen.contains("-left.png"));
+    assert!(!screen.contains("看过了。") && screen.contains("Esc 中断"), "{screen}");
+    let screen = terminal.see("看过了。");
+    assert!(screen.contains("● 截图 top") && screen.contains(".innotitan/screenshots/0003-top.png"), "{screen}");
+    terminal.quit();
+    assert!(tool_output(&requests.lock().unwrap()[2].body, "shot_1").contains("0003-top.png"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

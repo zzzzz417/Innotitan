@@ -2,7 +2,7 @@
 
 use crossterm::style::{Color, ContentStyle, Stylize};
 use innotitan_core::protocol::{AskAnswer, AskQuestion, Item, ToolCallStatus, Usage};
-use innotitan_core::tools::ask_user;
+use innotitan_core::tools::{ask_user, vision};
 use serde_json::Value;
 
 use super::text::{Line, bold, colored, dim, plain, styled, wrap};
@@ -57,16 +57,20 @@ fn tokens(count: u64) -> String {
     if count < 1000 { count.to_string() } else { format!("{:.1}k", count as f64 / 1000.0) }
 }
 
+pub fn answer_text<'a>(question: &'a AskQuestion, answer: &'a AskAnswer) -> &'a str {
+    match answer {
+        AskAnswer::Option { index } => question.options.get(*index).map_or("", |o| o.label.as_str()),
+        AskAnswer::Custom { text } => text,
+        AskAnswer::Skipped => "（跳过，用推荐项）",
+    }
+}
+
 pub fn answers(questions: &[AskQuestion], answers: &[AskAnswer], width: usize) -> Vec<Line> {
     questions
         .iter()
         .zip(answers)
         .flat_map(|(question, answer)| {
-            let answer = match answer {
-                AskAnswer::Option { index } => question.options.get(*index).map_or("", |o| o.label.as_str()),
-                AskAnswer::Custom { text } => text,
-                AskAnswer::Skipped => "（跳过，用推荐项）",
-            };
+            let answer = answer_text(question, answer);
             wrap(&vec![colored("? ", Color::Cyan), plain(format!("{}：", question.header)), bold(answer)], width, 2)
         })
         .collect()
@@ -128,6 +132,10 @@ pub fn tool(item: &Item, width: usize) -> Vec<Line> {
         "replace_file" | "create_file" => {
             let content = value["new_content"].as_str().or(value["content"].as_str()).unwrap_or("");
             out.push(vec![dim(format!("  {} 行", content.lines().count()))]);
+        }
+        _ if vision::NAMES.contains(&name.as_str()) && output.contains(vision::SAVED_TO) => {
+            let path = output.rsplit_once(vision::SAVED_TO).map_or("", |(_, path)| path);
+            out.extend(wrap(&vec![dim(format!("  {path}"))], width, 2));
         }
         _ => {
             if let Some(first) = lines.first() {

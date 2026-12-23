@@ -1,6 +1,6 @@
 //! 本地项目目录：文件读写、渲染目标。
 //!
-//! 渲染目标存在 `<项目>/.innotitan/project.json`。以 `.` 开头的文件和目录不算项目文件。
+//! 渲染目标存在 `<项目>/.innotitan/project.json`，截图存在 `<项目>/.innotitan/screenshots/`。以 `.` 开头的文件和目录不算项目文件。
 
 use std::path::{Component, Path, PathBuf};
 
@@ -17,6 +17,7 @@ const LEGACY_DEFAULT_OPENSCAD_CODE: &str = "// Type your OpenSCAD code here\ncub
 
 const STATE_DIR: &str = ".innotitan";
 const STATE_FILE: &str = "project.json";
+const SCREENSHOTS_DIR: &str = "screenshots";
 const MAX_FILES: usize = 5000;
 
 /// 文件是否还是可丢弃的起始代码（空白和换行差异不算改动）。
@@ -113,6 +114,45 @@ impl Project {
         let text = serde_json::to_string_pretty(&state).map_err(std::io::Error::other)?;
         std::fs::write(dir.join(STATE_FILE), text + "\n")?;
         Ok(())
+    }
+
+    /// 存一张截图到 `.innotitan/screenshots/<序号>-<名称>.png`，返回相对路径。
+    /// 同名称、同内容的已经有了就用原来那张：反复截没变的模型不会越积越多，路径也不变。
+    pub fn save_screenshot(&self, label: &str, png: &[u8]) -> std::io::Result<String> {
+        let dir = self.root.join(STATE_DIR).join(SCREENSHOTS_DIR);
+        std::fs::create_dir_all(&dir)?;
+        // 截图不该进用户的 git 仓库。
+        let ignore = dir.join(".gitignore");
+        if !ignore.exists() {
+            std::fs::write(&ignore, "*\n")?;
+        }
+        let relative = |name: &str| format!("{STATE_DIR}/{SCREENSHOTS_DIR}/{name}");
+        let mut last = 0;
+        for entry in std::fs::read_dir(&dir)?.flatten() {
+            let Ok(name) = entry.file_name().into_string() else { continue };
+            let Some((number, rest)) = name.split_once('-') else { continue };
+            let Ok(number) = number.parse::<u32>() else { continue };
+            last = last.max(number);
+            if rest.strip_suffix(".png") == Some(label)
+                && entry.metadata().is_ok_and(|meta| meta.len() == png.len() as u64)
+                && std::fs::read(entry.path()).is_ok_and(|saved| saved == png)
+            {
+                return Ok(relative(&name));
+            }
+        }
+        // 几张同时存时序号可能撞上，换下一个。
+        loop {
+            last += 1;
+            let name = format!("{last:04}-{label}.png");
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(&name)) {
+                Ok(mut file) => {
+                    std::io::Write::write_all(&mut file, png)?;
+                    return Ok(relative(&name));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
     }
 
     /// 所有项目文件的相对路径，`/` 分隔，按字母排序。
@@ -247,6 +287,19 @@ pub fn normalize_path(path: &str) -> Result<String, ProjectError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_screenshots_and_reuses_identical_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = Project::open(dir.path()).unwrap();
+        let first = project.save_screenshot("front", b"one").unwrap();
+        assert_eq!(first, ".innotitan/screenshots/0001-front.png");
+        assert_eq!(project.save_screenshot("front", b"two").unwrap(), ".innotitan/screenshots/0002-front.png");
+        assert_eq!(project.save_screenshot("front", b"one").unwrap(), first);
+        assert_eq!(project.save_screenshot("top", b"one").unwrap(), ".innotitan/screenshots/0003-top.png");
+        assert_eq!(std::fs::read(dir.path().join(first)).unwrap(), b"one");
+        assert_eq!(project.list_files(), ["main.scad"], "截图不算项目文件");
+    }
 
     #[test]
     fn normalizes_and_rejects_paths() {

@@ -35,7 +35,7 @@ fn parser() -> Parser {
     parser
 }
 
-fn parse(source: &str) -> Option<Tree> {
+pub(crate) fn parse(source: &str) -> Option<Tree> {
     parser().parse(source, None)
 }
 

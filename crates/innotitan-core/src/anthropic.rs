@@ -1,7 +1,7 @@
 //! Anthropic Messages 协议（`POST /v1/messages`）：内核唯一的模型通道。
 //!
 //! 内核其他部分只认 [`ModelRequest`] 和 [`crate::model::StepResult`]，这里在收发时转换。
-//! 系统提示词内置在 `system_prompt.md`（取自 CAD 仓库的 `defaultSystemPrompt.ts`）。
+//! 系统提示词内置在 `system_prompt.md`（由 CAD 仓库的 `defaultSystemPrompt.ts` 改写）。
 //!
 //! `baseUrl` 可能是第三方兼容网关，所以只用协议里最基本的字段，不带 beta 头。
 
@@ -569,7 +569,7 @@ mod tests {
         assert_eq!(body["tool_choice"], json!({"type": "auto"}));
         assert_eq!(body["tools"][0]["input_schema"], json!({"type": "object"}));
         let system = field(&body["system"][0], "text");
-        assert!(system.starts_with("## OpenSCAD Code Generator") && system.ends_with("本轮说明"));
+        assert!(system.starts_with(SYSTEM_PROMPT.trim_end()) && system.ends_with("本轮说明"));
 
         let stripped = direct().body(&ModelInfo::unknown("m"), &request(input), false);
         assert_eq!(stripped["messages"][1]["content"][0]["type"], "tool_use");
