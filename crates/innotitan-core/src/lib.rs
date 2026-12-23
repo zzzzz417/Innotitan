@@ -22,4 +22,8 @@ pub mod session;
 pub mod sse;
 pub mod tools;
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const VERSION: &str = match option_env!("INNOTITAN_VERSION") {
+    // 发版时由 release.yml 设成 tag 的版本号。
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};

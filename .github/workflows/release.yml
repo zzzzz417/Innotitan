@@ -1,4 +1,4 @@
-# 推送 v 开头的 tag（如 v0.1.0）时，编译 macOS、Windows、Linux 的命令行内核和桌面端安装包，
+# 推送 v 开头的 tag（如 v0.1.0）时，编译 macOS、Windows、Linux 的命令行（x64 和 ARM64）和桌面端安装包，
 # 发布到 GitHub Release。也可以在 Actions 页面手动运行：只编译，安装包在这次运行的 artifacts 里，不发布。
 #
 # 桌面端用到的仓库设置（都可以不设）：
@@ -21,29 +21,48 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
-    name: 编译 ${{ matrix.target }}
+  cli:
+    name: 命令行 ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    # 标了 optional 的平台编译失败不影响发布，只是这次没有它的包。
+    continue-on-error: ${{ matrix.optional || false }}
     strategy:
       fail-fast: false
       matrix:
         include:
           # macOS：Apple 芯片原生编译，Intel 版在同一台机器上交叉编译（不能跑测试）。
-          - os: macos-latest
+          - name: macos-arm64
+            os: macos-latest
             target: aarch64-apple-darwin
-            test: true
-          - os: macos-latest
+            native: true
+          - name: macos-x64
+            os: macos-latest
             target: x86_64-apple-darwin
-            test: false
           # Linux：musl 静态链接，不依赖发行版的 glibc 版本。
-          - os: ubuntu-latest
+          - name: linux-x64
+            os: ubuntu-latest
             target: x86_64-unknown-linux-musl
-            test: true
-          - os: windows-latest
+            native: true
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            native: true
+          - name: windows-x64
+            os: windows-latest
             target: x86_64-pc-windows-msvc
-            test: true
+            native: true
+          - name: windows-arm64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            native: true
+            optional: true
     steps:
       - uses: actions/checkout@v5
+
+      - name: 版本号跟 tag 走
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: echo "INNOTITAN_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
 
       - name: 安装 Rust
         uses: dtolnay/rust-toolchain@stable
@@ -59,30 +78,40 @@ jobs:
           key: ${{ matrix.target }}
 
       - name: 测试
-        if: matrix.test
+        if: matrix.native
         run: cargo test --workspace --locked --target ${{ matrix.target }}
 
       - name: 编译
         run: cargo build --release --locked -p innotitan-cli --target ${{ matrix.target }}
 
+      - name: 试运行
+        if: matrix.native
+        shell: bash
+        run: |
+          out="$("target/${{ matrix.target }}/release/innotitan" --version)"
+          echo "$out"
+          [[ -z "$INNOTITAN_VERSION" || "$out" == *"$INNOTITAN_VERSION"* ]]
+
       - name: 打包
         shell: bash
         run: |
-          name="innotitan-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          # 手动运行时没有版本号，用提交号（分支名里可能有斜杠）。
+          name="innotitan-cli-${INNOTITAN_VERSION:-${GITHUB_SHA::7}}-${{ matrix.name }}"
+          bin="target/${{ matrix.target }}/release"
           mkdir -p "dist/$name"
           cp README.md "dist/$name/"
           if [[ "${{ matrix.target }}" == *windows* ]]; then
-            cp "target/${{ matrix.target }}/release/innotitan.exe" "dist/$name/"
-            (cd dist && 7z a "$name.zip" "$name" > /dev/null)
+            cp "$bin/innotitan.exe" "dist/$name/"
+            (cd dist && powershell -NoProfile -Command "Compress-Archive -Path '$name' -DestinationPath '$name.zip'")
           else
-            cp "target/${{ matrix.target }}/release/innotitan" "dist/$name/"
+            cp "$bin/innotitan" "dist/$name/"
             tar -czf "dist/$name.tar.gz" -C dist "$name"
           fi
           rm -rf "dist/$name"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: innotitan-${{ matrix.target }}
+          name: cli-${{ matrix.name }}
           path: dist/*
           if-no-files-found: error
 
@@ -113,6 +142,11 @@ jobs:
             builder: --linux --x64
     steps:
       - uses: actions/checkout@v5
+
+      - name: 版本号跟 tag 走
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: echo "INNOTITAN_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
 
       - name: 安装 Rust
         uses: dtolnay/rust-toolchain@stable
@@ -192,7 +226,7 @@ jobs:
 
   release:
     name: 发布
-    needs: [build, desktop]
+    needs: [cli, desktop]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:

@@ -2,3 +2,5 @@
 [env]
 TS_RS_EXPORT_DIR = { value = "bindings", relative = true }
 TS_RS_LARGE_INT = "number"
+# tree-sitter 的 C 代码在 ARM 上默认调用 GCC 的外置原子操作函数，musl 静态链接时找不到它们。
+CFLAGS_aarch64_unknown_linux_musl = "-mno-outline-atomics"
