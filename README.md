@@ -18,7 +18,10 @@ bindings/              由协议类型生成的 TypeScript 类型
 
 需要本机 OpenSCAD（PATH 里的 `openscad`、`/Applications/OpenSCAD.app`，或用 `OPENSCAD_BIN` / 配置 `openscadPath` 指定）。
 
+在项目目录里直接运行 `innotitan`，进入交互界面（见下文[交互界面](#交互界面)）。脚本里用 `exec`：
+
 ```bash
+innotitan                                          # 交互界面；-C 指定项目，-m 选模型，--resume 接着上次的会话
 innotitan config                                   # 查看生效的配置
 innotitan models                                   # 列出能选的模型
 innotitan exec -C ./demo "做一个 20mm 的立方体"
@@ -32,6 +35,21 @@ innotitan app-server                               # JSON-RPC 服务，供桌面
 ```
 
 开发时用 `cargo run -p innotitan-cli -- <命令>`，或 `cargo build` 后用 `target/debug/innotitan`。
+
+### 交互界面
+
+占满整个终端：上面是对话记录，用滚轮、PgUp / PgDn 或 Shift+↑↓ 翻看，输入框固定在底部；退出后终端原来的内容还在。
+滚轮被界面接管，要选中文字复制时按住 Option（iTerm2）、Fn（macOS 自带终端）或 Shift（多数其他终端）再拖动。改代码时显示增删的行，模型提问时用方向键或数字选。
+
+- **命令**：`/model` 换模型，`/new` 新对话，`/resume` 接着以前的会话，`/image` 附参考图（也可以把图片拖进来），
+  `/render` 看诊断和尺寸，`/shot [front | 方位角 仰角]` 截图并打开（存在 `<项目>/.innotitan/shot.png`），
+  `/target` 换渲染目标，`/help`，`/quit`。
+- **粘贴**：Ctrl+V（Windows 用 Alt+V）粘贴剪贴板里的图片，也可以是在访达里复制的图片文件；超过 8 行或 800 字的文字
+  折叠成 `[粘贴 #1，120 行]`，发送时换回全文。远程登录时读到的是远程机器的剪贴板，图片请用 `/image`。
+- **按键**：Enter 发送，一轮进行中时排队；Ctrl+J 或 Shift+Enter 换行；Esc 中断；↑↓ 翻历史；`@` 补全文件名；
+  Ctrl+C 清空输入或中断，连按两次退出。
+
+没用 `-C`、当前目录又没有 `.scad` 时，会先问要不要在这里新建。
 
 ### 会话和上下文
 
@@ -175,6 +193,7 @@ printf '%s\n' \
 | `render/raster.rs`、`render/off.rs` | 内置的网格截图：打光、描边、半透明、剖切；OFF 解析 | `offscreenRenderer.ts` |
 | `render/openscad/` | OpenSCAD 引擎：调系统程序、解析错误输出、截图场景 | `render.rs`、`renderService.ts` |
 | `core/render.rs` | 选用引擎、结果缓存、2D 回退、剖切计算 | `renderService.ts` |
+| `cli/tui/` | 交互界面：`app.rs` 状态和按键，`screen.rs` 终端输出，其余是排版、输入框和命令 | — |
 | `core/mesh.rs` | OFF 网格几何分析 | `utils/meshAnalysis.ts` |
 | `core/models.rs` | 模型列表、默认模型 | `aiTierCatalog.ts` |
 | `core/limits.rs` | 一轮的步数和工具预算 | `aiToolBudget.ts` |

@@ -127,6 +127,11 @@ impl ModelCatalog {
         models
     }
 
+    /// 没取到过列表，正在用内置的。
+    pub fn is_builtin(&self) -> bool {
+        self.cached.read().is_ok_and(|c| c.as_ref().is_some_and(|c| !c.fetched))
+    }
+
     /// 按 ID 找；列表里没有的也能用（网关可能不列全），能力按都支持算。
     pub fn find(&self, id: &str) -> ModelInfo {
         self.cached
