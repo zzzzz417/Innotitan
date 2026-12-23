@@ -426,7 +426,8 @@ async fn step_export_and_reference_images_go_through_the_client() {
     server.shutdown().await;
 }
 
-/// 协议版本不一致时 initialize 报错；同一个项目里一个对话在跑时，另一个对话开不了新的一轮。
+/// 协议版本不一致时 initialize 报错；同一个项目里一个对话在跑时，改同一个入口文件的对话开不了新的一轮，
+/// 改别的入口文件的对话照常跑。
 #[tokio::test]
 async fn protocol_version_and_one_turn_per_project() {
     let dir = tempfile::tempdir().unwrap();
@@ -434,7 +435,7 @@ async fn protocol_version_and_one_turn_per_project() {
     let project = dir.path().join("project");
     let other_project = dir.path().join("other");
     let openscad = fake_openscad(dir.path());
-    let (base, _) = start_backend(vec![tiers(), ask_call("call_1"), answer("m0", "你好。"), answer("m1", "好。")]).await;
+    let (base, _) = start_backend(vec![tiers(), ask_call("call_1"), answer("m0", "你好。"), answer("m2", "好的。"), answer("m1", "好。")]).await;
 
     let mut server = Server::start(&home, &base, &openscad);
     let id = server.send("initialize", json!({"protocolVersion": 999})).await;
@@ -446,6 +447,9 @@ async fn protocol_version_and_one_turn_per_project() {
     let first = server.call("thread/start", json!({"projectRoot": project})).await["thread"]["threadId"].clone();
     let second = server.call("thread/start", json!({"projectRoot": project})).await["thread"]["threadId"].clone();
     let elsewhere = server.call("thread/start", json!({"projectRoot": other_project})).await["thread"]["threadId"].clone();
+    let lid = server.call("thread/start", json!({"projectRoot": project, "renderTarget": "lid.scad"})).await["thread"]
+        ["threadId"]
+        .clone();
 
     // 第一个对话停在提问上。
     server.call("turn/start", json!({"threadId": first, "text": "做个盒子"})).await;
@@ -460,6 +464,11 @@ async fn protocol_version_and_one_turn_per_project() {
     let notes = server.until_turn_ends().await;
     assert_eq!(notes.last().unwrap()["method"], "turn/completed", "{notes:?}");
     assert_eq!(notes.last().unwrap()["params"]["threadId"], elsewhere);
+    // 同一个目录里的另一个入口文件也不受影响。
+    server.call("turn/start", json!({"threadId": lid, "text": "做个盖子"})).await;
+    let notes = server.until_turn_ends().await;
+    assert_eq!(notes.last().unwrap()["method"], "turn/completed", "{notes:?}");
+    assert_eq!(notes.last().unwrap()["params"]["threadId"], lid);
 
     server.reply(&request["id"], json!({"answers": [{"kind": "option", "index": 0}]})).await;
     let notes = server.until_turn_ends().await;

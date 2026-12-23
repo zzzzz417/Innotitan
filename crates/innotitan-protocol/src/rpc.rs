@@ -24,8 +24,9 @@
 //! | `project/files/write` | [`ProjectFileWriteParams`] | [`ProjectFileWriteResult`] |
 //! | `modeling/report` | [`ModelingReportParams`] | [`ModelingReportResult`] |
 //!
-//! 一个对话同时只能有一轮在跑；同一个项目目录里也只能有一个对话在跑（它们改的是同一批文件），
-//! 否则 `turn/start` 报 `PROJECT_BUSY`。不同项目的对话可以并行。
+//! 一个对话同时只能有一轮在跑；同一个项目目录里渲染目标相同的对话也只能有一个在跑（它们改的是
+//! 同一个文件），否则 `turn/start` 报 `PROJECT_BUSY`。没有渲染目标的对话占住整个目录。
+//! 不同项目、或同一目录里不同入口文件的对话可以并行。
 //!
 //! `initialize` 带上 `protocolVersion`，版本不一致时报 `PROTOCOL_MISMATCH`，客户端据此提示升级。
 //!
@@ -51,7 +52,8 @@
 //! 同一时间只有一次登录，再次 start 会取消上一次。
 //!
 //! 项目文件按对话访问（`threadId` 决定项目目录）。读返回 `revision`，写时带上 `expectedRevision`，
-//! 文件在这之间被改过就报 `FILE_CONFLICT`。项目里有一轮在跑时写会报 `PROJECT_BUSY`。模型改了文件、
+//! 文件在这之间被改过就报 `FILE_CONFLICT`。正在跑的一轮可能改到这个文件时（渲染目标就是它，
+//! 或那段对话没有渲染目标）写会报 `PROJECT_BUSY`。模型改了文件、
 //! 或客户端写了文件后，服务端推 `project/filesChanged`；目录外部（别的编辑器）的修改不推。
 //!
 //! 声明了 `capabilities.render` 时，所有 OpenSCAD 渲染和截图都交给客户端（桌面端用它自带的

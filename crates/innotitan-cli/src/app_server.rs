@@ -59,7 +59,7 @@ use crate::common::{ApiArgs, load_config, runtime_with};
 
 /// 一个加载着的对话。`thread` 在一轮期间被那一轮的任务锁住；`running` 只在开始和结束时短暂锁。
 struct Slot {
-    /// 对话绑定的项目目录，不会变；同一个目录同时只跑一轮。
+    /// 对话绑定的项目目录，不会变。同一个目录里渲染目标相同（或有一方没有目标）的对话同时只跑一轮。
     project_root: std::path::PathBuf,
     /// 渲染目标，每轮结束后更新：一轮在跑时 `thread` 锁着，列文件时读这个。
     render_target: Mutex<Option<String>>,
@@ -733,19 +733,30 @@ impl Server {
         Ok((turn_id, job))
     }
 
-    /// 同一项目里正在跑一轮的另一个对话。
+    /// 同一项目里正在跑一轮、改的是同一个入口文件的另一个对话。
     fn busy_in_project(&self, slot: &Arc<Slot>) -> Option<String> {
-        self.running_in(&slot.project_root, Some(slot))
+        let target = slot.render_target.lock().ok().and_then(|t| t.clone());
+        self.running_in(&slot.project_root, target.as_deref(), Some(slot))
     }
 
-    /// 这个项目里正在跑一轮的对话（`except` 除外）。
-    fn running_in(&self, root: &Path, except: Option<&Arc<Slot>>) -> Option<String> {
+    /// 这个项目里正在跑一轮、可能改到 `target` 的对话（`except` 除外）。一个目录里放着几个
+    /// 互不相干的入口文件时（桌面端所有项目在同一个目录），各自的对话可以同时跑；`target`
+    /// 为 `None`，或跑着的对话没有渲染目标，就当作整个目录都可能被改。
+    fn running_in(&self, root: &Path, target: Option<&str>, except: Option<&Arc<Slot>>) -> Option<String> {
         let threads = self.threads.lock().ok()?;
         threads.iter().find_map(|(id, other)| {
-            let busy = !except.is_some_and(|s| Arc::ptr_eq(other, s))
-                && other.project_root == root
-                && other.running.lock().map(|r| r.is_some()).unwrap_or(false);
-            busy.then(|| id.clone())
+            if except.is_some_and(|s| Arc::ptr_eq(other, s)) || other.project_root != root {
+                return None;
+            }
+            if !other.running.lock().map(|r| r.is_some()).unwrap_or(false) {
+                return None;
+            }
+            let other_target = other.render_target.lock().ok().and_then(|t| t.clone());
+            let overlaps = match (target, other_target.as_deref()) {
+                (Some(a), Some(b)) => a == b,
+                _ => true,
+            };
+            overlaps.then(|| id.clone())
         })
     }
 
@@ -803,10 +814,10 @@ impl Server {
 
     fn file_write(&self, params: ProjectFileWriteParams) -> Handled {
         let slot = self.slot(&params.thread_id)?;
-        if let Some(other) = self.running_in(&slot.project_root, None) {
-            return Err(fail(error_code::PROJECT_BUSY, format!("对话 {other} 正在改这个项目，等这一轮结束再写")));
-        }
         let path = project::normalize_path(&params.path).map_err(|e| fail(error_code::INVALID_PARAMS, e.to_string()))?;
+        if let Some(other) = self.running_in(&slot.project_root, Some(&path), None) {
+            return Err(fail(error_code::PROJECT_BUSY, format!("对话 {other} 正在改 {path}，等这一轮结束再写")));
+        }
         if let Some(expected) = &params.expected_revision {
             let current = std::fs::read(slot.project_root.join(&path)).ok().map(|b| project::revision(&b));
             if current.as_deref() != Some(expected.as_str()) {
