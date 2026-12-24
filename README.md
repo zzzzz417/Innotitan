@@ -8,6 +8,7 @@ crates/
   innotitan-protocol   内核与客户端之间的协议类型（事件流、JSON-RPC）
   innotitan-render     编译渲染引擎的接口，以及 OpenSCAD 和内置引擎两个实现
   innotitan-export     把网格写成 GLB、3MF、STL、OBJ
+  innotitan-sim        静力仿真：强度、变形、会不会翻
   innotitan-scad       OpenSCAD 语言的 Rust 实现（内置引擎）
   innotitan-core       Agent 内核：模型调用、工具执行、渲染、上下文、会话
   innotitan-cli        命令行入口，二进制名 innotitan
@@ -50,6 +51,8 @@ innotitan exec -C ./demo --image ref.png "照着图做"  # 附参考图（可重
 innotitan sessions -C ./demo                       # 列出会话（--all 列全部）；sessions show <ID> 查看内容
 innotitan render -C ./demo                         # 只渲染，输出诊断和几何报告
 innotitan export -C ./demo -o demo.glb             # 导出；按扩展名认格式：glb、3mf、stl、obj
+innotitan sim -C ./demo                            # 静力仿真，按 main.sim.json 算强度和变形
+innotitan materials                                # 列出仿真能用的材料
 innotitan app-server                               # JSON-RPC 服务，供桌面端调用
 ```
 
@@ -65,7 +68,8 @@ innotitan app-server                               # JSON-RPC 服务，供桌面
   `/params` 调模型的尺寸、选项和开关（同桌面端的参数面板，`/params width=80` 直接改；
   编译通过才写进文件，写完截图并打开），`/paramsWithoutShot` 同上但不截图，
   `/render` 看诊断和尺寸，`/shot [front | 方位角 仰角]` 截图并打开，
-  `/export glb`（或 `3mf`、`stl`、`obj`）导出到项目目录（这三个在后台跑，AI 干活时也能用），
+  `/export glb`（或 `3mf`、`stl`、`obj`）导出到项目目录，`/sim` 静力仿真并打开彩图
+  （这四个在后台跑，AI 干活时也能用），
   `/target` 换渲染目标，`/help`，`/quit`。
 - **粘贴**：Ctrl+V（Windows 用 Alt+V）粘贴剪贴板里的图片，也可以是在访达里复制的图片文件；超过 8 行或 800 字的文字
   折叠成 `[粘贴 #1，120 行]`，发送时换回全文。远程登录时读到的是远程机器的剪贴板，图片请用 `/image`。
@@ -101,6 +105,7 @@ innotitan app-server                               # JSON-RPC 服务，供桌面
 - `analyze_reference_images`、`compare_reference_to_render`：本轮有参考图时提供（新附的，或设计状态
   `reference-reconstruction` 还在用的，最多 4 张）。都在独立请求里看图，用 JSON Schema 要结构化输出；
   控制器先强制分析，每次改几何后强制对比。
+- `simulate`、`list_materials`：静力仿真和材料库，见 [docs/simulation.md](docs/simulation.md)。
 - `validate_step_export`：可编辑 STEP 重建校验，交给宿主做（复用 Web 端的导出代码），只有 app-server
   客户端声明能做时提供；`exec` 没有。
 
@@ -200,6 +205,11 @@ printf '%s\n' \
 
 写文件的代码在 `crates/innotitan-export`，只管“网格 → 文件内容”，与用哪个引擎无关。不支持 STEP。
 桌面端界面里的导出是另一套（`apps/ui`），还没有 GLB。
+
+### 仿真
+
+在对话里说清楚放什么、多重、用什么材料，AI 会写 `main.sim.json` 并计算；改了模型后用 `/sim` 或 `innotitan sim` 重算。
+结果有结论、应力和变形彩图、彩色 GLB，存在 `<项目>/.innotitan/sim/`。写法、材料和局限见 [docs/simulation.md](docs/simulation.md)。
 
 ### 渲染引擎
 
