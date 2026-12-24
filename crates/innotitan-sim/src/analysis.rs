@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicBool;
 use rayon::prelude::*;
 use serde::Serialize;
 
+use crate::buckling;
 use crate::contact::{PatchForce, Push, rest};
 use crate::element::{Element, Tensor, corner, weights};
 use crate::grid::{Grid, NONE};
@@ -26,7 +27,7 @@ const FLAT: f64 = 0.2;
 const SLIPPERY: f64 = 0.3;
 /// 试接触状态最多试几轮。
 const ROUNDS: usize = 60;
-const MAX_SAFETY: f64 = 999.0;
+pub const MAX_SAFETY: f64 = 999.0;
 
 pub struct Load<'a> {
     pub name: &'a str,
@@ -83,6 +84,8 @@ pub struct Surface {
     /// 等效应力（MPa）。
     pub stress: Vec<f64>,
     pub displacement: Vec<Point>,
+    /// 压弯时的形状，大小没有意义；没有失稳问题时是空的。
+    pub buckled: Vec<Point>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -105,6 +108,9 @@ pub struct Outcome {
     /// 粗细两档网格的结果相差多少（0.1 是 10%）。
     pub deflection_change: f64,
     pub safety_change: f64,
+    /// 力放大到几倍会压弯失稳，已按受力时间折减；没有受压或大得不用管时没有。
+    pub buckling_factor: Option<f64>,
+    pub buckling_change: f64,
     pub warnings: Vec<String>,
     #[serde(skip)]
     pub weakest_normal: Point,
@@ -115,11 +121,25 @@ pub struct Outcome {
 impl Outcome {
     /// 两档网格差得不多，数值才可信。
     pub fn stable(&self) -> bool {
-        self.deflection_change <= 0.1 && self.safety_change <= 0.25
+        self.deflection_change <= 0.1 && self.safety_change <= 0.25 && self.buckling_change <= 0.2
     }
 }
 
-pub fn run(problem: &Problem, options: &Options, cancel: &AtomicBool) -> Result<Outcome, Stop> {
+/// 算之前就能知道的：力落在哪、会不会翻。
+struct Setup {
+    h: f64,
+    refined: Mesh,
+    patches: Vec<Patch>,
+    shown: Mesh,
+    forces: Vec<PatchForce>,
+    mass: f64,
+    total: Point,
+    tip_margin_mm: Option<f64>,
+    thickness: f64,
+    warnings: Vec<String>,
+}
+
+fn set_up(problem: &Problem, cells: usize) -> Result<Setup, Stop> {
     let mesh = problem.mesh;
     let (volume, center) = mesh.volume();
     if !(volume > 0.0 && volume.is_finite()) {
@@ -127,7 +147,7 @@ pub fn run(problem: &Problem, options: &Options, cancel: &AtomicBool) -> Result<
     }
     let (min, max) = mesh.bounds();
     let whole: f64 = (0..3).map(|axis| max[axis] - min[axis]).product();
-    let h = (volume / options.cells as f64).cbrt().max((whole / MAX_BOX).cbrt());
+    let h = (volume / cells as f64).cbrt().max((whole / MAX_BOX).cbrt());
     let refined = mesh.refined(h.max(length(sub(max, min)) / 400.0));
     let patches = refined.patches();
     let shown = mesh.refined(h.max(length(sub(max, min)) / 200.0));
@@ -189,24 +209,51 @@ pub fn run(problem: &Problem, options: &Options, cancel: &AtomicBool) -> Result<
     if thickness < 2.0 * h {
         warnings.push(format!("平均壁厚约 {thickness:.1} mm，而格子边长 {h:.1} mm，薄的地方算得比较粗"));
     }
-    let element = Element::new(problem.material.poisson);
-    // 支撑边缘的应力在理论上无穷大，网格越细算出来越大。两档网格都不看同样远的一圈，结果才稳定。
-    let blind = (thickness / 4.0).max(h * COARSER);
-    let shared = Shared { problem, element: &element, refined: &refined, shown: &shown, patches: &patches, forces: &forces, blind, cancel };
-    // 放着的零件会翘起来：先在很粗的网格上找出大概范围，逐级加细，比直接在细网格上试快得多。
-    let mut lifted = None;
-    if problem.case.support.list().iter().any(|support| support.kind == Hold::Rest) {
-        for times in [8.0, 4.0, 2.4] {
-            match shared.solve(h * COARSER * times, lifted.as_ref(), false) {
-                Ok(rough) => lifted = Some(rough.lifted),
-                Err(Stop::Cancelled) => return Err(Stop::Cancelled),
-                // 太粗时薄的地方会断开，跳过这一级。
-                Err(Stop::Problem(_)) => {}
+    Ok(Setup { h, refined, patches, shown, forces, mass, total, tip_margin_mm, thickness, warnings })
+}
+
+/// 粗算一遍的结果，只用来比较哪种情况最危险。
+#[derive(Debug, Clone, Copy)]
+pub struct Rough {
+    pub safety_factor: f64,
+    pub deflection_mm: f64,
+    pub buckling_factor: Option<f64>,
+    pub tip_margin_mm: Option<f64>,
+}
+
+/// 只用一档较粗的网格。格子太粗、零件断开了就换细的重来。
+pub fn estimate(problem: &Problem, options: &Options, cancel: &AtomicBool) -> Result<Rough, Stop> {
+    let mut last = None;
+    for cells in [options.cells / 6, options.cells] {
+        let setup = set_up(problem, cells)?;
+        let element = Element::new(problem.material.poisson);
+        let shared = Shared::new(problem, &setup, &element, cancel);
+        let solved = shared.find_lifted(setup.h).and_then(|lifted| shared.solve(setup.h, lifted.as_ref(), Detail::Numbers));
+        match solved {
+            Ok(solution) => {
+                return Ok(Rough {
+                    safety_factor: solution.safety,
+                    deflection_mm: solution.deflection.0,
+                    buckling_factor: solution.buckling,
+                    tip_margin_mm: setup.tip_margin_mm,
+                });
             }
+            Err(Stop::Cancelled) => return Err(Stop::Cancelled),
+            Err(problem) => last = Some(problem),
         }
     }
-    let coarse = shared.solve(h * COARSER, lifted.as_ref(), false)?;
-    let fine = shared.solve(h, Some(&coarse.lifted), true)?;
+    Err(last.expect("至少试过一次"))
+}
+
+pub fn run(problem: &Problem, options: &Options, cancel: &AtomicBool) -> Result<Outcome, Stop> {
+    let setup = set_up(problem, options.cells)?;
+    let element = Element::new(problem.material.poisson);
+    let shared = Shared::new(problem, &setup, &element, cancel);
+    let h = setup.h;
+    let lifted = shared.find_lifted(h * COARSER)?;
+    let coarse = shared.solve(h * COARSER, lifted.as_ref(), Detail::Numbers)?;
+    let fine = shared.solve(h, Some(&coarse.lifted), Detail::Full)?;
+    let mut warnings = setup.warnings.clone();
     // 尖角凹槽的末端总有一点比格子窄，网格变细它就变小；真正的窄缝不会。
     if fine.merged_gap > 25.0 && fine.merged_gap > coarse.merged_gap * 0.85 {
         warnings.push(format!("有些缝比格子（{h:.1} mm）还窄，被当成连在一起了，实际会更弱"));
@@ -220,13 +267,18 @@ pub fn run(problem: &Problem, options: &Options, cancel: &AtomicBool) -> Result<
         weakest_at: fine.weakest.center,
         weakest_normal: fine.weakest.normal,
         stress_mpa: fine.stress,
-        part_mass_kg: mass,
-        total_force_n: length(total),
-        tip_margin_mm,
+        part_mass_kg: setup.mass,
+        total_force_n: length(setup.total),
+        tip_margin_mm: setup.tip_margin_mm,
         cell_mm: h,
         cells: fine.cells,
         deflection_change: change(fine.deflection.0, coarse.deflection.0),
         safety_change: change(fine.safety, coarse.safety),
+        buckling_factor: fine.buckling,
+        buckling_change: match (fine.buckling, coarse.buckling) {
+            (Some(a), Some(b)) => change(a, b),
+            _ => 0.0,
+        },
         warnings,
         surface: fine.surface,
     };
@@ -234,7 +286,7 @@ pub fn run(problem: &Problem, options: &Options, cancel: &AtomicBool) -> Result<
 }
 
 /// 最靠某一侧的顶点的正中。
-fn outermost(mesh: &Mesh, side: Side) -> Point {
+pub fn outermost(mesh: &Mesh, side: Side) -> Point {
     let (axis, positive) = side.axis();
     let (min, max) = mesh.bounds();
     let edge = if positive { max[axis] } else { min[axis] };
@@ -364,6 +416,7 @@ struct Solution {
     stress: f64,
     cells: usize,
     merged_gap: f64,
+    buckling: Option<f64>,
     lifted: Near,
     surface: Surface,
 }
@@ -406,7 +459,40 @@ type Spot = ([usize; 8], [f64; 8]);
 /// 固定的格点：放在平面上的记朝外的方向，拧死的没有。
 type Held = HashMap<[usize; 3], Option<(usize, f64)>>;
 
-impl Shared<'_> {
+/// 这一遍要算到什么程度。
+#[derive(Clone, Copy, PartialEq)]
+enum Detail {
+    /// 只看哪里翘起来。
+    Contact,
+    Numbers,
+    /// 还要画图用的表面。
+    Full,
+}
+
+impl<'a> Shared<'a> {
+    fn new(problem: &'a Problem<'a>, setup: &'a Setup, element: &'a Element, cancel: &'a AtomicBool) -> Self {
+        let Setup { h, refined, patches, shown, forces, thickness, .. } = setup;
+        // 支撑边缘的应力在理论上无穷大，网格越细算出来越大。两档网格都不看同样远的一圈，结果才稳定。
+        let blind = (thickness / 4.0).max(h * COARSER);
+        Self { problem, element, refined, shown, patches, forces, blind, cancel }
+    }
+
+    /// 放着的零件会翘起来：先在比 `h` 粗得多的网格上找出大概范围，逐级加细，比直接试快得多。
+    fn find_lifted(&self, h: f64) -> Result<Option<Near>, Stop> {
+        let mut lifted = None;
+        if self.problem.case.support.list().iter().any(|support| support.kind == Hold::Rest) {
+            for times in [8.0, 4.0, 2.4] {
+                match self.solve(h * times, lifted.as_ref(), Detail::Contact) {
+                    Ok(rough) => lifted = Some(rough.lifted),
+                    Err(Stop::Cancelled) => return Err(Stop::Cancelled),
+                    // 太粗时薄的地方会断开，跳过这一级。
+                    Err(Stop::Problem(_)) => {}
+                }
+            }
+        }
+        Ok(lifted)
+    }
+
     fn hold(&self, grid: &Grid) -> Result<Held, String> {
         let (min, max) = self.problem.mesh.bounds();
         let solid = |cell: usize| grid.fill[cell] > 0.0;
@@ -416,8 +502,10 @@ impl Shared<'_> {
                 let (axis, positive) = side.axis();
                 let mark = (support.kind == Hold::Rest).then_some((axis, if positive { 1.0 } else { -1.0 }));
                 for patch in face(self.patches, side, min, max) {
-                    let Some((cell, _)) = grid.locate(patch.center, solid) else { continue };
-                    for bits in (0..8).map(corner).filter(|bits| (bits[axis] == 1) == positive) {
+                    let Some((cell, local)) = grid.locate(patch.center, solid) else { continue };
+                    // 面离格子里侧的节点更近时连里侧一起固定，否则夹着的是一层不满的软格子，固定端会偏软。
+                    let inside = if positive { local[axis] < 0.5 } else { local[axis] > 0.5 };
+                    for bits in (0..8).map(corner).filter(|bits| inside || (bits[axis] == 1) == positive) {
                         held.insert(std::array::from_fn(|k| cell[k] + bits[k]), mark);
                     }
                 }
@@ -499,7 +587,7 @@ impl Shared<'_> {
     }
 
     /// `lifted` 是粗网格上翘起来的地方，从它开始试，能少试很多轮。
-    fn solve(&self, h: f64, lifted: Option<&Near>, detailed: bool) -> Result<Solution, Stop> {
+    fn solve(&self, h: f64, lifted: Option<&Near>, detail: Detail) -> Result<Solution, Stop> {
         let Problem { mesh, material, case, .. } = self.problem;
         let grid = Grid::new(mesh, h);
         let held = self.hold(&grid)?;
@@ -551,7 +639,7 @@ impl Shared<'_> {
             mesh.points.par_iter().map(|p| grid.locate(*p, usable).map(|(cell, local)| (corners(cell), weights(local)))).collect()
         };
         let spots = find(self.refined);
-        let shown = detailed.then(|| find(self.shown));
+        let shown = (detail == Detail::Full).then(|| find(self.shown));
 
         let position = |at: [usize; 3]| -> Point { std::array::from_fn(|k| grid.origin[k] + at[k] as f64 * h) };
         let mut grips: Vec<Grip> = held
@@ -574,6 +662,7 @@ impl Shared<'_> {
         // 放在平面上的点只能压：被拉住的松开，陷进去的重新顶住，直到不再变化。
         let (mut fewest, mut stalled) = (0, 0);
         let mut settled = false;
+        let mut buckled = None;
         for round in 0.. {
             let mut fixed = vec![false; count];
             for &Grip { node, on, .. } in &grips {
@@ -583,11 +672,15 @@ impl Shared<'_> {
             // 还在试哪里翘起来时不用算得很准。
             let done = system.solve(&force, &mut u, if settled { 1e-5 } else { 1e-3 }, self.cancel);
             system.lattice().multiply(self.element, stiffness, &u, &mut reaction);
-            lattice = system.into_lattice();
-            done.map_err(|failure| match failure {
+            let explain = |failure| match failure {
                 Failure::Cancelled => Stop::Cancelled,
                 Failure::Unstable => unstable(),
-            })?;
+            };
+            done.map_err(explain)?;
+            if settled && detail != Detail::Contact {
+                buckled = buckling::smallest(&system, self.element, &u, material.modulus_mpa / h, h, self.cancel).map_err(explain)?;
+            }
+            lattice = system.into_lattice();
             let mut changed = 0;
             for Grip { node, side, on } in &mut grips {
                 let Some((axis, outward)) = *side else { continue };
@@ -619,8 +712,16 @@ impl Shared<'_> {
         let spot = |node: usize| position(lattice.nodes[node].map(|v| v as usize));
         let pressed = Near::new(grips.iter().filter(|grip| grip.on).map(|grip| spot(grip.node)), self.blind);
         let up = Near::new(grips.iter().filter(|grip| !grip.on).map(|grip| spot(grip.node)), h * 0.75);
-        let judged = self.judge(&lattice, &u, &pressed, &spots, shown.as_deref(), h);
-        Ok(Solution { cells, merged_gap: grid.merged_gap_area, lifted: up, ..judged })
+        let mut judged = self.judge(&lattice, &u, &pressed, &spots, shown.as_deref(), h);
+        if let (Some((_, shape)), Some(shown)) = (&buckled, &shown) {
+            judged.surface.buckled = shown.iter().map(|spot| spot.as_ref().map_or([0.0; 3], |spot| moved(shape, spot))).collect();
+        }
+        Ok(Solution { cells, merged_gap: grid.merged_gap_area, lifted: up, buckling: buckled.map(|(times, _)| times * self.lasting()), ..judged })
+    }
+
+    /// 一直受力时，塑料的强度和刚度都会打折。
+    fn lasting(&self) -> f64 {
+        if self.problem.case.duration == Duration::Long { self.problem.material.long_term_factor } else { 1.0 }
     }
 
     fn judge(
@@ -650,7 +751,7 @@ impl Shared<'_> {
             *tensor = tensor.map(|v| v / share);
         }
 
-        let lasting = if self.problem.case.duration == Duration::Long { material.long_term_factor } else { 1.0 };
+        let lasting = self.lasting();
         let up = unit(self.problem.print_up);
         // 用掉了强度的多少，和是不是层间先坏。
         let used = |tensor: &Tensor| {
@@ -660,12 +761,10 @@ impl Shared<'_> {
         };
         let at = |spot: &Spot| -> (Tensor, Point) {
             let mut tensor = [0.0; 6];
-            let mut moved = [0.0; 3];
             for (&node, &weight) in spot.0.iter().zip(&spot.1) {
                 (0..6).for_each(|k| tensor[k] += stress[node][k] * weight);
-                (0..3).for_each(|k| moved[k] += u[node * 3 + k] * weight);
             }
-            (tensor, moved)
+            (tensor, moved(u, spot))
         };
         let values: Vec<Option<(Tensor, Point)>> = spots.iter().map(|spot| spot.as_ref().map(at)).collect();
         let mut deflection = (0.0, [0.0; 3]);
@@ -692,7 +791,7 @@ impl Shared<'_> {
         let surface = if let Some(shown) = shown {
             let look = |spot: &Option<Spot>| spot.as_ref().map(at).map_or((0.0, [0.0; 3]), |(tensor, moved)| (von_mises(&tensor), moved));
             let (stress, displacement) = shown.par_iter().map(look).unzip();
-            Surface { mesh: self.shown.clone(), stress, displacement }
+            Surface { mesh: self.shown.clone(), stress, displacement, buckled: Vec::new() }
         } else {
             Surface::default()
         };
@@ -704,10 +803,16 @@ impl Shared<'_> {
             stress: worst.3,
             cells: 0,
             merged_gap: 0.0,
+            buckling: None,
             lifted: Near::new(std::iter::empty(), 1.0),
             surface,
         }
     }
+}
+
+/// 某个点的位移，由所在格子的八个节点插值。
+fn moved(u: &[f64], (nodes, weights): &Spot) -> Point {
+    std::array::from_fn(|k| nodes.iter().zip(weights).map(|(&node, weight)| u[node * 3 + k] * weight).sum())
 }
 
 fn von_mises([x, y, z, xy, yz, zx]: &Tensor) -> f64 {
@@ -830,6 +935,47 @@ mod tests {
         assert_eq!(outcome.critical, Critical::Yield, "压紧不会把层拉开");
         // 长期受力打四折。
         near(outcome.safety_factor, 33.4 * 0.4 / outcome.stress_mpa, 1e-9);
+    }
+
+    /// 一端固定的压杆，欧拉公式：π² E I / 4 L²。斜着放也要对。
+    #[test]
+    fn slender_columns_buckle_at_the_euler_load() {
+        let (long, side, push) = (150.0, 8.0, 100.0);
+        let load = std::f64::consts::PI.powi(2) * 2300.0 * f64::powi(side, 4) / 12.0 / (4.0 * long * long);
+        let column = block([0.0, 0.0, 0.0], [side, side, long]);
+        let press = |force: f64, duration: &str| {
+            case(&format!(
+                r#"{{"name": "a", "gravity": false, "duration": "{duration}", "support": {{"face": "bottom", "kind": "fixed"}},
+                    "extra": [{{"on": "a", "at": "top", "force_n": [0, 0, {force}]}}]}}"#
+            ))
+        };
+        let outcome = solve(&column, "pla", vec![], &press(-push, "short"), 12000).unwrap();
+        println!("失稳 {:?}（±{:.1}%），理论 {}", outcome.buckling_factor, outcome.buckling_change * 100.0, load / push);
+        near(outcome.buckling_factor.unwrap(), load / push, 0.04);
+        // 顶端歪得最多，底端不动。
+        let surface = &outcome.surface;
+        let sway = |top: bool| {
+            let points = surface.mesh.points.iter().zip(&surface.buckled).filter(|(p, _)| if top { p[2] > 149.0 } else { p[2] < 1.0 });
+            points.map(|(_, d)| length(*d)).fold(0.0, f64::max)
+        };
+        assert!(sway(true) > sway(false) * 50.0);
+        let lasting = solve(&column, "pla", vec![], &press(-push, "long"), 12000).unwrap();
+        near(lasting.buckling_factor.unwrap(), outcome.buckling_factor.unwrap() * 0.4, 1e-3);
+        // 受拉不会失稳。
+        assert_eq!(solve(&column, "pla", vec![], &press(push, "short"), 12000).unwrap().buckling_factor, None);
+
+        let leaning = turned(&column, 30.0);
+        let (sin, cos) = f64::to_radians(30.0).sin_cos();
+        let hold = case(&format!(
+            r#"{{"name": "a", "gravity": false, "duration": "short",
+                "support": {{"points": [[{}, 4, {}]], "radius_mm": 7, "kind": "fixed"}},
+                "extra": [{{"on": "a", "at": [{}, 4, {}], "force_n": [{}, 0, {}]}}]}}"#,
+            4.0 * cos, 4.0 * sin, 4.0 * cos - long * sin, 4.0 * sin + long * cos, push * sin, -push * cos
+        ));
+        let outcome = solve(&leaning, "pla", vec![], &hold, 20000).unwrap();
+        println!("斜放失稳 {:?}（±{:.1}%）", outcome.buckling_factor, outcome.buckling_change * 100.0);
+        // 固定范围在中线上伸到 7 mm。
+        near(outcome.buckling_factor.unwrap(), load / push * (long / (long - 7.0)).powi(2), 0.08);
     }
 
     /// 竖着打印的柱子受拉，层间先坏。

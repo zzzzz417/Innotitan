@@ -144,6 +144,17 @@ pub enum Side {
 }
 
 impl Side {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+            Self::Front => "front",
+            Self::Back => "back",
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+
     /// (轴, 朝正方向)。
     pub fn axis(self) -> (usize, bool) {
         match self {
@@ -171,7 +182,13 @@ pub enum Place {
 pub struct Force {
     pub on: String,
     pub at: Place,
+    /// 力的位置会变：沿直线从 `at` 移到这里。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_to: Option<Place>,
     pub force_n: [f64; 3],
+    /// 力的大小会变：从 `force_n` 变到它。和位置各变各的，所有组合都算。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force_to_n: Option<[f64; 3]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -179,6 +196,9 @@ pub struct Force {
 pub struct Limits {
     #[serde(default = "safety_factor")]
     pub safety_factor: f64,
+    /// 力放大到几倍才会压弯失稳。理论值偏乐观，所以要求比安全系数高。
+    #[serde(default = "buckling_factor")]
+    pub buckling_factor: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_deflection_mm: Option<f64>,
 }
@@ -187,9 +207,13 @@ fn safety_factor() -> f64 {
     2.0
 }
 
+fn buckling_factor() -> f64 {
+    3.0
+}
+
 impl Default for Limits {
     fn default() -> Self {
-        Self { safety_factor: safety_factor(), max_deflection_mm: None }
+        Self { safety_factor: safety_factor(), buckling_factor: buckling_factor(), max_deflection_mm: None }
     }
 }
 
@@ -245,6 +269,9 @@ impl Spec {
         if !(self.limits.safety_factor >= 1.0 && self.limits.safety_factor <= 100.0) {
             return Err("limits.safety_factor 要在 1 到 100 之间".into());
         }
+        if !(self.limits.buckling_factor >= 1.0 && self.limits.buckling_factor <= 100.0) {
+            return Err("limits.buckling_factor 要在 1 到 100 之间".into());
+        }
         if self.limits.max_deflection_mm.is_some_and(|v| !(v.is_finite() && v > 0.0)) {
             return Err("limits.max_deflection_mm 要大于 0".into());
         }
@@ -271,8 +298,14 @@ impl Spec {
                 if !self.parts.contains_key(&force.on) {
                     return fail(format!("extra 里没有 {} 这个零件", force.on));
                 }
-                if !finite(&force.force_n) || matches!(force.at, Place::Point(p) if !finite(&p)) {
-                    return fail("extra 的 force_n 或 at 无效".into());
+                let lost = |place: Place| matches!(place, Place::Point(p) if !finite(&p));
+                if !finite(&force.force_n) || lost(force.at) || force.at_to.is_some_and(lost) || force.force_to_n.is_some_and(|f| !finite(&f)) {
+                    return fail("extra 的力或位置无效".into());
+                }
+                // 受力零件的“一侧”是整个面平均分担，没有从哪移到哪。
+                let whole = |place: Place| matches!(place, Place::Side(_)) && force.on == structures[0];
+                if force.at_to.is_some_and(|to| whole(to) || whole(force.at)) {
+                    return fail(format!("力在 {} 上移动时，at 和 at_to 都要写坐标 [x, y, z]", structures[0]));
                 }
             }
             if case.extra.is_empty() && !case.gravity {
@@ -307,6 +340,7 @@ mod tests {
             ("\"kind\": \"fixed\"", "\"kind\": \"rest\"", "fixed"),
             ("\"on\": \"laptop\"", "\"on\": \"pc\"", "pc"),
             ("\"mass_kg\"", "\"mass\"", "mass"),
+            ("\"at\": [1, 2, 3]", "\"at\": \"top\", \"at_to\": [1, 2, 3]", "坐标"),
         ] {
             let error = Spec::parse(&good.replace(from, to)).unwrap_err();
             assert!(error.contains(reason), "{to}: {error}");

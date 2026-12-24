@@ -106,7 +106,7 @@ impl Lattice {
     }
 
     /// 逐块把 `work(格子范围, 这一块的节点起点, 这一块的输出)` 的结果加进 `out`。
-    fn scatter(&self, out: &mut [f64], work: impl Fn(std::ops::Range<usize>, usize, &mut [f64]) + Sync) {
+    pub fn scatter(&self, out: &mut [f64], work: impl Fn(std::ops::Range<usize>, usize, &mut [f64]) + Sync) {
         debug_assert!(self.major < 3);
         for parity in 0..2 {
             let mut rest = &mut *out;
@@ -179,7 +179,7 @@ pub enum Failure {
     Unstable,
 }
 
-fn dot(a: &[f64], b: &[f64]) -> f64 {
+pub fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.par_chunks(4096).zip(b.par_chunks(4096)).map(|(a, b)| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>()).sum()
 }
 
@@ -317,6 +317,20 @@ impl<'a> System<'a> {
 
     pub fn lattice(&self) -> &Lattice {
         &self.levels[0].lattice
+    }
+
+    pub fn fixed(&self) -> &[bool] {
+        &self.levels[0].fixed
+    }
+
+    /// 刚度乘 `x`，固定的自由度是 0。
+    pub fn apply(&self, x: &[f64], out: &mut [f64]) {
+        self.levels[0].apply(self.element, x, out);
+    }
+
+    /// 大致解一次方程，用来改进别的迭代。
+    pub fn improve(&self, right: &[f64]) -> Vec<f64> {
+        self.precondition(0, right)
     }
 
     /// 收回网格，换一组约束再用。
