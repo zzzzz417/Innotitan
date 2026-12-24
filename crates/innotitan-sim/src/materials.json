@@ -1,59 +1,941 @@
 {
   "pla": {
-    "name": "PLA（FDM 打印）", "density_g_cm3": 1.24, "modulus_mpa": 2300, "poisson": 0.35, "yield_mpa": 51,
-    "layer_strength_mpa": 17, "long_term_factor": 0.4, "max_temp_c": 55,
+    "name": "PLA（FDM 打印）",
+    "density_g_cm3": 1.24,
+    "modulus_mpa": 2300,
+    "poisson": 0.35,
+    "yield_mpa": 51,
+    "layer_strength_mpa": 17,
+    "long_term_factor": 0.4,
+    "max_temp_c": 55,
     "source": "Prusament PLA 数据表 v1.1（2022）：平放打印的模量和屈服强度、层间粘合强度、1.8 MPa 热变形温度。密度取自 Ultimaker PLA 数据表",
-    "estimated": ["poisson", "long_term_factor"]
+    "estimated": [
+      "poisson",
+      "long_term_factor"
+    ]
   },
   "petg": {
-    "name": "PETG（FDM 打印）", "density_g_cm3": 1.27, "modulus_mpa": 1500, "poisson": 0.38, "yield_mpa": 47,
-    "layer_strength_mpa": 18, "long_term_factor": 0.4, "max_temp_c": 68,
+    "name": "PETG（FDM 打印）",
+    "density_g_cm3": 1.27,
+    "modulus_mpa": 1500,
+    "poisson": 0.38,
+    "yield_mpa": 47,
+    "layer_strength_mpa": 18,
+    "long_term_factor": 0.4,
+    "max_temp_c": 68,
     "source": "Prusament PETG 数据表 v1.1（2022）：平放打印的模量和屈服强度、层间粘合强度、热变形温度",
-    "estimated": ["poisson", "long_term_factor"]
+    "estimated": [
+      "poisson",
+      "long_term_factor"
+    ]
   },
   "abs": {
-    "name": "ABS（FDM 打印）", "density_g_cm3": 1.04, "modulus_mpa": 2247, "poisson": 0.36, "yield_mpa": 33.4,
-    "layer_strength_mpa": 29.7, "long_term_factor": 0.4,
+    "name": "ABS（FDM 打印）",
+    "density_g_cm3": 1.04,
+    "modulus_mpa": 2247,
+    "poisson": 0.36,
+    "yield_mpa": 33.4,
+    "layer_strength_mpa": 29.7,
+    "long_term_factor": 0.4,
     "source": "Polymaker PolyLite ABS 数据表 V5.6（2025）：X-Y 向模量和抗拉强度、Z 向抗拉强度。试样在 90 ℃ 环境里打印，普通打印机的层间强度会低",
-    "estimated": ["poisson", "long_term_factor"]
+    "estimated": [
+      "poisson",
+      "long_term_factor"
+    ]
   },
   "asa": {
-    "name": "ASA（FDM 打印）", "density_g_cm3": 1.1, "modulus_mpa": 2379, "poisson": 0.36, "yield_mpa": 43.8,
-    "layer_strength_mpa": 27.4, "long_term_factor": 0.4,
+    "name": "ASA（FDM 打印）",
+    "density_g_cm3": 1.1,
+    "modulus_mpa": 2379,
+    "poisson": 0.36,
+    "yield_mpa": 43.8,
+    "layer_strength_mpa": 27.4,
+    "long_term_factor": 0.4,
     "source": "Polymaker PolyLite ASA 数据表 V4.1（2019）：X-Y 向模量和抗拉强度、Z 向抗拉强度",
-    "estimated": ["poisson", "long_term_factor"]
+    "estimated": [
+      "poisson",
+      "long_term_factor"
+    ]
   },
   "pc-blend": {
-    "name": "PC 混合料（FDM 打印）", "density_g_cm3": 1.22, "modulus_mpa": 1900, "poisson": 0.37, "yield_mpa": 63,
-    "layer_strength_mpa": 21, "long_term_factor": 0.4, "max_temp_c": 93,
+    "name": "PC 混合料（FDM 打印）",
+    "density_g_cm3": 1.22,
+    "modulus_mpa": 1900,
+    "poisson": 0.37,
+    "yield_mpa": 63,
+    "layer_strength_mpa": 21,
+    "long_term_factor": 0.4,
+    "max_temp_c": 93,
     "source": "Prusament PC Blend 数据表 v1.1（2022）：平放打印的模量和强度、层间粘合强度、1.8 MPa 热变形温度",
-    "estimated": ["poisson", "long_term_factor"]
+    "estimated": [
+      "poisson",
+      "long_term_factor"
+    ]
   },
   "pa12-sls": {
-    "name": "尼龙 PA12（SLS 烧结）", "density_g_cm3": 0.93, "modulus_mpa": 1700, "poisson": 0.39, "yield_mpa": 48,
-    "layer_strength_mpa": 42, "long_term_factor": 0.4,
+    "name": "尼龙 PA12（SLS 烧结）",
+    "density_g_cm3": 0.93,
+    "modulus_mpa": 1700,
+    "poisson": 0.39,
+    "yield_mpa": 48,
+    "layer_strength_mpa": 42,
+    "long_term_factor": 0.4,
     "source": "EOS PA 2200 数据表（2009）：模量、抗拉强度、密度；Z 向强度取自 EOS PA 2200 Speed 数据",
-    "estimated": ["poisson", "long_term_factor"]
+    "estimated": [
+      "poisson",
+      "long_term_factor"
+    ]
   },
   "resin": {
-    "name": "光敏树脂（标准，已后固化）", "density_g_cm3": 1.18, "modulus_mpa": 2800, "poisson": 0.38, "yield_mpa": 65,
-    "long_term_factor": 0.4, "max_temp_c": 58,
+    "name": "光敏树脂（标准，已后固化）",
+    "density_g_cm3": 1.18,
+    "modulus_mpa": 2800,
+    "poisson": 0.38,
+    "yield_mpa": 65,
+    "long_term_factor": 0.4,
+    "max_temp_c": 58,
     "source": "Formlabs 标准树脂数据表（2016）：后固化的模量和强度、1.8 MPa 热变形温度",
-    "estimated": ["density_g_cm3", "poisson", "long_term_factor"]
+    "estimated": [
+      "density_g_cm3",
+      "poisson",
+      "long_term_factor"
+    ]
   },
   "al-6061-t6": {
-    "name": "铝合金 6061-T6", "density_g_cm3": 2.7, "modulus_mpa": 68900, "poisson": 0.33, "yield_mpa": 276,
-    "conductivity_w_mk": 167, "specific_heat_j_kgk": 896, "expansion_um_mk": 23.6,
+    "name": "铝合金 6061-T6",
+    "density_g_cm3": 2.7,
+    "modulus_mpa": 68900,
+    "poisson": 0.33,
+    "yield_mpa": 276,
+    "conductivity_w_mk": 167,
+    "specific_heat_j_kgk": 896,
+    "expansion_um_mk": 23.6,
     "source": "ASM / MatWeb 6061-T6 数据表"
   },
   "ss-304": {
-    "name": "不锈钢 304（退火）", "density_g_cm3": 8.0, "modulus_mpa": 193000, "poisson": 0.29, "yield_mpa": 215,
-    "conductivity_w_mk": 16.2, "specific_heat_j_kgk": 500, "expansion_um_mk": 17.3,
+    "name": "不锈钢 304（退火）",
+    "density_g_cm3": 8.0,
+    "modulus_mpa": 193000,
+    "poisson": 0.29,
+    "yield_mpa": 215,
+    "conductivity_w_mk": 16.2,
+    "specific_heat_j_kgk": 500,
+    "expansion_um_mk": 17.3,
     "source": "MatWeb 304 不锈钢数据表"
   },
   "steel-q235": {
-    "name": "碳素结构钢 Q235", "density_g_cm3": 7.85, "modulus_mpa": 206000, "poisson": 0.3, "yield_mpa": 235,
+    "name": "碳素结构钢 Q235",
+    "density_g_cm3": 7.85,
+    "modulus_mpa": 206000,
+    "poisson": 0.3,
+    "yield_mpa": 235,
     "source": "GB/T 700-2006：厚度 16 mm 以内的屈服强度。模量和密度是结构设计常用值",
-    "estimated": ["modulus_mpa", "density_g_cm3", "poisson"]
+    "estimated": [
+      "modulus_mpa",
+      "density_g_cm3",
+      "poisson"
+    ]
+  },
+  "pla-tough": {
+    "name": "增韧 PLA（FDM 打印）",
+    "density_g_cm3": 1.22,
+    "modulus_mpa": 2797,
+    "poisson": 0.35,
+    "yield_mpa": 45.3,
+    "layer_strength_mpa": 32.5,
+    "long_term_factor": 0.4,
+    "source": "UltiMaker Tough PLA v2.10。100% 填充，取 XY 平放试样的拉伸模量和屈服强度。用 Z 向拉伸断裂应力近似层间强度。",
+    "estimated": [
+      "poisson",
+      "long_term_factor",
+      "layer_strength_mpa"
+    ]
+  },
+  "petg-cf": {
+    "name": "碳纤维增强 PETG-CF（FDM 打印）",
+    "density_g_cm3": 1.27,
+    "modulus_mpa": 1700,
+    "poisson": 0.34,
+    "yield_mpa": 47,
+    "layer_strength_mpa": 18,
+    "long_term_factor": 0.4,
+    "max_temp_c": 80,
+    "source": "Prusament PETG Carbon Fiber Black v1.0。100% 填充，平放试样的拉伸模量和屈服强度，层间强度取厂商粘合试验值，热变形温度按 1.8 MPa。",
+    "estimated": [
+      "poisson",
+      "long_term_factor"
+    ]
+  },
+  "petg-recycled": {
+    "name": "再生 PETG（FDM 打印）",
+    "density_g_cm3": 1.27,
+    "modulus_mpa": 1500,
+    "poisson": 0.38,
+    "yield_mpa": 43,
+    "layer_strength_mpa": 15,
+    "long_term_factor": 0.4,
+    "max_temp_c": 68,
+    "source": "Prusament PETG Recycled v1.0。100% 填充，平放试样的拉伸模量和屈服强度，层间强度取厂商粘合试验值，热变形温度按 1.8 MPa。",
+    "estimated": [
+      "poisson",
+      "long_term_factor"
+    ]
+  },
+  "cpe": {
+    "name": "共聚酯 CPE（FDM 打印）",
+    "density_g_cm3": 1.27,
+    "modulus_mpa": 1863,
+    "poisson": 0.38,
+    "yield_mpa": 45.3,
+    "layer_strength_mpa": 18.4,
+    "long_term_factor": 0.4,
+    "source": "UltiMaker CPE v5.00。100% 填充，取 XY 平放试样的拉伸模量和屈服强度。用 Z 向拉伸断裂应力近似层间强度。",
+    "estimated": [
+      "poisson",
+      "long_term_factor",
+      "layer_strength_mpa"
+    ]
+  },
+  "pvb": {
+    "name": "聚乙烯醇缩丁醛 PVB（FDM 打印）",
+    "density_g_cm3": 1.1,
+    "modulus_mpa": 1700,
+    "poisson": 0.4,
+    "yield_mpa": 50,
+    "layer_strength_mpa": 9,
+    "long_term_factor": 0.4,
+    "max_temp_c": 58,
+    "source": "Prusament PVB v1.1。100% 填充，平放试样的拉伸模量和屈服强度，层间强度取厂商粘合试验值，热变形温度按 1.8 MPa。",
+    "estimated": [
+      "poisson",
+      "long_term_factor"
+    ]
+  },
+  "pp-fdm": {
+    "name": "聚丙烯 PP（FDM 打印）",
+    "density_g_cm3": 0.89,
+    "modulus_mpa": 253,
+    "poisson": 0.45,
+    "yield_mpa": 10.2,
+    "layer_strength_mpa": 8.2,
+    "long_term_factor": 0.4,
+    "source": "UltiMaker PP v3.00。100% 填充，取 XY 平放试样的拉伸模量和屈服强度。用 Z 向拉伸断裂应力近似层间强度。",
+    "estimated": [
+      "poisson",
+      "long_term_factor",
+      "layer_strength_mpa"
+    ]
+  },
+  "pp-gf": {
+    "name": "玻璃纤维增强 PP-GF（FDM 打印）",
+    "density_g_cm3": 1.12,
+    "modulus_mpa": 2100,
+    "poisson": 0.35,
+    "yield_mpa": 40.3,
+    "layer_strength_mpa": 18,
+    "long_term_factor": 0.4,
+    "max_temp_c": 112.6,
+    "source": "Prusament PP Glass Fiber v1.0。100% 填充，平放试样的拉伸模量和屈服强度，层间强度取厂商粘合试验值，热变形温度按 1.8 MPa。",
+    "estimated": [
+      "poisson",
+      "long_term_factor"
+    ]
+  },
+  "nylon-fdm": {
+    "name": "UltiMaker 尼龙（FDM 打印）",
+    "density_g_cm3": 1.14,
+    "modulus_mpa": 2331,
+    "poisson": 0.4,
+    "yield_mpa": 63.1,
+    "layer_strength_mpa": 23,
+    "long_term_factor": 0.4,
+    "source": "UltiMaker Nylon v5.00。100% 填充，取 XY 平放试样的拉伸模量和屈服强度。用 Z 向拉伸断裂应力近似层间强度。",
+    "estimated": [
+      "poisson",
+      "long_term_factor",
+      "layer_strength_mpa"
+    ]
+  },
+  "pa11-fdm": {
+    "name": "尼龙 PA11（FDM 打印）",
+    "density_g_cm3": 1.02,
+    "modulus_mpa": 1200,
+    "poisson": 0.4,
+    "yield_mpa": 38.3,
+    "layer_strength_mpa": 32,
+    "long_term_factor": 0.4,
+    "max_temp_c": 49.9,
+    "source": "Prusament PA11 v1.0。100% 填充，平放试样的拉伸模量和屈服强度，层间强度取厂商粘合试验值，热变形温度按 1.8 MPa。",
+    "estimated": [
+      "poisson",
+      "long_term_factor"
+    ]
+  },
+  "pa11-cf": {
+    "name": "碳纤维增强尼龙 PA11-CF（FDM 打印）",
+    "density_g_cm3": 1.11,
+    "modulus_mpa": 2500,
+    "poisson": 0.34,
+    "yield_mpa": 42,
+    "layer_strength_mpa": 20,
+    "long_term_factor": 0.4,
+    "max_temp_c": 152,
+    "source": "Prusament PA11 Carbon Fiber v1.0。100% 填充，平放试样的拉伸模量和屈服强度，层间强度取厂商粘合试验值，热变形温度按 1.8 MPa。",
+    "estimated": [
+      "poisson",
+      "long_term_factor"
+    ]
+  },
+  "nylon-cf-slide": {
+    "name": "耐磨碳纤维尼龙 Nylon CF Slide（FDM 打印，未退火）",
+    "density_g_cm3": 1.03,
+    "modulus_mpa": 3886,
+    "poisson": 0.34,
+    "yield_mpa": 52.41,
+    "layer_strength_mpa": 40.88,
+    "long_term_factor": 0.4,
+    "source": "UltiMaker Nylon CF Slide v1.00，未退火。100% 填充，取 XY 平放试样的拉伸模量和屈服强度。用 Z 向拉伸断裂应力近似层间强度。",
+    "estimated": [
+      "poisson",
+      "long_term_factor",
+      "layer_strength_mpa"
+    ]
+  },
+  "pc-blend-cf": {
+    "name": "碳纤维增强 PC 混合料（FDM 打印）",
+    "density_g_cm3": 1.22,
+    "modulus_mpa": 2600,
+    "poisson": 0.33,
+    "yield_mpa": 64,
+    "layer_strength_mpa": 23,
+    "long_term_factor": 0.4,
+    "max_temp_c": 106,
+    "source": "Prusament PC Blend Carbon Fiber v2.0-OY。100% 填充，平放试样的拉伸模量和屈服强度，层间强度取厂商粘合试验值，热变形温度按 1.8 MPa。",
+    "estimated": [
+      "poisson",
+      "long_term_factor"
+    ]
+  },
+  "woodfill": {
+    "name": "木粉填充料 Woodfill（FDM 打印）",
+    "density_g_cm3": 1.16,
+    "modulus_mpa": 900,
+    "poisson": 0.35,
+    "yield_mpa": 21,
+    "layer_strength_mpa": 7,
+    "long_term_factor": 0.4,
+    "max_temp_c": 58.2,
+    "source": "Prusament Woodfill Linden Light。100% 填充，平放试样的拉伸模量和屈服强度，层间强度取厂商粘合试验值，热变形温度按 1.8 MPa。",
+    "estimated": [
+      "poisson",
+      "long_term_factor"
+    ]
+  },
+  "resin-tough-1500-v2": {
+    "name": "韧性树脂 Tough 1500 V2（已后固化）",
+    "density_g_cm3": 1.12,
+    "modulus_mpa": 1460,
+    "poisson": 0.38,
+    "yield_mpa": 34,
+    "long_term_factor": 0.4,
+    "max_temp_c": 53,
+    "expansion_um_mk": 99,
+    "source": "Formlabs Tough 1500 Resin V2。Form 4 打印，70 ℃ 后固化 12 分钟。取固体密度、拉伸模量和屈服强度。热变形温度按 1.8 MPa，线膨胀系数为 0–150 ℃ 平均值。",
+    "estimated": [
+      "poisson",
+      "long_term_factor"
+    ]
+  },
+  "resin-tough-2000-v2": {
+    "name": "韧性树脂 Tough 2000 V2（已后固化）",
+    "density_g_cm3": 1.09,
+    "modulus_mpa": 1800,
+    "poisson": 0.38,
+    "yield_mpa": 40.4,
+    "long_term_factor": 0.4,
+    "max_temp_c": 57,
+    "expansion_um_mk": 134.2,
+    "source": "Formlabs Tough 2000 Resin V2。Form 4 打印，70 ℃ 后固化 12 分钟。取固体密度、拉伸模量和屈服强度。热变形温度按 1.8 MPa，线膨胀系数为 0–150 ℃ 平均值。",
+    "estimated": [
+      "poisson",
+      "long_term_factor"
+    ]
+  },
+  "pom-c": {
+    "name": "共聚聚甲醛 POM-C（型材）",
+    "density_g_cm3": 1.41,
+    "modulus_mpa": 2800,
+    "poisson": 0.4,
+    "yield_mpa": 67,
+    "long_term_factor": 0.4,
+    "conductivity_w_mk": 0.39,
+    "specific_heat_j_kgk": 1400,
+    "expansion_um_mk": 130,
+    "source": "Ensinger TECAFORM AH natural。拉伸模量和屈服强度按 ISO 527-2，导热系数和比热按 ISO 22007-4。线膨胀系数取 23–60 ℃ 纵向值。",
+    "estimated": [
+      "poisson",
+      "long_term_factor"
+    ]
+  },
+  "pa6": {
+    "name": "尼龙 PA6（型材）",
+    "density_g_cm3": 1.14,
+    "modulus_mpa": 3300,
+    "poisson": 0.4,
+    "yield_mpa": 78,
+    "long_term_factor": 0.4,
+    "conductivity_w_mk": 0.37,
+    "specific_heat_j_kgk": 1600,
+    "expansion_um_mk": 120,
+    "source": "Ensinger TECAMID 6 natural。拉伸模量和屈服强度按 ISO 527-2，导热系数和比热按 ISO 22007-4。线膨胀系数取 23–60 ℃ 纵向值。",
+    "estimated": [
+      "poisson",
+      "long_term_factor"
+    ]
+  },
+  "pa66": {
+    "name": "尼龙 PA66（型材）",
+    "density_g_cm3": 1.15,
+    "modulus_mpa": 3500,
+    "poisson": 0.4,
+    "yield_mpa": 84,
+    "long_term_factor": 0.4,
+    "conductivity_w_mk": 0.36,
+    "specific_heat_j_kgk": 1500,
+    "expansion_um_mk": 110,
+    "source": "Ensinger TECAMID 66 natural。拉伸模量和屈服强度按 ISO 527-2，导热系数和比热按 ISO 22007-4。线膨胀系数取 23–60 ℃ 纵向值。",
+    "estimated": [
+      "poisson",
+      "long_term_factor"
+    ]
+  },
+  "pa12": {
+    "name": "尼龙 PA12（型材）",
+    "density_g_cm3": 1.02,
+    "modulus_mpa": 1800,
+    "poisson": 0.4,
+    "yield_mpa": 53,
+    "long_term_factor": 0.4,
+    "conductivity_w_mk": 0.3,
+    "specific_heat_j_kgk": 1800,
+    "expansion_um_mk": 150,
+    "source": "Ensinger TECAMID 12 natural。拉伸模量和屈服强度按 ISO 527-2，导热系数和比热按 ISO 22007-4。线膨胀系数取 23–60 ℃ 纵向值。",
+    "estimated": [
+      "poisson",
+      "long_term_factor"
+    ]
+  },
+  "pc": {
+    "name": "聚碳酸酯 PC（型材）",
+    "density_g_cm3": 1.19,
+    "modulus_mpa": 2200,
+    "poisson": 0.37,
+    "yield_mpa": 69,
+    "long_term_factor": 0.4,
+    "conductivity_w_mk": 0.25,
+    "specific_heat_j_kgk": 1300,
+    "expansion_um_mk": 80,
+    "source": "Ensinger TECANAT natural。拉伸模量和屈服强度按 ISO 527-2，导热系数和比热按 ISO 22007-4。线膨胀系数取 23–60 ℃ 纵向值。",
+    "estimated": [
+      "poisson",
+      "long_term_factor"
+    ]
+  },
+  "pet": {
+    "name": "聚对苯二甲酸乙二醇酯 PET（型材）",
+    "density_g_cm3": 1.36,
+    "modulus_mpa": 3100,
+    "poisson": 0.38,
+    "yield_mpa": 79,
+    "long_term_factor": 0.4,
+    "conductivity_w_mk": 0.31,
+    "specific_heat_j_kgk": 1200,
+    "expansion_um_mk": 80,
+    "source": "Ensinger TECAPET white。拉伸模量和屈服强度按 ISO 527-2，导热系数和比热按 ISO 22007-4。线膨胀系数取 23–60 ℃ 纵向值。",
+    "estimated": [
+      "poisson",
+      "long_term_factor"
+    ]
+  },
+  "peek": {
+    "name": "聚醚醚酮 PEEK（型材）",
+    "density_g_cm3": 1.31,
+    "modulus_mpa": 4200,
+    "poisson": 0.38,
+    "yield_mpa": 116,
+    "long_term_factor": 0.4,
+    "max_temp_c": 162,
+    "conductivity_w_mk": 0.27,
+    "specific_heat_j_kgk": 1100,
+    "expansion_um_mk": 50,
+    "source": "Ensinger TECAPEEK natural。拉伸模量和屈服强度按 ISO 527-2，导热系数和比热按 ISO 22007-4。线膨胀系数取 23–60 ℃ 纵向值。热变形温度取 ISO-R 75 A 法（1.8 MPa）。",
+    "estimated": [
+      "poisson",
+      "long_term_factor"
+    ]
+  },
+  "pvc-u": {
+    "name": "硬聚氯乙烯 PVC-U（灰色板材）",
+    "density_g_cm3": 1.44,
+    "modulus_mpa": 3000,
+    "poisson": 0.38,
+    "yield_mpa": 55,
+    "long_term_factor": 0.4,
+    "conductivity_w_mk": 0.16,
+    "expansion_um_mk": 75,
+    "source": "Röchling Trovidur EC N grey。密度按 ISO 1183-1，拉伸模量和屈服应力按 ISO 527。线膨胀系数为厂商近似值。",
+    "estimated": [
+      "poisson",
+      "long_term_factor",
+      "expansion_um_mk"
+    ]
+  },
+  "hdpe": {
+    "name": "高密度聚乙烯 HDPE（注塑）",
+    "density_g_cm3": 0.954,
+    "modulus_mpa": 950,
+    "poisson": 0.41,
+    "yield_mpa": 24,
+    "long_term_factor": 0.4,
+    "source": "Borealis MG7547S 第 6 版。注塑试样，拉伸模量和屈服应力按 ISO 527-2。",
+    "estimated": [
+      "poisson",
+      "long_term_factor"
+    ]
+  },
+  "pp-h": {
+    "name": "均聚聚丙烯 PP-H（注塑）",
+    "density_g_cm3": 0.905,
+    "modulus_mpa": 1550,
+    "poisson": 0.45,
+    "yield_mpa": 34,
+    "long_term_factor": 0.4,
+    "source": "Borealis HE125MO 第 11 版。注塑级，拉伸模量和屈服应力按 ISO 527-2。",
+    "estimated": [
+      "poisson",
+      "long_term_factor"
+    ]
+  },
+  "pc-abs": {
+    "name": "PC/ABS 合金（注塑）",
+    "density_g_cm3": 1.13,
+    "modulus_mpa": 2350,
+    "poisson": 0.36,
+    "yield_mpa": 54,
+    "long_term_factor": 0.4,
+    "expansion_um_mk": 85,
+    "source": "Covestro Bayblend T65 XF。拉伸模量和屈服应力按 ISO 527，线膨胀系数取 23–55 ℃ 垂直于流动方向的数值。",
+    "estimated": [
+      "poisson",
+      "long_term_factor"
+    ]
+  },
+  "al-2024-t3": {
+    "name": "铝合金 2024-T3",
+    "density_g_cm3": 2.78,
+    "modulus_mpa": 73100,
+    "poisson": 0.33,
+    "yield_mpa": 345,
+    "conductivity_w_mk": 121,
+    "specific_heat_j_kgk": 875,
+    "expansion_um_mk": 23.2,
+    "source": "ASM / MatWeb Aluminum 2024-T3。拉伸屈服强度为典型值，弹性模量取拉压平均值。导热系数取 25 ℃ 值，线膨胀系数取 20–100 ℃ 平均值。"
+  },
+  "al-5052-h32": {
+    "name": "铝合金 5052-H32",
+    "density_g_cm3": 2.68,
+    "modulus_mpa": 70300,
+    "poisson": 0.33,
+    "yield_mpa": 193,
+    "conductivity_w_mk": 138,
+    "specific_heat_j_kgk": 880,
+    "expansion_um_mk": 23.8,
+    "source": "ASM / MatWeb Aluminum 5052-H32。拉伸屈服强度为典型值，弹性模量取拉压平均值。导热系数取 25 ℃ 值，线膨胀系数取 20–100 ℃ 平均值。比热由数据表按相近合金估算。",
+    "estimated": [
+      "specific_heat_j_kgk"
+    ]
+  },
+  "al-6063-t5": {
+    "name": "铝合金 6063-T5",
+    "density_g_cm3": 2.7,
+    "modulus_mpa": 68900,
+    "poisson": 0.33,
+    "yield_mpa": 145,
+    "conductivity_w_mk": 209,
+    "specific_heat_j_kgk": 900,
+    "expansion_um_mk": 23.4,
+    "source": "ASM / MatWeb Aluminum 6063-T5。拉伸屈服强度为典型值，弹性模量取拉压平均值。导热系数取 25 ℃ 值，线膨胀系数取 20–100 ℃ 平均值。"
+  },
+  "al-7075-t6": {
+    "name": "铝合金 7075-T6",
+    "density_g_cm3": 2.81,
+    "modulus_mpa": 71700,
+    "poisson": 0.33,
+    "yield_mpa": 503,
+    "conductivity_w_mk": 130,
+    "specific_heat_j_kgk": 960,
+    "expansion_um_mk": 23.6,
+    "source": "ASM / MatWeb Aluminum 7075-T6。拉伸屈服强度为典型值，弹性模量取拉压平均值。导热系数取 25 ℃ 值，线膨胀系数取 20–100 ℃ 平均值。"
+  },
+  "steel-q355b": {
+    "name": "低合金高强度结构钢 Q355B（厚度 ≤ 16 mm）",
+    "density_g_cm3": 7.85,
+    "modulus_mpa": 206000,
+    "poisson": 0.3,
+    "yield_mpa": 355,
+    "source": "材数库转引 GB/T 1591-2018。采用公称厚度 ≤ 16 mm 的室温上屈服强度下限。密度、模量和泊松比沿用原库钢材估值。",
+    "estimated": [
+      "density_g_cm3",
+      "modulus_mpa",
+      "poisson"
+    ]
+  },
+  "steel-20": {
+    "name": "20 号优质碳素钢（正火试样）",
+    "density_g_cm3": 7.85,
+    "modulus_mpa": 206000,
+    "poisson": 0.3,
+    "yield_mpa": 245,
+    "source": "材数库转引 GB/T 699-2015。采用25 mm 正火试样的屈服强度下限。模量和泊松比沿用原库钢材估值。",
+    "estimated": [
+      "modulus_mpa",
+      "poisson"
+    ]
+  },
+  "steel-45": {
+    "name": "45 号优质碳素钢（标准试样）",
+    "density_g_cm3": 7.85,
+    "modulus_mpa": 206000,
+    "poisson": 0.3,
+    "yield_mpa": 355,
+    "source": "材数库转引 GB/T 699-2015。采用按标准热处理的 25 mm 试样屈服强度下限。模量和泊松比沿用原库钢材估值。",
+    "estimated": [
+      "modulus_mpa",
+      "poisson"
+    ]
+  },
+  "steel-40cr": {
+    "name": "合金结构钢 40Cr（调质试样）",
+    "density_g_cm3": 7.85,
+    "modulus_mpa": 206000,
+    "poisson": 0.3,
+    "yield_mpa": 785,
+    "source": "材数库转引 GB/T 3077-2015。采用25 mm 淬火、回火试样的屈服强度下限。密度、模量和泊松比沿用原库钢材估值。",
+    "estimated": [
+      "density_g_cm3",
+      "modulus_mpa",
+      "poisson"
+    ]
+  },
+  "ss-316l": {
+    "name": "不锈钢 316L（Sanmac 316/316L 退火棒材）",
+    "density_g_cm3": 8.0,
+    "modulus_mpa": 200000,
+    "poisson": 0.3,
+    "yield_mpa": 205,
+    "conductivity_w_mk": 14,
+    "specific_heat_j_kgk": 485,
+    "expansion_um_mk": 16.5,
+    "source": "Alleima Sanmac 316/316L 棒材。取 20 ℃ 下的规定塑性延伸强度 Rp0.2 下限、模量、比热和导热系数。线膨胀系数为 30–100 ℃ 平均值。",
+    "estimated": [
+      "poisson"
+    ]
+  },
+  "cu-c11000-h02": {
+    "name": "电解韧铜 C11000-H02（半硬，6 mm 板材）",
+    "density_g_cm3": 8.89,
+    "modulus_mpa": 117200,
+    "poisson": 0.33,
+    "yield_mpa": 250,
+    "conductivity_w_mk": 391,
+    "specific_heat_j_kgk": 385,
+    "expansion_um_mk": 17.0,
+    "source": "MatWeb C11000-H02 与美国铜业发展协会 C11000。MatWeb 提供密度、泊松比、6 mm 板材 0.5% 总延伸强度和 20–100 ℃ 线膨胀系数。模量、导热系数和比热由协会数据换算。"
+  },
+  "brass-c26000-os050": {
+    "name": "黄铜 C26000-OS050（退火，板材或管材）",
+    "density_g_cm3": 8.53,
+    "modulus_mpa": 110000,
+    "poisson": 0.375,
+    "yield_mpa": 105,
+    "conductivity_w_mk": 120,
+    "specific_heat_j_kgk": 375,
+    "expansion_um_mk": 19.9,
+    "source": "MatWeb C26000 OS050。取指定状态的拉伸屈服强度。导热系数取 20 ℃ 值，线膨胀系数为 20–300 ℃ 平均值。"
+  },
+  "brass-c36000-h02": {
+    "name": "易切削黄铜 C36000-H02（半硬，直径 < 12.7 mm 棒材）",
+    "density_g_cm3": 8.5,
+    "modulus_mpa": 96500,
+    "poisson": 0.31,
+    "yield_mpa": 172.4,
+    "conductivity_w_mk": 116,
+    "specific_heat_j_kgk": 377,
+    "expansion_um_mk": 20.5,
+    "source": "美国铜业发展协会 C36000 与 MatWeb C36000。取协会 H02 棒材 0.5% 总延伸强度典型值，线膨胀系数为 20–300 ℃ 平均值。泊松比采用 MatWeb 计算值。",
+    "estimated": [
+      "poisson"
+    ]
+  },
+  "ti-grade2": {
+    "name": "工业纯钛 Grade 2（退火）",
+    "density_g_cm3": 4.51,
+    "modulus_mpa": 102000,
+    "poisson": 0.34,
+    "yield_mpa": 340,
+    "conductivity_w_mk": 16.4,
+    "specific_heat_j_kgk": 523,
+    "expansion_um_mk": 8.6,
+    "source": "ASM / MatWeb Titanium Grade 2, Annealed。取退火态拉伸模量和屈服强度，线膨胀系数为 20–93 ℃ 平均值。"
+  },
+  "ti-6al-4v": {
+    "name": "钛合金 Ti-6Al-4V（Grade 5，退火）",
+    "density_g_cm3": 4.43,
+    "modulus_mpa": 113800,
+    "poisson": 0.342,
+    "yield_mpa": 880,
+    "conductivity_w_mk": 6.7,
+    "specific_heat_j_kgk": 526.3,
+    "expansion_um_mk": 8.6,
+    "source": "ASM / MatWeb Ti-6Al-4V Grade 5, Annealed。取退火态弹性模量和拉伸屈服强度，线膨胀系数为 20–100 ℃ 平均值。"
+  },
+  "glass-annealed": {
+    "name": "普通浮法玻璃（退火）",
+    "density_g_cm3": 2.5,
+    "modulus_mpa": 70000,
+    "poisson": 0.2,
+    "failure_mode": "brittle",
+    "flexural_strength_mpa": 45,
+    "conductivity_w_mk": 1,
+    "specific_heat_j_kgk": 720,
+    "expansion_um_mk": 9,
+    "source": "AGC《玻璃手册》普通钠钙硅玻璃物性。抗弯强度取 AGC 玻璃安装指南第 6 节表 2 对应热处理状态的数值。"
+  },
+  "glass-heat-strengthened": {
+    "name": "半钢化玻璃（热增强）",
+    "density_g_cm3": 2.5,
+    "modulus_mpa": 70000,
+    "poisson": 0.2,
+    "failure_mode": "brittle",
+    "flexural_strength_mpa": 70,
+    "conductivity_w_mk": 1,
+    "specific_heat_j_kgk": 720,
+    "expansion_um_mk": 9,
+    "source": "物性沿用 AGC《玻璃手册》同类钠钙硅基片的数值，列入估算项。抗弯强度取 AGC 玻璃安装指南第 6 节表 2 对应热处理状态的数值。",
+    "estimated": [
+      "density_g_cm3",
+      "modulus_mpa",
+      "poisson",
+      "conductivity_w_mk",
+      "specific_heat_j_kgk",
+      "expansion_um_mk"
+    ]
+  },
+  "glass-tempered": {
+    "name": "全钢化玻璃（热钢化）",
+    "density_g_cm3": 2.5,
+    "modulus_mpa": 70000,
+    "poisson": 0.2,
+    "failure_mode": "brittle",
+    "flexural_strength_mpa": 120,
+    "conductivity_w_mk": 1,
+    "specific_heat_j_kgk": 720,
+    "expansion_um_mk": 9,
+    "source": "物性沿用 AGC《玻璃手册》同类钠钙硅基片的数值，列入估算项。抗弯强度取 AGC 玻璃安装指南第 6 节表 2 对应热处理状态的数值。",
+    "estimated": [
+      "density_g_cm3",
+      "modulus_mpa",
+      "poisson",
+      "conductivity_w_mk",
+      "specific_heat_j_kgk",
+      "expansion_um_mk"
+    ]
+  },
+  "glass-borosilicate-33": {
+    "name": "高硼硅玻璃 3.3（BOROFLOAT 33）",
+    "density_g_cm3": 2.23,
+    "modulus_mpa": 64000,
+    "poisson": 0.2,
+    "failure_mode": "brittle",
+    "flexural_strength_mpa": 25,
+    "conductivity_w_mk": 1.2,
+    "specific_heat_j_kgk": 830,
+    "expansion_um_mk": 3.25,
+    "source": "SCHOTT BOROFLOAT 33 技术数据表。抗弯强度按 DIN 52292 T1。导热系数取 90 ℃ 值，比热容取 20–100 ℃ 值，线膨胀系数取 20–300 ℃ 值。"
+  },
+  "glass-fused-silica": {
+    "name": "熔融石英玻璃（HPFS 7980）",
+    "density_g_cm3": 2.2,
+    "modulus_mpa": 73000,
+    "poisson": 0.16,
+    "failure_mode": "brittle",
+    "tensile_strength_mpa": 54,
+    "compressive_strength_mpa": 1140,
+    "flexural_strength_mpa": 52.4,
+    "conductivity_w_mk": 1.38,
+    "specific_heat_j_kgk": 770,
+    "expansion_um_mk": 0.52,
+    "source": "Corning HPFS 产品手册，机械及热学性能表。抗弯强度取经磨蚀试样的断裂模量。线膨胀系数取 5–35 ℃ 平均值。"
+  },
+  "stone-granite": {
+    "name": "花岗岩",
+    "density_g_cm3": 2.749,
+    "modulus_mpa": 84400,
+    "poisson": 0.08,
+    "failure_mode": "brittle",
+    "tensile_strength_mpa": 10.93,
+    "compressive_strength_mpa": 106.43,
+    "source": "Scientific Reports（2026），DOI 10.1038/s41598-026-51450-w，表 4 中的 Granite。印度岩样静态试验，抗拉取巴西劈裂强度，抗压取单轴抗压强度。"
+  },
+  "stone-marble": {
+    "name": "大理石（天然大理岩）",
+    "density_g_cm3": 2.865,
+    "modulus_mpa": 47000,
+    "poisson": 0.25,
+    "failure_mode": "brittle",
+    "tensile_strength_mpa": 4.48,
+    "compressive_strength_mpa": 116,
+    "source": "Theoretical and Applied Fracture Mechanics，论文编号 S0167844222001781，表 1。天然状态试样，抗拉取巴西劈裂强度，抗压取单轴抗压强度。"
+  },
+  "stone-basalt": {
+    "name": "致密玄武岩",
+    "density_g_cm3": 2.92,
+    "modulus_mpa": 58740,
+    "poisson": 0.15,
+    "failure_mode": "brittle",
+    "tensile_strength_mpa": 14.19,
+    "compressive_strength_mpa": 58.58,
+    "source": "Scientific Reports（2026），DOI 10.1038/s41598-026-51450-w，表 4 中的 Compact Basalt。印度岩样静态试验，抗拉取巴西劈裂强度，抗压取单轴抗压强度。"
+  },
+  "stone-sandstone": {
+    "name": "砂岩",
+    "density_g_cm3": 2.339,
+    "modulus_mpa": 21830,
+    "poisson": 0.12,
+    "failure_mode": "brittle",
+    "tensile_strength_mpa": 8.22,
+    "compressive_strength_mpa": 91.57,
+    "source": "Scientific Reports（2026），DOI 10.1038/s41598-026-51450-w，表 4 中的 Sandstone。印度岩样静态试验，抗拉取巴西劈裂强度，抗压取单轴抗压强度。"
+  },
+  "stone-limestone": {
+    "name": "石灰岩",
+    "density_g_cm3": 2.71,
+    "modulus_mpa": 68230,
+    "poisson": 0.1,
+    "failure_mode": "brittle",
+    "tensile_strength_mpa": 6.47,
+    "compressive_strength_mpa": 72.6,
+    "source": "Scientific Reports（2026），DOI 10.1038/s41598-026-51450-w，表 4 中的 Limestone。印度岩样静态试验，抗拉取巴西劈裂强度，抗压取单轴抗压强度。"
+  },
+  "stone-dolomite": {
+    "name": "白云岩",
+    "density_g_cm3": 2.722,
+    "modulus_mpa": 79380,
+    "poisson": 0.14,
+    "failure_mode": "brittle",
+    "tensile_strength_mpa": 5.07,
+    "compressive_strength_mpa": 57.13,
+    "source": "Scientific Reports（2026），DOI 10.1038/s41598-026-51450-w，表 4 中的 Dolomite。印度岩样静态试验，抗拉取巴西劈裂强度，抗压取单轴抗压强度。"
+  },
+  "stone-quartzite": {
+    "name": "石英岩",
+    "density_g_cm3": 2.667,
+    "modulus_mpa": 53490,
+    "poisson": 0.12,
+    "failure_mode": "brittle",
+    "tensile_strength_mpa": 10.92,
+    "compressive_strength_mpa": 217.94,
+    "source": "Scientific Reports（2026），DOI 10.1038/s41598-026-51450-w，表 4 中的 Quartzite。印度岩样静态试验，抗拉取巴西劈裂强度，抗压取单轴抗压强度。"
+  },
+  "stone-gneiss": {
+    "name": "片麻岩",
+    "density_g_cm3": 2.615,
+    "modulus_mpa": 111080,
+    "poisson": 0.15,
+    "failure_mode": "brittle",
+    "tensile_strength_mpa": 18.52,
+    "compressive_strength_mpa": 166.79,
+    "source": "Scientific Reports（2026），DOI 10.1038/s41598-026-51450-w，表 4 中的 Gneiss。印度岩样静态试验，抗拉取巴西劈裂强度，抗压取单轴抗压强度。"
+  },
+  "stone-travertine": {
+    "name": "洞石（石灰华，TR-1）",
+    "density_g_cm3": 2.6,
+    "modulus_mpa": 12000,
+    "poisson": 0.26,
+    "failure_mode": "brittle",
+    "tensile_strength_mpa": 4.3,
+    "compressive_strength_mpa": 43,
+    "source": "Chakeri 等，Heliyon 10（2024）e37148，表 2 中的 Travertine (TR-1)。取该试样的弹性参数、巴西劈裂抗拉强度和抗压强度。"
+  },
+  "stone-andesite": {
+    "name": "安山岩（AN-1）",
+    "density_g_cm3": 2.62,
+    "modulus_mpa": 13700,
+    "poisson": 0.24,
+    "failure_mode": "brittle",
+    "tensile_strength_mpa": 5.6,
+    "compressive_strength_mpa": 42,
+    "source": "Chakeri 等，Heliyon 10（2024）e37148，表 2 中的 Andesite (AN-1)。取该试样的弹性参数、巴西劈裂抗拉强度和抗压强度。"
+  },
+  "ceramic-alumina-96": {
+    "name": "氧化铝陶瓷 96%（A476）",
+    "density_g_cm3": 3.7,
+    "modulus_mpa": 320000,
+    "poisson": 0.23,
+    "failure_mode": "brittle",
+    "flexural_strength_mpa": 350,
+    "conductivity_w_mk": 24,
+    "specific_heat_j_kgk": 780,
+    "expansion_um_mk": 7.2,
+    "source": "京瓷精细陶瓷性能表，牌号 A476。抗弯强度按 JIS R 1601 三点弯曲法。导热系数取 20 ℃ 值，线膨胀系数取 40–400 ℃ 值。"
+  },
+  "ceramic-alumina-995": {
+    "name": "氧化铝陶瓷 99.5%（A479S）",
+    "density_g_cm3": 3.9,
+    "modulus_mpa": 370000,
+    "poisson": 0.23,
+    "failure_mode": "brittle",
+    "compressive_strength_mpa": 2350,
+    "flexural_strength_mpa": 360,
+    "conductivity_w_mk": 32,
+    "specific_heat_j_kgk": 780,
+    "expansion_um_mk": 7.2,
+    "source": "京瓷精细陶瓷性能表，牌号 A479S。抗弯强度按 JIS R 1601 三点弯曲法。抗压强度按 JIS R 1608。导热系数取 20 ℃ 值，线膨胀系数取 40–400 ℃ 值。"
+  },
+  "ceramic-zirconia": {
+    "name": "氧化锆陶瓷（Z201N）",
+    "density_g_cm3": 6,
+    "modulus_mpa": 200000,
+    "poisson": 0.31,
+    "failure_mode": "brittle",
+    "flexural_strength_mpa": 1000,
+    "conductivity_w_mk": 3,
+    "specific_heat_j_kgk": 460,
+    "expansion_um_mk": 10.5,
+    "source": "京瓷精细陶瓷性能表，牌号 Z201N。抗弯强度按 JIS R 1601 三点弯曲法。导热系数取 20 ℃ 值，线膨胀系数取 40–400 ℃ 值。"
+  },
+  "ceramic-silicon-carbide": {
+    "name": "碳化硅陶瓷（SC211）",
+    "density_g_cm3": 3.2,
+    "modulus_mpa": 430000,
+    "poisson": 0.16,
+    "failure_mode": "brittle",
+    "flexural_strength_mpa": 540,
+    "conductivity_w_mk": 60,
+    "specific_heat_j_kgk": 670,
+    "expansion_um_mk": 3.7,
+    "source": "京瓷精细陶瓷性能表，牌号 SC211。抗弯强度按 JIS R 1601 三点弯曲法。导热系数取 20 ℃ 值，线膨胀系数取 40–400 ℃ 值。"
+  },
+  "ceramic-silicon-nitride": {
+    "name": "氮化硅陶瓷（SN240）",
+    "density_g_cm3": 3.3,
+    "modulus_mpa": 300000,
+    "poisson": 0.28,
+    "failure_mode": "brittle",
+    "flexural_strength_mpa": 1020,
+    "conductivity_w_mk": 27,
+    "specific_heat_j_kgk": 650,
+    "expansion_um_mk": 2.8,
+    "source": "京瓷精细陶瓷性能表，牌号 SN240。抗弯强度按 JIS R 1601 三点弯曲法。导热系数取 20 ℃ 值，线膨胀系数取 40–400 ℃ 值。"
   }
 }

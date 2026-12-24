@@ -415,6 +415,8 @@ pub struct Toolbox {
     tool_authored: HashMap<String, (String, String)>,
     modeling: Option<crate::modeling::storage::ModelingStore>,
     user_request: Option<crate::modeling::integrity::UserRequest>,
+    /// 用户同意了接下来这次大仿真。
+    simulation_consented: bool,
     home: Option<std::path::PathBuf>,
 }
 
@@ -429,6 +431,7 @@ impl Toolbox {
             tool_authored: HashMap::new(),
             modeling: None,
             user_request: None,
+            simulation_consented: false,
             home: None,
         }
     }
@@ -441,6 +444,7 @@ impl Toolbox {
     pub fn begin_turn(&mut self, turn_id: &str) {
         self.turn_id = turn_id.to_string();
         self.user_request = None;
+        self.simulation_consented = false;
     }
 
     pub fn renderer(&self) -> &Renderer {
@@ -471,7 +475,10 @@ impl Toolbox {
             "create_file" => self.create_file(&args).await,
             "set_render_target" => self.set_render_target(&args),
             "set_measurement_unit" => self.set_measurement_unit(&args),
-            simulate::SIMULATE => self.simulate(&args).await,
+            simulate::SIMULATE => {
+                let consented = std::mem::take(&mut self.simulation_consented);
+                self.simulate(&args, consented).await
+            },
             simulate::MATERIALS => self.list_materials(),
             name if vision::NAMES.contains(&name) => self.execute_vision(name, &args).await,
             name if modeling::is_modeling_tool(name) && self.modeling.is_some() => self.execute_modeling(name, &args).await,

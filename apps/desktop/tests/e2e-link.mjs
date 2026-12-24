@@ -44,6 +44,16 @@ const KILL = 'kill';
 // 每轮按用户那句话里的关键词走一段脚本；脚本用完后一律回答。
 const scripts = {
   场景提问: [ask(), answer('提问完成')],
+  // 9 个工况：内核自己先问用户，用户说先不算。
+  场景仿真: [
+    call('simulate', {
+      spec: {
+        parts: { a: { module: 'cube(10);', material: 'pla' } },
+        cases: Array.from({ length: 9 }, (_, n) => ({ name: `工况${n}`, support: { face: 'bottom' } })),
+      },
+    }),
+    answer('仿真先不算'),
+  ],
   场景编译: [
     call('replace_file', { new_content: 'cube([10, 10, 10)\n' }),
     call('replace_file', { new_content: 'cube([12, 12, 12]);\n' }),
@@ -146,6 +156,7 @@ assert.deepEqual(failed, [], '有流程没走通');
 
 const lastOf = (name) => requests.filter((r) => r.name === name).at(-1)?.history ?? '';
 assert.match(lastOf('场景提问'), /PETG/, '答案没有交给模型');
+assert.match(lastOf('场景仿真'), /chose not to run/, '用户不同意时没有告诉模型');
 const compile = requests.filter((r) => r.name === '场景编译');
 assert.match(compile[1].history, /[Pp]arser error|syntax error/, '编译错误没有告诉模型');
 assert.equal(readFileSync(join(home, 'projects', 'main.scad'), 'utf8'), 'cube([12, 12, 12]);\n');

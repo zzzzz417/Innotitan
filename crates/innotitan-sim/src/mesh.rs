@@ -16,6 +16,8 @@ pub struct Patch {
     pub normal: Point,
     pub area: f64,
     pub corners: [Point; 3],
+    /// 第几个受力零件的。
+    pub part: usize,
 }
 
 impl Patch {
@@ -68,7 +70,7 @@ impl Mesh {
         let [a, b, c] = triangle.map(|i| self.points[i]);
         let normal = cross(sub(b, a), sub(c, a));
         let center = scale(add(add(a, b), c), 1.0 / 3.0);
-        Patch { center, normal: unit(normal), area: length(normal) / 2.0, corners: [a, b, c] }
+        Patch { center, normal: unit(normal), area: length(normal) / 2.0, corners: [a, b, c], part: 0 }
     }
 
     pub fn patches(&self) -> Vec<Patch> {

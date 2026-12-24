@@ -58,6 +58,15 @@
   }
   check('提问并作答', (await until(() => page().includes('提问完成'), 15000)) && (await until(idle, 8000)));
 
+  await say('场景仿真');
+  if (await until(card, 15000)) {
+    check('大仿真先说明时间和占用', /9 个工况.*分钟.*CPU.*GB/s.test(card().innerText), card().innerText);
+    [...card().querySelectorAll('[role="radio"]')].find((o) => o.innerText.includes('先不算')).click();
+    await wait(200);
+    card().querySelector('[data-testid="ai-ask-user-continue"]').click();
+  }
+  check('大仿真先问用户', (await until(() => page().includes('仿真先不算'), 15000)) && (await until(idle, 8000)));
+
   await turn('编译失败后改好', '场景编译', '编译完成');
 
   await say('场景停止');

@@ -142,6 +142,9 @@ pub async fn export(project: PathBuf, output: PathBuf, format: Option<String>) -
 pub async fn sim(project: PathBuf) -> Result<i32> {
     let home = load_config()?.home;
     let (project, renderer) = open(&project)?;
+    if let Some(workload) = sim::workload(&project, target(&project)?).filter(sim::Workload::needs_consent) {
+        eprintln!("{}。按 Ctrl-C 可以中断\n", workload.describe());
+    }
     let report = sim::run(&renderer, &project, target(&project)?, Some(&home)).await.map_err(anyhow::Error::msg)?;
     println!("{}", report.text);
     Ok(i32::from(!report.passed))

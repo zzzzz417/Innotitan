@@ -26,7 +26,8 @@ use crate::model::{
 use crate::policy::{self, PolicyOptions, ToolChoice, ToolEvent};
 use crate::limits::ToolLimits;
 use crate::models::ModelInfo;
-use crate::tools::ask_user::{self, AskRequest, UserPrompter};
+use crate::sim::Workload;
+use crate::tools::ask_user::{self, AskAnswer, AskOption, AskQuestion, AskRequest, UserPrompter};
 use crate::tools::reference::{self, ReferenceImage, ReferenceTurn, VisualContext};
 use crate::tools::step::{self, StepRequest, StepValidator};
 use crate::tools::{self, ToolCaps, ToolOutput, Toolbox, design_state, modeling, multipart};
@@ -638,7 +639,19 @@ impl Agent {
                     force_final = true;
                     ToolOutput::fail(message)
                 } else {
-                    match self.execute_tool(&turn_id, &item_id, &name, &arguments, &state.items, cancel).await {
+                    // 大仿真先由内核问用户，不靠模型自觉。
+                    let big = if name == tools::simulate::SIMULATE { self.toolbox.big_simulation(&arguments) } else { None };
+                    let agreed = match big {
+                        Some(workload) => self.confirm_simulation(&turn_id, &call_id, &workload, &mut emit, cancel).await,
+                        None => Ok(()),
+                    };
+                    let done = match agreed {
+                        Ok(()) => self.execute_tool(&turn_id, &item_id, &name, &arguments, &state.items, cancel).await,
+                        Err(_) if cancel.is_cancelled() => None,
+                        // 说明照样存下来，用户以后可以自己算。
+                        Err(message) => Some(ToolOutput::fail(self.toolbox.save_simulation(&arguments).err().unwrap_or(message))),
+                    };
+                    match done {
                         Some(output) => {
                             budget.record(&name, mutates_project(&name) && !output.failed);
                             output
@@ -734,6 +747,60 @@ impl Agent {
             error,
             record,
         }
+    }
+
+    /// 问用户要不要算这么大的仿真。不同意时返回给模型的说明。
+    /// 提问单独成一个 `ask_user` 条目，客户端按它显示提问；不进模型的历史。
+    async fn confirm_simulation(
+        &mut self,
+        turn_id: &str,
+        call_id: &str,
+        workload: &Workload,
+        emit: &mut (dyn FnMut(Event) + Send),
+        cancel: &CancellationToken,
+    ) -> Result<(), String> {
+        // 没法提问时不拦在这里，工具自己会拒绝并说明。
+        let Some(prompter) = self.prompter.clone() else { return Ok(()) };
+        let option = |label: &str, description: &str| AskOption {
+            label: label.into(),
+            description: Some(description.into()),
+            recommended: false,
+        };
+        let questions = [AskQuestion {
+            header: "仿真量较大".into(),
+            question: format!("这次要算 {}。现在算吗？", workload.describe()),
+            options: vec![option("开始计算", "算的时候可以随时中断"), option("先不算", "让 AI 挑最要紧的几个工况")],
+            allow_custom: true,
+        }];
+        let id = format!("ask-{call_id}");
+        let item = |output: Option<String>, status| Item::ToolCall {
+            id: id.clone(),
+            call_id: id.clone(),
+            name: ask_user::NAME.into(),
+            arguments: serde_json::json!({"questions": &questions}).to_string(),
+            output,
+            status,
+            images: Vec::new(),
+        };
+        emit(Event::ItemStarted { item: item(None, ToolCallStatus::Running) });
+        let selections = prompter.ask(AskRequest { turn_id, item_id: &id, questions: &questions }, cancel).await;
+        let answer = ask_user::result_text(&questions, &selections);
+        emit(Event::ItemCompleted { item: item(Some(answer), ToolCallStatus::Completed) });
+        // 花多少时间要用户明确同意，跳过不算。
+        let reply = match selections.as_deref() {
+            Some([AskAnswer::Option { index: 0 }]) => {
+                self.toolbox.allow_big_simulation();
+                return Ok(());
+            }
+            Some([AskAnswer::Custom { text }]) => format!("The user answered: {text}"),
+            Some([AskAnswer::Option { .. }]) => "The user chose not to run it now.".into(),
+            _ => "The user did not agree.".into(),
+        };
+        Err(format!(
+            "❌ Not run: {reply} It would have been {}. Follow the answer; otherwise simulate only the cases that matter most, at most {}, and say which ones were left out. The spec is saved, so the user can also run it later with /sim or `innotitan sim`.",
+            workload.describe(),
+            crate::sim::FREELY
+        ))
     }
 
     /// 执行一个工具。内核自己处理设计状态和提问，其余交给 [`Toolbox`]。

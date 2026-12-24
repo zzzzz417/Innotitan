@@ -88,7 +88,7 @@ struct Shape {
 /// 没有受压、或倍数大得不用管时返回 None。
 pub fn smallest(
     system: &System,
-    element: &Element,
+    elements: &[Element],
     u: &[f64],
     factor: f64,
     h: f64,
@@ -96,20 +96,25 @@ pub fn smallest(
 ) -> Result<Option<(f64, Vec<f64>)>, Failure> {
     let lattice = system.lattice();
     let integral = gradients();
-    let average: [[f64; 24]; 6] =
-        std::array::from_fn(|row| std::array::from_fn(|i| element.corner_stress.iter().map(|c| c[row][i]).sum::<f64>() / 8.0));
+    let averages: Vec<[[f64; 24]; 6]> = elements
+        .iter()
+        .map(|element| {
+            std::array::from_fn(|row| std::array::from_fn(|i| element.corner_stress.iter().map(|c| c[row][i]).sum::<f64>() / 8.0))
+        })
+        .collect();
     let cells = lattice
         .cells
         .par_iter()
         .zip(&lattice.scale)
-        .map(|(nodes, fill)| {
+        .zip(&lattice.kind)
+        .map(|((nodes, scale), kind)| {
             let local: [f64; 24] = std::array::from_fn(|i| u[nodes[i / 3] as usize * 3 + i % 3]);
-            let [x, y, z, xy, yz, zx]: Tensor = average.map(|row| row.iter().zip(&local).map(|(a, b)| a * b).sum::<f64>());
+            let [x, y, z, xy, yz, zx]: Tensor = averages[*kind as usize].map(|row| row.iter().zip(&local).map(|(a, b)| a * b).sum::<f64>());
             let stress = [[x, xy, zx], [xy, y, yz], [zx, yz, z]];
             std::array::from_fn(|a| {
                 std::array::from_fn(|b| {
                     let sum: f64 = (0..3).flat_map(|i| (0..3).map(move |j| (i, j))).map(|(i, j)| stress[i][j] * integral[i][j][a][b]).sum();
-                    -sum * factor * h * fill
+                    -sum * factor * h * scale
                 })
             })
         })

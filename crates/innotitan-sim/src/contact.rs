@@ -7,9 +7,9 @@ use crate::mesh::{Mesh, Patch};
 use crate::{Point, add, cross, dot, length, scale, sub};
 
 /// 相距不超过它就算挨着。
-const TOUCHING: f64 = 0.5;
+pub const TOUCHING: f64 = 0.5;
 /// 没挨着时，在这个范围内找最近的面，告诉用户差多少。
-const SEARCH: f64 = 5.0;
+pub const SEARCH: f64 = 5.0;
 /// 摩擦相对支撑力的“软硬”：很小，所以有挡边时力由挡边承担，没有才靠摩擦。
 const FRICTION: f64 = 1e-3;
 
@@ -30,7 +30,7 @@ pub struct Push {
 }
 
 /// 按位置分桶的三角形，用来沿短线段找最近的面。
-struct Index<'a> {
+pub struct Index<'a> {
     mesh: &'a Mesh,
     normals: Vec<Point>,
     step: f64,
@@ -38,7 +38,7 @@ struct Index<'a> {
 }
 
 impl<'a> Index<'a> {
-    fn new(mesh: &'a Mesh) -> Self {
+    pub fn new(mesh: &'a Mesh) -> Self {
         let (min, max) = mesh.bounds();
         let step = (0..3).map(|axis| (max[axis] - min[axis]) / 64.0).fold(5.0, f64::max);
         let mut buckets: HashMap<[i32; 3], Vec<u32>> = HashMap::new();
@@ -59,7 +59,7 @@ impl<'a> Index<'a> {
     }
 
     /// 从 `patch` 沿法线到对面的有向距离，负数表示已经插进去了。
-    fn gap(&self, patch: &Patch) -> Option<f64> {
+    pub fn gap(&self, patch: &Patch) -> Option<f64> {
         let ends = [-SEARCH, SEARCH].map(|t| add(patch.center, scale(patch.normal, t)));
         let range = [0, 1, 2].map(|k| {
             let (a, b) = (ends[0][k] / self.step, ends[1][k] / self.step);

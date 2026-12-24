@@ -375,6 +375,54 @@ async fn kernel_tools_ask_and_record_design_state() {
     assert!(next.contains("120×80 的盒子"));
 }
 
+/// 超过 8 个工况先问用户：不同意就不算，同意才算。没法提问时直接拒绝。
+#[tokio::test]
+async fn large_simulations_need_the_users_consent() {
+    let dir = tempfile::tempdir().unwrap();
+    let openscad = fake_openscad(dir.path());
+    let project_dir = dir.path().join("project");
+    let cases: Vec<Value> =
+        (1..=9).map(|n| json!({"name": format!("压 {n}"), "support": {"face": "bottom"}, "extra": [{"on": "a", "at": "top", "force_n": [0, 0, -n]}]})).collect();
+    let spec = json!({"spec": {"parts": {"a": {"module": "a();", "material": "pla"}}, "cases": cases}});
+    let (base, recorded) = start_model(vec![
+        call("call_no", "simulate", spec.clone()),
+        answer("好，先不算。"),
+        call("call_yes", "simulate", json!({})),
+        answer("算完了。"),
+        call("call_alone", "simulate", json!({})),
+        answer("没法问。"),
+    ])
+    .await;
+    let mut agent = agent(&base, &project_dir, openscad);
+    std::fs::write(project_dir.join("main.scad"), "cube(10);").unwrap();
+    agent.toolbox.project = Project::open(&project_dir).unwrap();
+    let results = project_dir.join(".innotitan/sim");
+
+    for (choice, ran) in [(1, false), (0, true)] {
+        let prompter = Arc::new(FakePrompter { asked: Default::default(), answer: Some(vec![AskAnswer::Option { index: choice }]) });
+        agent.set_prompter(Some(prompter.clone()));
+        let mut events = Vec::new();
+        let outcome = agent.run_turn("算一下", &CancellationToken::new(), &mut |e| events.push(e)).await;
+        assert_eq!(outcome.status, TurnStatus::Completed, "{:?}", outcome.error);
+        let asked = prompter.asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1, "{events:?}");
+        let question = &asked[0].1[0].question;
+        assert!(question.contains("9 个工况") && question.contains("分钟") && question.contains("CPU") && question.contains("GB"), "{question}");
+        // 客户端按 ask_user 条目显示提问，ID 要对得上。
+        assert!(events.iter().any(|e| matches!(e, Event::ItemStarted { item: Item::ToolCall { id, name, .. } } if name == "ask_user" && *id == asked[0].0)));
+        assert_eq!(results.join("0001/result.json").is_file(), ran, "{events:?}");
+    }
+    agent.set_prompter(None);
+    agent.run_turn("再算", &CancellationToken::new(), &mut |_| {}).await;
+    assert!(!results.join("0002").exists());
+
+    let requests = recorded.lock().unwrap().clone();
+    let refused = tool_output(&requests[1].body, "call_no");
+    assert!(refused.contains("chose not to run") && project_dir.join("main.sim.json").is_file(), "{refused}");
+    assert!(tool_output(&requests[3].body, "call_yes").contains("工况 9「压 9」"));
+    assert!(tool_output(&requests[5].body, "call_alone").contains("/sim"));
+}
+
 /// 没有宿主提问方式、模型不能看图时，这些工具都不提供。
 #[tokio::test]
 async fn optional_tools_follow_capabilities() {

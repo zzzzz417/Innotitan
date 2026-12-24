@@ -16,8 +16,8 @@ use innotitan_render::off;
 pub use innotitan_sim::material::{Library, Material};
 use innotitan_sim::material::Custom;
 pub use innotitan_sim::spec::Spec;
-use innotitan_sim::spec::{Case, Duration, Limits};
-use innotitan_sim::{Critical, Load, Mesh, Options, Outcome, Problem, Stop, Sweep, Worst};
+use innotitan_sim::spec::{Case, Duration, JointKind, Limits, Part};
+use innotitan_sim::{Body, Critical, JointOutcome, Load, Mesh, Options, Outcome, Problem, Stop, Sweep, Worst};
 use serde::Serialize;
 use serde_json::json;
 
@@ -26,6 +26,8 @@ use crate::render::{DiagnosticKind, RenderInput, Renderer, View, format_diagnost
 
 /// 用户自己的材料，放在数据目录（`~/.innotitan`）里。
 pub const MATERIALS_FILE: &str = "materials.json";
+/// 计算时最多占多少内存；工况是一个个算的，多了也不会增加。
+const MEMORY_GB: f64 = 1.0;
 
 /// 入口文件对应的仿真说明：`parts/stand.scad` → `parts/stand.sim.json`。
 pub fn spec_path(target: &str) -> String {
@@ -47,6 +49,56 @@ pub fn materials(home: Option<&Path>) -> Result<Library, String> {
     Ok(library)
 }
 
+/// 工况或受力零件不超过这么多时，AI 可以自己决定算；再多要先问用户。
+pub const FREELY: usize = 8;
+
+/// 一次仿真大概要占用多少。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Workload {
+    pub cases: usize,
+    pub structures: usize,
+    pub minutes: f64,
+    pub cores: usize,
+}
+
+impl Workload {
+    pub fn new(spec: &Spec) -> Self {
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let structures = spec.structures().count();
+        let several = structures > 1;
+        // 12 核 Mac 上每个工况的秒数，按形状复杂的算，简单的能快四倍；力会变的要多算好几遍。核少时按比例变慢。
+        let seconds = |case: &Case| match (case.extra.iter().any(|f| f.at_to.is_some() || f.force_to_n.is_some()), several) {
+            (false, false) => 17.0,
+            (false, true) => 27.0,
+            (true, false) => 60.0,
+            (true, true) => 90.0,
+        };
+        let slower = (12.0 / cores as f64).max(1.0);
+        let minutes = spec.cases.iter().map(seconds).sum::<f64>() * slower / 60.0;
+        Self { cases: spec.cases.len(), structures, minutes, cores }
+    }
+
+    pub fn needs_consent(&self) -> bool {
+        self.cases > FREELY || self.structures > FREELY
+    }
+
+    pub fn describe(&self) -> String {
+        format!(
+            "{} 个工况、{} 个受力零件，预计 {} 到 {} 分钟，期间基本占满 {} 个 CPU 核心，内存约 {MEMORY_GB} GB",
+            self.cases,
+            self.structures,
+            (self.minutes / 4.0).ceil(),
+            self.minutes.ceil(),
+            self.cores
+        )
+    }
+}
+
+/// 读 `target` 的仿真说明，估算要占用多少。读不了时没有，运行时会说明原因。
+pub fn workload(project: &Project, target: &str) -> Option<Workload> {
+    Some(Workload::new(&Spec::parse(&project.read_file(&spec_path(target))?).ok()?))
+}
+
 /// 每种材料一行。
 pub fn list_materials(library: &Library) -> String {
     let row = |(id, m): (&str, &Material)| {
@@ -55,9 +107,15 @@ pub fn list_materials(library: &Library) -> String {
         let heat = m.max_temp_c.map_or(String::new(), |v| format!("，{v} ℃ 以上变软"));
         let guessed =
             if m.estimated.is_empty() { String::new() } else { format!("\n    估计值，没有出处：{}", m.estimated.join("、")) };
+        let strength = [("屈服", m.yield_mpa), ("抗拉", m.tensile_strength_mpa), ("抗弯", m.flexural_strength_mpa), ("抗压", m.compressive_strength_mpa)]
+            .iter()
+            .filter_map(|(what, value)| Some(format!("{what} {} MPa", (*value)?)))
+            .collect::<Vec<_>>()
+            .join("，");
+        let brittle = if m.brittle() { "脆性，" } else { "" };
         format!(
-            "{id}  {}\n    模量 {} MPa，强度 {} MPa{layers}{lasting}，密度 {} g/cm³{heat}\n    出处：{}{guessed}",
-            m.name, m.modulus_mpa, m.yield_mpa, m.density_g_cm3, m.source
+            "{id}  {}\n    {brittle}模量 {} MPa，{strength}{layers}{lasting}，密度 {} g/cm³{heat}\n    出处：{}{guessed}",
+            m.name, m.modulus_mpa, m.density_g_cm3, m.source
         )
     };
     library.iter().map(row).collect::<Vec<_>>().join("\n")
@@ -160,9 +218,9 @@ pub async fn run(renderer: &Renderer, project: &Project, target: &str, home: Opt
     let spec = Spec::parse(&text).map_err(|e| format!("{path}：{e}"))?;
     let mut library = materials(home)?;
     library.extend(&spec.materials).map_err(|e| format!("{path}：{e}"))?;
-    let (name, part) = spec.structure();
-    let id = part.material.as_deref().unwrap_or_default();
-    library.get(id).map_err(|e| format!("零件 {name}：{e}"))?;
+    for (name, part) in spec.structures() {
+        library.get(part.material.as_deref().unwrap_or_default()).map_err(|e| format!("零件 {name}：{e}"))?;
+    }
 
     let source = project.read_file(target).ok_or_else(|| format!("读不到 {target}"))?;
     let names: Vec<&String> = spec.parts.keys().collect();
@@ -228,58 +286,69 @@ struct Job {
 }
 
 impl Job {
+    /// 受力零件和各自的材料。
+    fn structures(&self) -> Result<Vec<(&str, &Part, &Material)>, String> {
+        self.spec.structures().map(|(name, part)| Ok((name, part, self.library.get(part.material.as_deref().unwrap_or_default())?))).collect()
+    }
+
     fn run(self) -> Result<Report, String> {
         let spec = &self.spec;
-        let (name, part) = spec.structure();
-        let material = self.library.get(part.material.as_deref().unwrap_or_default())?;
-        let infill = part.infill.unwrap_or(1.0);
+        let structures = self.structures()?;
+        let solid = structures.iter().all(|(_, part, _)| part.infill.unwrap_or(1.0) >= 1.0);
+        let bodies: Vec<Body> = structures
+            .iter()
+            .map(|(name, part, material)| Body { name, mesh: &self.meshes[*name], material, print_up: print_up(part) })
+            .collect();
+        let limits = &spec.limits;
         let mut done: Vec<Done> = Vec::new();
-        for case in &spec.cases {
+        let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+        // 每个工况要给用户看的图，最后只留最危险那个的。
+        let mut shown = Vec::new();
+        for (index, case) in spec.cases.iter().enumerate() {
             let loads = spec
                 .loads()
                 .map(|(name, part)| Load { name, mesh: &self.meshes[name], mass_kg: part.mass_kg.unwrap_or_default() })
                 .collect();
-            let problem =
-                Problem { mesh: &self.meshes[name], material, print_up: part.print_up.unwrap_or([0.0, 0.0, 1.0]), loads, case };
+            let problem = Problem { bodies: bodies.clone(), joints: &spec.joints, loads, case };
             let sweep = innotitan_sim::sweep(&problem, &Options::default(), &self.stop).map_err(|stop| match stop {
                 Stop::Cancelled => "已中断".to_string(),
                 Stop::Problem(reason) => format!("工况「{}」没法算：{reason}", case.name),
             })?;
             let verdicts: Vec<Verdict> =
-                sweep.worst.iter().map(|worst| Verdict::new(&worst.outcome, &spec.limits, infill >= 1.0)).collect();
+                sweep.worst.iter().map(|worst| Verdict::new(&worst.outcome, limits, solid && !untold(case, &structures))).collect();
             let verdict = [Verdict::Fail, Verdict::Unsure].into_iter().find(|v| verdicts.contains(v)).unwrap_or(Verdict::Pass);
-            done.push(Done { case, sweep, verdict });
-        }
-
-        let mut files: Vec<(String, Vec<u8>)> = Vec::new();
-        let limits = &spec.limits;
-        let worst = (0..done.len()).min_by(|&a, &b| done[a].margin(limits).total_cmp(&done[b].margin(limits))).unwrap_or(0);
-        let mut images = Vec::new();
-        for (index, ran) in done.iter().enumerate() {
+            let mut ran = Done { case, sweep, verdict };
             if self.stop.load(Ordering::Relaxed) {
                 return Err("已中断".into());
             }
             let number = index + 1;
             let (stress, model) = picture::stress(&ran.weakest().outcome)?;
             let mut pictures = vec![("stress", stress), ("deformation", picture::deformation(&ran.most_bent().outcome)?)];
+            let mut models = vec![("stress", model)];
             let buckled = &ran.first_to_buckle().outcome;
-            // 离失稳很远时，形状没什么可看的。
-            if buckled.buckling_factor.is_some_and(|times| times < limits.buckling_factor * 5.0) {
-                pictures.push(("buckling", picture::buckling(buckled)?));
+            if buckled.buckling_factor.is_some() {
+                let (png, shape) = picture::buckling(buckled)?;
+                pictures.push(("buckling", png));
+                models.push(("buckling", shape));
             }
-            if index == worst {
-                let show = if buckled.buckling_factor.is_some_and(|times| times < limits.buckling_factor) { 3 } else { 2 };
-                images = pictures.iter().take(show).map(|(_, png)| png.clone()).collect();
-            }
+            let show = if buckled.buckling_factor.is_some_and(|times| times < limits.buckling_factor) { 3 } else { 2 };
+            shown.push(pictures.iter().take(show).map(|(_, png)| png.clone()).collect::<Vec<_>>());
             files.extend(pictures.into_iter().map(|(kind, png)| (format!("{number}-{kind}.png"), png)));
             if !ran.sweep.steps.is_empty() {
                 let png = chart::draw(&ran.sweep.steps, limits.safety_factor, limits.buckling_factor, limits.max_deflection_mm)?;
                 files.push((format!("{number}-sweep.png"), png));
             }
-            let mesh = innotitan_export::Mesh { positions: &model.positions, triangles: &model.triangles, colors: &model.colors };
-            let glb = export(&mesh, Format::Glb, "stress").map_err(|e| e.to_string())?;
-            files.extend(glb.into_iter().map(|file| (format!("{number}-stress.glb"), file.bytes)));
+            for (kind, model) in &models {
+                let mesh = innotitan_export::Mesh { positions: &model.positions, triangles: &model.triangles, colors: &model.colors };
+                let glb = export(&mesh, Format::Glb, kind).map_err(|e| e.to_string())?;
+                files.extend(glb.into_iter().map(|file| (format!("{number}-{kind}.glb"), file.bytes)));
+            }
+            // 画完就不要了，工况再多也不多占内存。
+            ran.sweep.worst.iter_mut().for_each(|worst| worst.outcome.surface = Default::default());
+            done.push(ran);
         }
+        let worst = (0..done.len()).min_by(|&a, &b| done[a].margin(limits).total_cmp(&done[b].margin(limits))).unwrap_or(0);
+        let images = shown.swap_remove(worst);
         let cases: Vec<_> = done
             .iter()
             .map(|Done { case, sweep, verdict }| {
@@ -288,15 +357,17 @@ impl Job {
                 json!({"name": case.name, "verdict": verdict, "results": results, "steps": sweep.steps})
             })
             .collect();
+        let materials: BTreeMap<&str, _> =
+            structures.iter().map(|(name, part, material)| (*name, json!({"id": part.material, "values": material}))).collect();
         let record = json!({
             "target": self.target,
-            "material": {"id": part.material, "values": material},
+            "materials": materials,
             "spec": spec,
             "cases": cases,
         });
         files.push(("result.json".into(), serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?));
 
-        let mut text = self.describe(&done, material, infill);
+        let mut text = self.describe(&done, &structures);
         files.push(("report.md".into(), text.clone().into_bytes()));
         let dir = save(&self.root, &files).map_err(|e| format!("保存仿真结果失败：{e}"))?;
         let shown = dir.strip_prefix(&self.root).unwrap_or(&dir).to_string_lossy().replace('\\', "/");
@@ -304,12 +375,15 @@ impl Job {
         Ok(Report { text, worst, images, passed: done.iter().all(|ran| ran.verdict == Verdict::Pass), dir })
     }
 
-    fn describe(&self, done: &[Done], material: &Material, infill: f64) -> String {
+    fn describe(&self, done: &[Done], structures: &[(&str, &Part, &Material)]) -> String {
         let limits = &self.spec.limits;
-        let (name, part) = self.spec.structure();
-        let mass = done.first().map_or(0.0, |ran| ran.weakest().outcome.part_mass_kg) * 1000.0;
+        let several = structures.len() > 1;
         let mut lines = vec![format!("静力仿真：{}", self.target)];
-        lines.push(format!("受力零件 {name}：{}，实心约 {} g", material.name, number(mass)));
+        let first = done.first().map(|ran| &ran.weakest().outcome.parts);
+        for (index, (name, _, material)) in structures.iter().enumerate() {
+            let mass = first.map_or(0.0, |parts| parts[index].mass_kg) * 1000.0;
+            lines.push(format!("受力零件 {name}：{}，实心约 {} g", material.name, number(mass)));
+        }
         for (name, part) in self.spec.loads() {
             lines.push(format!("重物 {name}：{} kg", part.mass_kg.unwrap_or_default()));
         }
@@ -342,9 +416,18 @@ impl Job {
                 (Critical::Yield, Duration::Long) => "材料长期受力后屈服",
                 (Critical::Yield, Duration::Short) => "材料屈服",
                 (Critical::Layers, _) => "打印的层与层被拉开",
+                (Critical::Crack, _) => "材料被拉裂",
+                (Critical::Crush, _) => "材料被压碎",
             };
             lines.push(format!("  安全系数 {}（要求至少 {}），最弱处{how}{}", times(outcome.safety_factor), limits.safety_factor, when(weakest)));
-            lines.push(format!("  最弱处在 {}，等效应力 {} MPa", place(outcome.weakest_at), number(outcome.stress_mpa)));
+            let whose = if several { format!("{} 的 ", outcome.parts[outcome.weakest_part].name) } else { String::new() };
+            lines.push(format!("  最弱处在 {whose}{}，等效应力 {} MPa", place(outcome.weakest_at), number(outcome.stress_mpa)));
+            if several {
+                let lowest = |index: usize| sweep.worst.iter().map(|w| w.outcome.parts[index].safety_factor).fold(f64::INFINITY, f64::min);
+                let parts: Vec<String> =
+                    structures.iter().enumerate().map(|(index, (name, ..))| format!("{name} {}", times(lowest(index)))).collect();
+                lines.push(format!("  各零件的安全系数：{}", parts.join("，")));
+            }
             let buckled = ran.first_to_buckle();
             lines.push(match buckled.outcome.buckling_factor {
                 Some(factor) => format!("  失稳：力放大到 {}会压弯（要求至少 {} 倍）{}", if factor >= 100.0 { "100 倍以上才".into() } else { number(factor) + " 倍" }, limits.buckling_factor, when(buckled)),
@@ -361,6 +444,9 @@ impl Job {
             let tipping = ran.closest_to_tipping();
             if let Some(margin) = tipping.outcome.tip_margin_mm {
                 lines.push(format!("  放得稳：合力落点离支撑边缘还有 {} mm{}", number(margin), when(tipping)));
+            }
+            if several {
+                lines.extend(joints(sweep));
             }
             let widest = |change: fn(&Outcome) -> f64| sweep.worst.iter().map(|w| change(&w.outcome)).fold(0.0, f64::max) * 100.0;
             lines.push(format!(
@@ -379,26 +465,105 @@ impl Job {
         }
         lines.push(String::new());
         lines.extend(self.notes.iter().map(|note| format!("注意：{note}")));
-        if infill < 1.0 {
-            lines.push(format!("注意：填充率 {:.0}% 的件比实心弱，这里按实心算，合格也只能参考", infill * 100.0));
+        for (name, part, _) in structures {
+            let whose = if several { format!("{name} 的") } else { String::new() };
+            if let Some(infill) = part.infill.filter(|infill| *infill < 1.0) {
+                lines.push(format!("注意：{whose}填充率 {:.0}% 的件比实心弱，这里按实心算，合格也只能参考", infill * 100.0));
+            }
+        }
+        let brittle: Vec<&str> = structures.iter().filter(|(.., material)| material.brittle()).map(|(name, ..)| *name).collect();
+        if !brittle.is_empty() {
+            let names = brittle.join("、");
+            lines.push(format!("注意：{names} 是脆性材料，会突然断，划伤、缺口和内部裂纹都会让它比数据弱很多，安全系数要留得比塑料和金属大"));
+            if done.iter().any(|ran| untold(ran.case, structures)) {
+                lines.push("注意：脆性材料长期受力会变弱，材料数据里没有这一项（long_term_factor），这里没有折减，合格也只能参考".into());
+            }
         }
         let mut assumptions = vec!["按实心、小变形算，不含长期受力后慢慢变弯（蠕变）的量".to_string()];
-        if material.layer_strength_mpa.is_some() {
-            let up = part.print_up.unwrap_or([0.0, 0.0, 1.0]);
-            assumptions.push(format!("打印时朝上的方向是 [{}]", up.map(number).join(", ")));
+        // 几个零件前提一样时合成一句。
+        let mut shared: Vec<(String, Vec<&str>)> = Vec::new();
+        let mut assume = |text: String, name| match shared.iter_mut().find(|(known, _)| *known == text) {
+            Some((_, names)) => names.push(name),
+            None => shared.push((text, vec![name])),
+        };
+        for &(name, part, material) in structures {
+            if material.layer_strength_mpa.is_some() {
+                assume(format!("打印时朝上的方向是 [{}]", print_up(part).map(number).join(", ")), name);
+            }
+            if material.long_term_factor < 1.0 && done.iter().any(|ran| ran.case.duration == Duration::Long) {
+                assume(format!("长期受力的强度和抗失稳能力按 {} 倍算", material.long_term_factor), name);
+            }
         }
-        if material.long_term_factor < 1.0 && done.iter().any(|ran| ran.case.duration == Duration::Long) {
-            assumptions.push(format!("长期受力的强度和抗失稳能力按 {} 倍算", material.long_term_factor));
+        for (text, names) in shared {
+            assumptions.push(if several { format!("{} {text}", names.join("、")) } else { text });
         }
-        assumptions.push("紧挨支撑的一圈应力不计".into());
+        if several {
+            assumptions.push("零件之间挨着就算贴紧，靠摩擦的系数按 0.3 算；螺丝没有算预紧力，螺丝、螺纹和胶本身会不会坏也没有算，要按上面的力自己核对".into());
+            assumptions.push("紧挨支撑、螺丝和靠着的面的一圈应力不计".into());
+        } else {
+            assumptions.push("紧挨支撑的一圈应力不计".into());
+        }
         lines.push(format!("前提：{}", assumptions.join("；")));
-        lines.push(format!("材料数据：{}", material.source));
-        if !material.estimated.is_empty() {
-            lines.push(format!("其中估计的：{}", material.estimated.join("、")));
+        let mut sources: Vec<&Material> = Vec::new();
+        for (.., material) in structures {
+            if !sources.contains(material) {
+                sources.push(material);
+            }
+        }
+        for material in sources {
+            let whose = if several { format!("（{}）", material.name) } else { String::new() };
+            lines.push(format!("材料数据{whose}：{}", material.source));
+            if !material.estimated.is_empty() {
+                lines.push(format!("其中估计的：{}", material.estimated.join("、")));
+            }
         }
         lines.push("这是设计参考，不能代替实物测试或安全认证".into());
         lines.join("\n")
     }
+}
+
+/// 脆性材料长期受力，又不知道该打几折。
+fn untold(case: &Case, structures: &[(&str, &Part, &Material)]) -> bool {
+    case.duration == Duration::Long && structures.iter().any(|(.., material)| material.brittle() && material.long_term_factor >= 1.0)
+}
+
+fn print_up(part: &Part) -> [f64; 3] {
+    part.print_up.unwrap_or([0.0, 0.0, 1.0])
+}
+
+/// 每对零件之间传多大的力；力会变时取最大的。
+fn joints(sweep: &Sweep) -> Vec<String> {
+    let all = || sweep.worst.iter().map(|worst| &worst.outcome.joints);
+    let mut lines = Vec::new();
+    for (index, joint) in sweep.worst[0].outcome.joints.iter().enumerate() {
+        let most = |value: &dyn Fn(&JointOutcome) -> f64| number(all().map(|joints| value(&joints[index])).fold(0.0, f64::max));
+        let pair = joint.parts.join(" – ");
+        match joint.kind {
+            JointKind::Bonded => lines.push(format!(
+                "  {pair} 粘住：{} mm² 的面要承受拉力 {} N、横向力 {} N",
+                number(joint.area_mm2),
+                most(&|j| j.pull_n),
+                most(&|j| j.shear_n)
+            )),
+            JointKind::Contact => lines.push(format!(
+                "  {pair} 靠着{}：压力 {} N，横向摩擦 {} N",
+                if joint.declared { "" } else { "（说明里没写怎么连，按没有固定算）" },
+                most(&|j| j.press_n),
+                most(&|j| j.shear_n)
+            )),
+            JointKind::Screw => {
+                for (screw, outcome) in joint.screws.iter().enumerate() {
+                    lines.push(format!(
+                        "  {pair} 的螺丝 {}：拉力 {} N，横向力 {} N",
+                        place(outcome.at),
+                        most(&|j| j.screws[screw].pull_n),
+                        most(&|j| j.screws[screw].shear_n)
+                    ));
+                }
+            }
+        }
+    }
+    lines
 }
 
 /// 倍数，大得没有意义时不写具体数字。
@@ -492,9 +657,32 @@ translate([200, 0, 0]) sphere(30); // 别的东西不算进来";
         let volume = 60.0 * 40.0 * 20.0 - 44.0 * 40.0 * 14.0;
         let mass = record["cases"][0]["results"][0]["result"]["part_mass_kg"].as_f64().unwrap();
         assert!((mass - volume * 1.27e-6).abs() < 1e-9, "{mass}");
-        assert_eq!(record["material"]["values"]["modulus_mpa"], 1500.0);
+        assert_eq!(record["materials"]["stand"]["values"]["modulus_mpa"], 1500.0);
         // 源文件没有被改动。
         assert_eq!(project.read_file("main.scad").unwrap(), STAND);
+    }
+
+    #[tokio::test]
+    async fn assemblies_report_every_part_and_screw() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = r#"{"parts": {
+            "left": {"module": "cube([6, 60, 50]);", "material": "petg"},
+            "right": {"module": "translate([94, 0, 0]) cube([6, 60, 50]);", "material": "petg"},
+            "top": {"module": "translate([0, 0, 50]) cube([100, 60, 4]);", "material": "al-6061-t6"},
+            "box": {"module": "translate([20, 10, 54]) cube([60, 40, 30]);", "role": "load", "mass_kg": 5}},
+            "joints": [{"type": "screw", "parts": ["top", "left"], "points": [[3, 15, 50], [3, 45, 50]], "diameter_mm": 3}],
+            "cases": [{"name": "放箱子", "support": {"face": "bottom"}}]}"#;
+        let project = project(dir.path(), Some(spec));
+        let report = run(&Renderer::system(Engine::Builtin, None), &project, "main.scad", None).await.unwrap();
+        println!("{}", report.text);
+        for text in ["受力零件 left：PETG", "受力零件 top：", "各零件的安全系数：left ", "left – top 的螺丝 (3.0, 45.0, 50.0)：拉力 ", "right – top 靠着（说明里没写怎么连", "螺纹"] {
+            assert!(report.text.contains(text), "缺少 {text}");
+        }
+        let record: serde_json::Value = serde_json::from_slice(&std::fs::read(report.dir.join("result.json")).unwrap()).unwrap();
+        let result = &record["cases"][0]["results"][0]["result"];
+        assert_eq!((result["parts"].as_array().unwrap().len(), result["joints"].as_array().unwrap().len()), (3, 2));
+        let picture = std::fs::read(report.dir.join("1-stress.png")).unwrap();
+        assert_eq!(picture, report.images[0]);
     }
 
     #[tokio::test]
@@ -502,7 +690,9 @@ translate([200, 0, 0]) sphere(30); // 别的东西不算进来";
         let dir = tempfile::tempdir().unwrap();
         let spec = r#"{"parts": {"post": {"module": "translate([0, 0, 0]) cube([6, 6, 140]);", "material": "pla"}},
             "cases": [{"name": "压柱顶", "duration": "short", "gravity": false, "support": {"face": "bottom", "kind": "fixed"},
-                       "extra": [{"on": "post", "at": "top", "force_n": [0, 0, -5], "force_to_n": [0, 0, -40]}]}]}"#;
+                       "extra": [{"on": "post", "at": "top", "force_n": [0, 0, -5], "force_to_n": [0, 0, -40]}]},
+                      {"name": "轻轻压", "duration": "short", "gravity": false, "support": {"face": "bottom", "kind": "fixed"},
+                       "extra": [{"on": "post", "at": "top", "force_n": [0, 0, -1]}]}]}"#;
         let project = project(dir.path(), Some(spec));
         let report = run(&Renderer::system(Engine::Builtin, None), &project, "main.scad", None).await.unwrap();
         println!("{}", report.text);
@@ -511,9 +701,35 @@ translate([200, 0, 0]) sphere(30); // 别的东西不算进来";
         for text in ["粗算了 5 种", "失稳：力放大到 0.7", "post 上 top 侧的力为 [0, 0, -40] N 时"] {
             assert!(report.text.contains(text), "缺少 {text}");
         }
-        for name in ["1-buckling.png", "1-sweep.png"] {
+        for name in ["1-buckling.png", "1-buckling.glb", "1-sweep.png", "2-buckling.png", "2-buckling.glb"] {
             assert!(report.dir.join(name).is_file(), "缺少 {name}");
         }
+    }
+
+    /// 玻璃按拉裂判断；长期受力没有折减数据，不能说合格。
+    #[tokio::test]
+    async fn brittle_parts_are_reported_with_care() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = project(dir.path(), Some(&SPEC.replace("petg", "glass-tempered").replace("-4000", "-40")));
+        let report = run(&Renderer::system(Engine::Builtin, None), &project, "main.scad", None).await.unwrap();
+        println!("{}", report.text);
+        assert!(!report.passed);
+        for text in ["工况 1「放书」：⚠️ 不能确定", "工况 2「用力压」：✅ 合格", "材料被", "stand 是脆性材料", "long_term_factor"] {
+            assert!(report.text.contains(text), "缺少 {text}");
+        }
+        assert!(list_materials(&Library::default()).contains("脆性，模量 70000 MPa，抗弯 45 MPa"));
+    }
+
+    #[test]
+    fn many_cases_need_consent() {
+        let mut spec = Spec::parse(SPEC).unwrap();
+        spec.cases = vec![spec.cases[0].clone(); FREELY];
+        assert!(!Workload::new(&spec).needs_consent());
+        let short = Workload::new(&spec).minutes;
+        spec.cases.push(spec.cases[0].clone());
+        let more = Workload::new(&spec);
+        assert!(more.needs_consent() && more.minutes > short);
+        assert!(more.describe().contains("9 个工况") && more.describe().contains("CPU"));
     }
 
     #[tokio::test]
@@ -540,7 +756,7 @@ translate([200, 0, 0]) sphere(30); // 别的东西不算进来";
         let write = |text: &str| std::fs::write(home.path().join(MATERIALS_FILE), text).unwrap();
         write(r#"{"my-pla": {"base": "pla", "yield_mpa": 40, "source": "自己拉的"}}"#);
         let library = materials(Some(home.path())).unwrap();
-        assert_eq!(library.get("my-pla").unwrap().yield_mpa, 40.0);
+        assert_eq!(library.get("my-pla").unwrap().yield_mpa, Some(40.0));
         assert!(list_materials(&library).contains("自己拉的"));
         write("{");
         assert!(materials(Some(home.path())).unwrap_err().contains("格式不对"));

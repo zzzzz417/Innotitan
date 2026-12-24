@@ -4,17 +4,22 @@
 //! 单位：毫米、牛、兆帕（N/mm²），Z 朝上。
 
 mod analysis;
+#[cfg(test)]
+mod assembly_tests;
 mod buckling;
 mod contact;
 mod element;
 mod grid;
+mod islands;
+mod joint;
 pub mod material;
 mod mesh;
 mod solver;
 pub mod spec;
 mod sweep;
 
-pub use analysis::{Critical, Load, Options, Outcome, Problem, Stop, Surface};
+pub use analysis::{Body, Critical, Load, Options, Outcome, PartOutcome, Problem, Stop, Surface};
+pub use joint::{JointOutcome, ScrewOutcome};
 pub use mesh::Mesh;
 pub use sweep::{Moment, Step, Sweep, Worst, describe, sweep};
 

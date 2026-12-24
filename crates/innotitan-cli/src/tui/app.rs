@@ -10,7 +10,9 @@ use crossterm::style::Color;
 use innotitan_core::agent::{Agent, new_id};
 use innotitan_core::history::TurnStatus;
 use innotitan_core::protocol::{AskAnswer, AskQuestion, DeltaKind, Event, Item, ToolCallStatus};
+use innotitan_core::project::Project;
 use innotitan_core::runtime::{ManagedThread, Runtime};
+use innotitan_core::sim;
 use innotitan_core::tools::ask_user;
 use innotitan_core::tools::reference::{MAX_REFERENCE_IMAGES, ReferenceImage};
 use tokio::sync::{mpsc, oneshot};
@@ -852,6 +854,10 @@ impl App {
             return self.error("项目没有渲染目标，先用 /target 选一个");
         };
         let (runtime, root) = (self.runtime.clone(), self.project_root.clone());
+        let workload = Project::open(&root).ok().and_then(|project| sim::workload(&project, &target));
+        if let Some(workload) = workload.filter(sim::Workload::needs_consent) {
+            self.note(&workload.describe());
+        }
         self.spawn_job("仿真中", async move { commands::simulate(&runtime, &root, &target).await });
     }
 
