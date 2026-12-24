@@ -1,4 +1,4 @@
-//! `config`、`models`、`render`、`export`：查看配置，列模型，只渲染或导出、不调模型。
+//! `config`、`models`、`materials`、`render`、`export`、`sim`：查看配置，列模型和材料，只渲染、导出或仿真、不调模型。
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -9,6 +9,7 @@ use innotitan_core::export::{Format, Model};
 use innotitan_core::mesh;
 use innotitan_core::project::Project;
 use innotitan_core::render::{Camera, PresetView, RenderInput, Renderer, View, format_diagnostics};
+use innotitan_core::sim;
 
 use crate::common::{load_config, runtime};
 
@@ -134,6 +135,20 @@ pub async fn export(project: PathBuf, output: PathBuf, format: Option<String>) -
     for path in model.save(&output, format).map_err(anyhow::Error::msg)? {
         println!("{}", path.display());
     }
+    Ok(0)
+}
+
+/// 有工况不合格或不能确定时退出码是 1，方便脚本判断。
+pub async fn sim(project: PathBuf) -> Result<i32> {
+    let home = load_config()?.home;
+    let (project, renderer) = open(&project)?;
+    let report = sim::run(&renderer, &project, target(&project)?, Some(&home)).await.map_err(anyhow::Error::msg)?;
+    println!("{}", report.text);
+    Ok(i32::from(!report.passed))
+}
+
+pub fn materials() -> Result<i32> {
+    println!("{}", sim::list_materials(&sim::materials(Some(&load_config()?.home)).map_err(anyhow::Error::msg)?));
     Ok(0)
 }
 

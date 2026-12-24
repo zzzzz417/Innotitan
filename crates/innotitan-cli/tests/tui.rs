@@ -171,6 +171,12 @@ async fn edits_a_model_and_resumes_the_session() {
     terminal.say("/export glb");
     terminal.see("已导出：main-2.glb");
     assert!(std::fs::read(dir.path().join("project/main-2.glb")).unwrap().starts_with(b"glTF"));
+    terminal.say("/sim");
+    terminal.see("还没有仿真说明");
+    let spec = r#"{"parts": {"a": {"module": "a();", "material": "pla"}}, "cases": [{"name": "放着", "support": {"face": "bottom"}}]}"#;
+    std::fs::write(dir.path().join("project/main.sim.json"), spec).unwrap();
+    terminal.say("/sim");
+    terminal.see(".innotitan/sim/0001/");
     let screen = terminal.quit();
     assert!(screen.contains("继续这段对话：innotitan --resume"), "{screen}");
     // 全屏界面收起来了，终端原来的内容还在。

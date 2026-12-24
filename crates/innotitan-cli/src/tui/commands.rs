@@ -1,4 +1,4 @@
-//! 斜杠命令：名字和说明、参数解析、`/render`、`/shot`、`/export` 的执行。
+//! 斜杠命令：名字和说明、参数解析、`/render`、`/shot`、`/export`、`/sim` 的执行。
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -15,7 +15,7 @@ use super::params::Change;
 use super::text::{Line, bold, dim, plain, text_width};
 
 /// (名字, 必填参数, 说明)
-const COMMANDS: [(&str, &str, &str); 13] = [
+const COMMANDS: [(&str, &str, &str); 14] = [
     ("model", "", "换模型；/model <ID> 可以用列表之外的"),
     ("new", "", "开一段新对话"),
     ("resume", "", "接着以前的会话"),
@@ -25,6 +25,7 @@ const COMMANDS: [(&str, &str, &str); 13] = [
     ("render", "", "编译当前模型，看诊断和尺寸"),
     ("shot", "", "截图并打开，不影响正在进行的一轮；/shot front，或 /shot 30 20（方位角 仰角）"),
     ("export", "<格式>", "导出到项目目录，不影响正在进行的一轮；/export glb，或 3mf、stl、obj"),
+    ("sim", "", "按 <入口名>.sim.json 算强度和变形，打开彩图，不影响正在进行的一轮"),
     ("target", "", "换渲染目标"),
     ("help", "", "命令和快捷键"),
     ("quit", "", "退出"),
@@ -150,6 +151,14 @@ pub async fn export(runtime: &Runtime, root: &Path, target: &str, format: Format
     }
     lines.retain(|line| !line.is_empty());
     Ok(lines.join("\n"))
+}
+
+/// 静力仿真，算完打开最危险那个工况的应力图。
+pub async fn simulate(runtime: &Runtime, root: &Path, target: &str) -> Result<String, String> {
+    let project = Project::open(root).map_err(|e| e.to_string())?;
+    let report = innotitan_core::sim::run(runtime.renderer(), &project, target, Some(runtime.home())).await?;
+    open(&report.dir.join(format!("{}-stress.png", report.worst + 1)));
+    Ok(report.text)
 }
 
 /// 参数改动写进文件，`shot` 时再截一张图。先用新内容编译，有错误就不写。

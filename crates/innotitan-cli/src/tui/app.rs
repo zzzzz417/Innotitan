@@ -795,7 +795,7 @@ impl App {
     }
 
     fn command(&mut self, name: &str, argument: &str) -> Action {
-        let needs_idle = !matches!(name, "help" | "quit" | "image" | "render" | "shot" | "export");
+        let needs_idle = !matches!(name, "help" | "quit" | "image" | "render" | "shot" | "export" | "sim");
         if needs_idle && self.busy() {
             self.error(&format!("/{name} 要等这一轮结束，或先按 Esc 中断"));
             return Action::None;
@@ -825,6 +825,7 @@ impl App {
             "params" => self.open_params(argument, true),
             _ if name.eq_ignore_ascii_case("paramsWithoutShot") => self.open_params(argument, false),
             "render" => self.start_job("渲染中", None),
+            "sim" => self.simulate(),
             "shot" => match commands::camera(argument) {
                 Ok(shot) => self.start_job("截图中", Some(shot)),
                 Err(message) => self.error(&message),
@@ -844,6 +845,14 @@ impl App {
         };
         let (runtime, root, busy) = (self.runtime.clone(), self.project_root.clone(), self.busy());
         self.spawn_job("导出中", async move { commands::export(&runtime, &root, &target, format, busy).await });
+    }
+
+    fn simulate(&mut self) {
+        let Some(target) = self.target.clone() else {
+            return self.error("项目没有渲染目标，先用 /target 选一个");
+        };
+        let (runtime, root) = (self.runtime.clone(), self.project_root.clone());
+        self.spawn_job("仿真中", async move { commands::simulate(&runtime, &root, &target).await });
     }
 
     fn start_job(&mut self, label: &'static str, shot: Option<(String, innotitan_core::render::Camera)>) {

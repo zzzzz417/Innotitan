@@ -84,6 +84,13 @@ enum Command {
         #[arg(long, value_parser = ["glb", "3mf", "stl", "obj"])]
         format: Option<String>,
     },
+    /// 静力仿真：按 <入口名>.sim.json 算强度和变形，出报告和彩图（不调用模型）
+    Sim {
+        #[arg(short = 'C', long, default_value = ".")]
+        project: PathBuf,
+    },
+    /// 列出仿真能用的材料，包括 ~/.innotitan/materials.json 里自己加的
+    Materials,
     /// 显示生效的配置
     Config,
 }
@@ -112,6 +119,8 @@ async fn main() {
         Command::AppServer => app_server::run().await,
         Command::Render { project, shot } => info::render(project, shot).await,
         Command::Export { project, output, format } => info::export(project, output, format).await,
+        Command::Sim { project } => info::sim(project).await,
+        Command::Materials => info::materials(),
         Command::Models => info::models().await,
         Command::Config => info::show_config(),
     })
