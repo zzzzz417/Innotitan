@@ -1,0 +1,460 @@
+//! 静力仿真：读仿真说明，逐个编译零件，计算，写报告、彩图和彩色 GLB。计算本身在 `innotitan-sim`。
+//!
+//! 说明是入口文件旁边的 `<入口名>.sim.json`，结果在 `<项目>/.innotitan/sim/<序号>/`。
+
+mod picture;
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use futures_util::future::try_join_all;
+use innotitan_export::{Format, export};
+use innotitan_render::off;
+pub use innotitan_sim::material::{Library, Material};
+use innotitan_sim::material::Custom;
+pub use innotitan_sim::spec::Spec;
+use innotitan_sim::spec::{Case, Duration, Limits};
+use innotitan_sim::{Critical, Load, Mesh, Options, Outcome, Problem, Stop};
+use serde::Serialize;
+use serde_json::json;
+
+use crate::project::Project;
+use crate::render::{DiagnosticKind, RenderInput, Renderer, View, format_diagnostics};
+
+/// 用户自己的材料，放在数据目录（`~/.innotitan`）里。
+pub const MATERIALS_FILE: &str = "materials.json";
+
+/// 入口文件对应的仿真说明：`parts/stand.scad` → `parts/stand.sim.json`。
+pub fn spec_path(target: &str) -> String {
+    format!("{}.sim.json", target.strip_suffix(".scad").unwrap_or(target))
+}
+
+/// 内置材料加上用户自己的。
+pub fn materials(home: Option<&Path>) -> Result<Library, String> {
+    let mut library = Library::default();
+    let Some(path) = home.map(|home| home.join(MATERIALS_FILE)) else { return Ok(library) };
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(library),
+        Err(error) => return Err(format!("读取 {} 失败：{error}", path.display())),
+    };
+    let custom: BTreeMap<String, Custom> =
+        serde_json::from_str(&text).map_err(|e| format!("{} 格式不对：{e}", path.display()))?;
+    library.extend(&custom).map_err(|e| format!("{}：{e}", path.display()))?;
+    Ok(library)
+}
+
+/// 每种材料一行。
+pub fn list_materials(library: &Library) -> String {
+    let row = |(id, m): (&str, &Material)| {
+        let layers = m.layer_strength_mpa.map_or(String::new(), |v| format!("，层间强度 {v} MPa"));
+        let lasting = if m.long_term_factor < 1.0 { format!("，长期受力按 {} 折算", m.long_term_factor) } else { String::new() };
+        let heat = m.max_temp_c.map_or(String::new(), |v| format!("，{v} ℃ 以上变软"));
+        let guessed =
+            if m.estimated.is_empty() { String::new() } else { format!("\n    估计值，没有出处：{}", m.estimated.join("、")) };
+        format!(
+            "{id}  {}\n    模量 {} MPa，强度 {} MPa{layers}{lasting}，密度 {} g/cm³{heat}\n    出处：{}{guessed}",
+            m.name, m.modulus_mpa, m.yield_mpa, m.density_g_cm3, m.source
+        )
+    };
+    library.iter().map(row).collect::<Vec<_>>().join("\n")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Verdict {
+    Pass,
+    Fail,
+    /// 数值或前提不够可靠，不能下结论。
+    Unsure,
+}
+
+impl Verdict {
+    fn new(outcome: &Outcome, limits: &Limits, solid: bool) -> Self {
+        let passes = |safety: f64, deflection: f64| {
+            safety >= limits.safety_factor && limits.max_deflection_mm.is_none_or(|limit| deflection <= limit)
+        };
+        if !passes(outcome.safety_factor, outcome.deflection_mm) {
+            return Self::Fail;
+        }
+        // 粗细网格差多少，就当结果可能差多少，往坏处算仍要合格。
+        let careful =
+            passes(outcome.safety_factor * (1.0 - outcome.safety_change), outcome.deflection_mm * (1.0 + outcome.deflection_change));
+        if careful && solid { Self::Pass } else { Self::Unsure }
+    }
+}
+
+pub struct Report {
+    /// 给用户看的结论。
+    pub text: String,
+    /// 安全系数最低的是第几个工况，从 0 数。
+    pub worst: usize,
+    /// 这个工况的应力图和变形图。其余工况的在结果文件夹里。
+    pub images: [Vec<u8>; 2],
+    /// 所有工况都合格。
+    pub passed: bool,
+    /// 结果文件夹。
+    pub dir: PathBuf,
+}
+
+/// 丢掉时（用户中断）让后台的计算停下来。
+struct CancelOnDrop(Arc<AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// 按 `target` 的仿真说明算一遍。`home` 是数据目录，读用户自己的材料。
+pub async fn run(renderer: &Renderer, project: &Project, target: &str, home: Option<&Path>) -> Result<Report, String> {
+    let path = spec_path(target);
+    let text = project.read_file(&path).ok_or_else(|| {
+        format!("还没有仿真说明 {path}。在对话里说清楚放什么、多重、用什么材料，让 AI 来写；也可以照 docs/simulation.md 自己写")
+    })?;
+    let spec = Spec::parse(&text).map_err(|e| format!("{path}：{e}"))?;
+    let mut library = materials(home)?;
+    library.extend(&spec.materials).map_err(|e| format!("{path}：{e}"))?;
+    let (name, part) = spec.structure();
+    let id = part.material.as_deref().unwrap_or_default();
+    library.get(id).map_err(|e| format!("零件 {name}：{e}"))?;
+
+    let source = project.read_file(target).ok_or_else(|| format!("读不到 {target}"))?;
+    let names: Vec<&String> = spec.parts.keys().collect();
+    let compiled = try_join_all(spec.parts.iter().map(|(name, part)| compile(renderer, project, target, &source, name, &part.module)));
+    let mut notes = Vec::new();
+    let mut meshes: HashMap<String, Mesh> = HashMap::new();
+    for (name, (mesh, note)) in names.into_iter().zip(compiled.await?) {
+        meshes.insert(name.clone(), mesh);
+        notes.extend(note);
+    }
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let _guard = CancelOnDrop(stop.clone());
+    let job = Job {
+        root: project.root().to_path_buf(),
+        target: target.to_string(),
+        spec,
+        library,
+        meshes,
+        notes,
+        stop,
+    };
+    tokio::task::spawn_blocking(move || job.run()).await.map_err(|e| e.to_string())?
+}
+
+/// 单独编译一个零件：只在内存里给源码加一句带 `!` 的，其他顶层几何就都不算。磁盘上的文件不动。
+async fn compile(
+    renderer: &Renderer,
+    project: &Project,
+    target: &str,
+    source: &str,
+    name: &str,
+    module: &str,
+) -> Result<(Mesh, Option<String>), String> {
+    let overrides = HashMap::from([(target.to_string(), format!("{source}\n!union() {{\n{module}\n;}}\n"))]);
+    let input = RenderInput { project, target, overrides: &overrides };
+    let result = renderer.check(&input).await.map_err(|e| e.to_string())?;
+    let diagnostics = format_diagnostics(&result.diagnostics);
+    if result.errors().next().is_some() {
+        return Err(format!("零件 {name} 编译不过：\n{diagnostics}"));
+    }
+    if result.view == View::TwoD || result.output.trim().is_empty() {
+        return Err(format!("零件 {name}（{module}）没有 3D 几何，检查模块名和参数\n{diagnostics}").trim_end().to_string());
+    }
+    let incomplete = result.diagnostics.iter().any(|d| d.kind == DiagnosticKind::Incomplete);
+    let note = incomplete.then(|| format!("零件 {name} 的几何可能不完整：\n{diagnostics}"));
+    let parse = move || -> Result<Mesh, String> {
+        let mesh = off::parse_off(&result.output)?;
+        Ok(Mesh { points: mesh.positions.as_chunks::<3>().0.to_vec(), triangles: mesh.triangles.as_chunks::<3>().0.to_vec() })
+    };
+    let mesh = tokio::task::spawn_blocking(parse).await.map_err(|e| e.to_string())??;
+    Ok((mesh, note))
+}
+
+struct Job {
+    root: PathBuf,
+    target: String,
+    spec: Spec,
+    library: Library,
+    meshes: HashMap<String, Mesh>,
+    notes: Vec<String>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Job {
+    fn run(self) -> Result<Report, String> {
+        let spec = &self.spec;
+        let (name, part) = spec.structure();
+        let material = self.library.get(part.material.as_deref().unwrap_or_default())?;
+        let infill = part.infill.unwrap_or(1.0);
+        let mut done: Vec<(&Case, Outcome, Verdict)> = Vec::new();
+        for case in &spec.cases {
+            let loads = spec
+                .loads()
+                .map(|(name, part)| Load { name, mesh: &self.meshes[name], mass_kg: part.mass_kg.unwrap_or_default() })
+                .collect();
+            let problem =
+                Problem { mesh: &self.meshes[name], material, print_up: part.print_up.unwrap_or([0.0, 0.0, 1.0]), loads, case };
+            let outcome = innotitan_sim::run(&problem, &Options::default(), &self.stop).map_err(|stop| match stop {
+                Stop::Cancelled => "已中断".to_string(),
+                Stop::Problem(reason) => format!("工况「{}」没法算：{reason}", case.name),
+            })?;
+            let verdict = Verdict::new(&outcome, &spec.limits, infill >= 1.0);
+            done.push((case, outcome, verdict));
+        }
+
+        let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+        let safety = |index: &usize| done[*index].1.safety_factor;
+        let worst = (0..done.len()).min_by(|a, b| safety(a).total_cmp(&safety(b))).unwrap_or(0);
+        let mut images = [Vec::new(), Vec::new()];
+        for (index, (_, outcome, _)) in done.iter().enumerate() {
+            if self.stop.load(Ordering::Relaxed) {
+                return Err("已中断".into());
+            }
+            let pictures = picture::draw(outcome)?;
+            if index == worst {
+                images = [pictures.stress.clone(), pictures.deformation.clone()];
+            }
+            for (kind, png) in [("stress", pictures.stress), ("deformation", pictures.deformation)] {
+                files.push((format!("{}-{kind}.png", index + 1), png));
+            }
+            let model = &pictures.colored;
+            let mesh = innotitan_export::Mesh { positions: &model.positions, triangles: &model.triangles, colors: &model.colors };
+            let glb = export(&mesh, Format::Glb, "stress").map_err(|e| e.to_string())?;
+            files.extend(glb.into_iter().map(|file| (format!("{}-stress.glb", index + 1), file.bytes)));
+        }
+        let cases: Vec<_> = done
+            .iter()
+            .map(|(case, outcome, verdict)| json!({"name": case.name, "verdict": verdict, "result": outcome}))
+            .collect();
+        let record = json!({
+            "target": self.target,
+            "material": {"id": part.material, "values": material},
+            "spec": spec,
+            "cases": cases,
+        });
+        files.push(("result.json".into(), serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?));
+
+        let mut text = self.describe(&done, material, infill);
+        files.push(("report.md".into(), text.clone().into_bytes()));
+        let dir = save(&self.root, &files).map_err(|e| format!("保存仿真结果失败：{e}"))?;
+        let shown = dir.strip_prefix(&self.root).unwrap_or(&dir).to_string_lossy().replace('\\', "/");
+        text.push_str(&format!("\n结果保存在 {shown}/：应力和变形图、彩色模型（.glb）、result.json"));
+        Ok(Report { text, worst, images, passed: done.iter().all(|(.., verdict)| *verdict == Verdict::Pass), dir })
+    }
+
+    fn describe(&self, done: &[(&Case, Outcome, Verdict)], material: &Material, infill: f64) -> String {
+        let limits = &self.spec.limits;
+        let (name, part) = self.spec.structure();
+        let mass = done.first().map_or(0.0, |(_, outcome, _)| outcome.part_mass_kg) * 1000.0;
+        let mut lines = vec![format!("静力仿真：{}", self.target)];
+        lines.push(format!("受力零件 {name}：{}，实心约 {} g", material.name, number(mass)));
+        for (name, part) in self.spec.loads() {
+            lines.push(format!("重物 {name}：{} kg", part.mass_kg.unwrap_or_default()));
+        }
+        for (index, (case, outcome, verdict)) in done.iter().enumerate() {
+            let conclusion = match verdict {
+                Verdict::Pass => "✅ 合格",
+                Verdict::Fail => "不合格",
+                Verdict::Unsure => "⚠️ 不能确定",
+            };
+            lines.push(format!("\n工况 {}「{}」：{conclusion}", index + 1, case.name));
+            let how = match (outcome.critical, case.duration) {
+                (Critical::Yield, Duration::Long) => "材料长期受力后屈服",
+                (Critical::Yield, Duration::Short) => "材料屈服",
+                (Critical::Layers, _) => "打印的层与层被拉开",
+            };
+            lines.push(format!(
+                "  安全系数 {}（要求至少 {}），最先出问题的方式是{how}",
+                if outcome.safety_factor >= 100.0 { "100 以上".into() } else { number(outcome.safety_factor) },
+                limits.safety_factor
+            ));
+            lines.push(format!("  最弱处在 {}，等效应力 {} MPa", place(outcome.weakest_at), number(outcome.stress_mpa)));
+            let limit = limits.max_deflection_mm.map_or(String::new(), |limit| format!("（要求不超过 {limit} mm）"));
+            lines.push(format!("  最大变形 {} mm{limit}，在 {}", number(outcome.deflection_mm), place(outcome.deflection_at)));
+            if let Some(margin) = outcome.tip_margin_mm {
+                lines.push(format!("  放得稳：合力落点离支撑边缘还有 {} mm", number(margin)));
+            }
+            lines.push(format!(
+                "  网格 {} 万格，每格 {} mm；换粗一些的网格，变形差 {:.0}%，安全系数差 {:.0}%{}",
+                number(outcome.cells as f64 / 1e4),
+                number(outcome.cell_mm),
+                outcome.deflection_change * 100.0,
+                outcome.safety_change * 100.0,
+                if outcome.stable() { "" } else { "，数值还不稳，只看大概" }
+            ));
+            lines.extend(outcome.warnings.iter().map(|warning| format!("  注意：{warning}")));
+        }
+        lines.push(String::new());
+        lines.extend(self.notes.iter().map(|note| format!("注意：{note}")));
+        if infill < 1.0 {
+            lines.push(format!("注意：填充率 {:.0}% 的件比实心弱，这里按实心算，合格也只能参考", infill * 100.0));
+        }
+        let mut assumptions = vec!["按实心、小变形算，不含长期受力后慢慢变弯（蠕变）的量".to_string()];
+        if material.layer_strength_mpa.is_some() {
+            let up = part.print_up.unwrap_or([0.0, 0.0, 1.0]);
+            assumptions.push(format!("打印时朝上的方向是 [{}]", up.map(number).join(", ")));
+        }
+        if material.long_term_factor < 1.0 && done.iter().any(|(case, ..)| case.duration == Duration::Long) {
+            assumptions.push(format!("长期受力的强度按 {} 倍算", material.long_term_factor));
+        }
+        assumptions.push("紧挨支撑的一圈应力不计".into());
+        lines.push(format!("前提：{}", assumptions.join("；")));
+        lines.push(format!("材料数据：{}", material.source));
+        if !material.estimated.is_empty() {
+            lines.push(format!("其中估计的：{}", material.estimated.join("、")));
+        }
+        lines.push("这是设计参考，不能代替实物测试或安全认证".into());
+        lines.join("\n")
+    }
+}
+
+/// 三位有效数字。
+fn number(value: f64) -> String {
+    if value == 0.0 || !value.is_finite() {
+        return "0".into();
+    }
+    let digits = (2 - value.abs().log10().floor() as i32).clamp(0, 6) as usize;
+    let text = format!("{value:.digits$}");
+    if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').into() } else { text }
+}
+
+fn place(point: [f64; 3]) -> String {
+    let [x, y, z] = point.map(|v| format!("{:.1}", if v.abs() < 0.05 { 0.0 } else { v }));
+    format!("({x}, {y}, {z})")
+}
+
+/// 存进新的 `.innotitan/sim/<序号>/`，以前的结果都留着。
+fn save(root: &Path, files: &[(String, Vec<u8>)]) -> std::io::Result<PathBuf> {
+    let parent = root.join(".innotitan/sim");
+    std::fs::create_dir_all(&parent)?;
+    let ignore = parent.join(".gitignore");
+    if !ignore.exists() {
+        std::fs::write(&ignore, "*\n")?;
+    }
+    let numbers = std::fs::read_dir(&parent)?.flatten().filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok());
+    let mut number = numbers.max().unwrap_or(0) + 1;
+    // 同时算完的两次可能撞上，换下一个。
+    let dir = loop {
+        let dir = parent.join(format!("{number:04}"));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => break dir,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => number += 1,
+            Err(error) => return Err(error),
+        }
+    };
+    for (name, bytes) in files {
+        std::fs::write(dir.join(name), bytes)?;
+    }
+    Ok(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Engine;
+    use crate::tools::Toolbox;
+
+    const STAND: &str = "wide = 60;
+module stand() { difference() { cube([wide, 40, 20]); translate([8, -1, -1]) cube([wide - 16, 42, 15]); } }
+module book() { translate([-5, -5, 20]) cube([wide + 10, 50, 10]); }
+stand();
+translate([200, 0, 0]) sphere(30); // 别的东西不算进来";
+    const SPEC: &str = r#"{"parts": {"stand": {"module": "stand();", "material": "petg"},
+        "book": {"module": "book();", "role": "load", "mass_kg": 3}},
+        "cases": [{"name": "放书", "support": {"face": "bottom"}},
+                  {"name": "用力压", "duration": "short", "support": {"face": "bottom"},
+                   "extra": [{"on": "book", "at": "top", "force_n": [0, 0, -4000]}]}]}"#;
+
+    fn project(dir: &Path, spec: Option<&str>) -> Project {
+        let project = Project::open(dir).unwrap();
+        project.write_file("main.scad", STAND).unwrap();
+        if let Some(spec) = spec {
+            project.write_file("main.sim.json", spec).unwrap();
+        }
+        Project::open(dir).unwrap()
+    }
+
+    #[tokio::test]
+    async fn simulates_a_stand_and_saves_everything() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = project(dir.path(), Some(SPEC));
+        let renderer = Renderer::system(Engine::Builtin, None);
+        let report = run(&renderer, &project, "main.scad", None).await.unwrap();
+        println!("{}", report.text);
+        assert!(!report.passed && report.worst == 1);
+        for text in ["工况 1「放书」：✅ 合格", "工况 2「用力压」：不合格", "PETG", "重物 book：3 kg", ".innotitan/sim/0001/", "估计的"] {
+            assert!(report.text.contains(text), "缺少 {text}");
+        }
+        for name in ["1-stress.png", "1-deformation.png", "1-stress.glb", "2-stress.png", "result.json", "report.md"] {
+            assert!(report.dir.join(name).is_file(), "缺少 {name}");
+        }
+        assert_eq!(std::fs::read(report.dir.join("2-stress.png")).unwrap(), report.images[0]);
+        let record: serde_json::Value = serde_json::from_slice(&std::fs::read(report.dir.join("result.json")).unwrap()).unwrap();
+        // 60×40×20 挖掉 44×40×14，球没有算进来。
+        let volume = 60.0 * 40.0 * 20.0 - 44.0 * 40.0 * 14.0;
+        let mass = record["cases"][0]["result"]["part_mass_kg"].as_f64().unwrap();
+        assert!((mass - volume * 1.27e-6).abs() < 1e-9, "{mass}");
+        assert_eq!(record["material"]["values"]["modulus_mpa"], 1500.0);
+        // 源文件没有被改动。
+        assert_eq!(project.read_file("main.scad").unwrap(), STAND);
+    }
+
+    #[tokio::test]
+    async fn says_what_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let renderer = Renderer::system(Engine::Builtin, None);
+        let missing = project(dir.path(), None);
+        assert!(run(&renderer, &missing, "main.scad", None).await.err().unwrap().contains("还没有仿真说明 main.sim.json"));
+        for (from, to, reason) in [
+            ("petg", "unobtainium", "没有材料 unobtainium"),
+            ("\"stand();\"", "\"stnd();\"", "没有 3D 几何"),
+            ("\"stand();\"", "\"cube(;\"", "编译不过"),
+            ("\"book();\"", "\"translate([0, 0, 2]) book();\"", "还差 2.0 mm"),
+        ] {
+            let project = project(dir.path(), Some(&SPEC.replace(from, to)));
+            let error = run(&renderer, &project, "main.scad", None).await.err().unwrap();
+            assert!(error.contains(reason), "{to}: {error}");
+        }
+    }
+
+    #[test]
+    fn user_materials_are_added_and_checked() {
+        let home = tempfile::tempdir().unwrap();
+        let write = |text: &str| std::fs::write(home.path().join(MATERIALS_FILE), text).unwrap();
+        write(r#"{"my-pla": {"base": "pla", "yield_mpa": 40, "source": "自己拉的"}}"#);
+        let library = materials(Some(home.path())).unwrap();
+        assert_eq!(library.get("my-pla").unwrap().yield_mpa, 40.0);
+        assert!(list_materials(&library).contains("自己拉的"));
+        write("{");
+        assert!(materials(Some(home.path())).unwrap_err().contains("格式不对"));
+    }
+
+    #[tokio::test]
+    async fn the_tool_saves_the_spec_and_wants_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut toolbox = Toolbox::new(project(dir.path(), None), Arc::new(Renderer::system(Engine::Builtin, None)));
+        let mut spec: serde_json::Value = serde_json::from_str(SPEC).unwrap();
+        spec["materials"] = json!({"x": {"base": "pla", "yield_mpa": 60}});
+        let output = toolbox.execute("simulate", &json!({"spec": spec}).to_string()).await;
+        assert!(output.failed && output.text.contains("source"), "{}", output.text);
+        assert!(!dir.path().join("main.sim.json").exists());
+
+        spec["materials"] = json!({});
+        spec["cases"].as_array_mut().unwrap().pop();
+        let output = toolbox.execute("simulate", &json!({"spec": spec}).to_string()).await;
+        assert!(!output.failed && output.images.len() == 2, "{}", output.text);
+        assert!(dir.path().join("main.sim.json").exists());
+        let again = toolbox.execute("simulate", "{}").await;
+        assert!(!again.failed && again.text.contains("0002"), "{}", again.text);
+        assert!(toolbox.execute("list_materials", "").await.text.contains("al-6061-t6"));
+    }
+
+    #[test]
+    fn numbers_are_short() {
+        assert_eq!([0.0, 0.10512, 23.4, 1234.6, 5.0].map(number), ["0", "0.105", "23.4", "1235", "5"]);
+    }
+}

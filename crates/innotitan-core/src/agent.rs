@@ -191,6 +191,7 @@ fn dynamic_context(limits: &ToolLimits, tool_names: &[String], caps: ToolCaps, m
             "You have no web access: do not claim to have looked anything up.".into()
         },
         multipart::GUIDANCE.into(),
+        tools::simulate::GUIDANCE.into(),
         if caps.step_export { step::guidance() } else { String::new() },
         if caps.ask_user { ask_user::GUIDANCE.into() } else { String::new() },
         "Language: write everything the user reads in the language of the user's latest message, including short progress notes between tool calls, update_design_state text (objective, parameter names and values, constraints, assumptions, acceptance criteria, unresolved questions) and ask_user headers, questions and options. When your thinking is shown to the user, think in that language too when you can. Keep source code, file names, identifiers and product names as they are.".into(),
@@ -263,10 +264,10 @@ fn mutates_project(name: &str) -> bool {
     matches!(name, "apply_edit" | "replace_file" | "create_file" | "set_render_target")
 }
 
-/// 中断时可以直接丢下的工具：不写项目、不写建模规格。
+/// 中断时可以直接丢下的工具：不写项目、不写建模规格。仿真只在一开始写一次说明，之后都是计算。
 fn interruptible(name: &str) -> bool {
     tools::vision::NAMES.contains(&name)
-        || matches!(name, "inspect_geometry" | "list_model_parts" | "measure_model_parts")
+        || matches!(name, "inspect_geometry" | "list_model_parts" | "measure_model_parts" | tools::simulate::SIMULATE)
 }
 
 async fn sleep_or_cancel(delay: Duration, cancel: &CancellationToken) -> bool {
@@ -801,7 +802,13 @@ impl Agent {
             // 只读、只等渲染的工具可以中途放弃（渲染可能要几分钟）；改文件和规格的工具跑完，
             // 免得写到一半。
             _ if interruptible(name) => tokio::select! {
-                output = self.toolbox.execute(name, arguments) => Some(output),
+                mut output = self.toolbox.execute(name, arguments) => {
+                    // 仿真不看图也有用，只是不把图发给看不了的模型。
+                    if !caps.images {
+                        output.images.clear();
+                    }
+                    Some(output)
+                }
                 _ = cancel.cancelled() => None,
             },
             _ => Some(self.toolbox.execute(name, arguments).await),

@@ -12,6 +12,7 @@ image = { version = "0.25.10", default-features = false, features = ["png"] }
 innotitan-export.workspace = true
 innotitan-protocol.workspace = true
 innotitan-render.workspace = true
+innotitan-sim.workspace = true
 regex = "1.13.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream", "json", "http2", "query", "system-proxy"] }
 serde = { version = "1.0.229", features = ["derive"] }

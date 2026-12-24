@@ -11,6 +11,7 @@ pub mod design_state;
 pub mod modeling;
 pub mod multipart;
 pub mod reference;
+pub mod simulate;
 pub mod step;
 pub mod vision;
 pub mod web_search;
@@ -97,6 +98,7 @@ pub fn definitions(caps: ToolCaps) -> Vec<FunctionTool> {
             tools.push(step::definition());
         }
     }
+    tools.extend(simulate::definitions());
     if caps.web_search {
         tools.push(web_search::definition());
     }
@@ -413,6 +415,7 @@ pub struct Toolbox {
     tool_authored: HashMap<String, (String, String)>,
     modeling: Option<crate::modeling::storage::ModelingStore>,
     user_request: Option<crate::modeling::integrity::UserRequest>,
+    home: Option<std::path::PathBuf>,
 }
 
 impl Toolbox {
@@ -426,7 +429,13 @@ impl Toolbox {
             tool_authored: HashMap::new(),
             modeling: None,
             user_request: None,
+            home: None,
         }
+    }
+
+    /// 数据目录，仿真从里面读用户自己的材料。
+    pub fn set_home(&mut self, home: std::path::PathBuf) {
+        self.home = Some(home);
     }
 
     pub fn begin_turn(&mut self, turn_id: &str) {
@@ -462,6 +471,8 @@ impl Toolbox {
             "create_file" => self.create_file(&args).await,
             "set_render_target" => self.set_render_target(&args),
             "set_measurement_unit" => self.set_measurement_unit(&args),
+            simulate::SIMULATE => self.simulate(&args).await,
+            simulate::MATERIALS => self.list_materials(),
             name if vision::NAMES.contains(&name) => self.execute_vision(name, &args).await,
             name if modeling::is_modeling_tool(name) && self.modeling.is_some() => self.execute_modeling(name, &args).await,
             _ => Err(format!("❌ Unknown tool: {name}.")),
