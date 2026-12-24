@@ -25,7 +25,7 @@ pub struct Grid {
 impl Grid {
     pub fn new(mesh: &Mesh, h: f64) -> Self {
         let (min, max) = mesh.bounds();
-        let size = [0, 1, 2].map(|axis| (((max[axis] - min[axis]) / h - 1e-6).ceil() as usize).max(1));
+        let size = Self::cells(min, max, h);
         let count = size.iter().product();
         let mut best = vec![(-1f32, 0f32); count];
         let mut gap_rays = 0;
@@ -42,6 +42,11 @@ impl Grid {
         let fill = best.into_iter().map(|(_, fill)| if fill < MIN_FILL { 0.0 } else { fill.min(1.0) }).collect();
         let merged_gap_area = gap_rays as f64 * (h / RAYS as f64).powi(2);
         Self { h, origin: min, size, fill, merged_gap_area }
+    }
+
+    /// 这么大的盒子，每边多少格。
+    pub fn cells(min: [f64; 3], max: [f64; 3], h: f64) -> [usize; 3] {
+        [0, 1, 2].map(|axis| (((max[axis] - min[axis]) / h - 1e-6).ceil() as usize).max(1))
     }
 
     pub fn index(&self, [x, y, z]: [usize; 3]) -> usize {
@@ -126,7 +131,8 @@ fn cast(mesh: &Mesh, h: f64, origin: [f64; 3], size: [usize; 3], axis: usize) ->
 
     let mut cells = vec![(0f32, 0f32); size.iter().product()];
     let share = 1.0 / (RAYS * RAYS) as f32;
-    let mut gaps = 0;
+    // 哪些射线遇到了窄缝。
+    let mut gaps = vec![false; columns * rows];
     for ray in hits.chunk_by(|a, b| a.0 == b.0) {
         let (row, column) = (ray[0].0 as usize / columns, ray[0].0 as usize % columns);
         let mut position = [0; 3];
@@ -157,7 +163,7 @@ fn cast(mesh: &Mesh, h: f64, origin: [f64; 3], size: [usize; 3], axis: usize) ->
         };
         for (from, to) in spans {
             if from - last_end > 1e-3 && from.floor() - last_end.floor() <= 1.0 {
-                gaps += 1;
+                gaps[ray[0].0 as usize] = true;
             }
             last_end = to;
             let first = from.max(0.0) as usize;
@@ -174,5 +180,49 @@ fn cast(mesh: &Mesh, h: f64, origin: [f64; 3], size: [usize; 3], axis: usize) ->
         }
         flush(current);
     }
-    (cells, gaps)
+    (cells, wide(&gaps, columns))
+}
+
+/// 缝至少要连着这么多条射线。直角的内角斜着放时，旁边也会有最多四条射线刚出来又进去，不是缝。
+const WIDE: usize = 6;
+
+/// 在两个方向上都够宽的有几条。
+fn wide(gaps: &[bool], columns: usize) -> usize {
+    let rows = gaps.len() / columns;
+    let run = |index: usize, step: usize, at: usize, count: usize| -> usize {
+        let before = (1..=at.min(WIDE)).take_while(|k| gaps[index - k * step]).count();
+        let after = (1..(count - at).min(WIDE)).take_while(|k| gaps[index + k * step]).count();
+        before + 1 + after
+    };
+    let counts = |&index: &usize| {
+        gaps[index] && run(index, 1, index % columns, columns) >= WIDE && run(index, columns, index / columns, rows) >= WIDE
+    };
+    (0..gaps.len()).filter(counts).count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mesh::block;
+
+    /// 比格子窄的槽要提醒，斜放的内角不要。
+    #[test]
+    fn narrow_slots_are_noticed_but_tilted_corners_are_not() {
+        let join = |a: Mesh, b: Mesh| {
+            let base = a.points.len();
+            let points = [a.points, b.points].concat();
+            let triangles = a.triangles.into_iter().chain(b.triangles.into_iter().map(|t| t.map(|i| i + base))).collect();
+            Mesh { points, triangles }
+        };
+        let slot = join(block([0.0; 3], [30.0, 30.0, 10.0]), block([30.4, 0.0, 0.0], [60.0, 30.0, 10.0]));
+        assert!((Grid::new(&slot, 1.0).merged_gap_area / 300.0 - 1.0).abs() < 0.1);
+        for degrees in [5.0f64, 12.0, 30.0, 45.0] {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let mut lip = join(block([0.0; 3], [60.0, 200.0, 5.0]), block([0.0, 0.0, 4.0], [60.0, 5.0, 17.0]));
+            lip.points.iter_mut().for_each(|p| *p = [p[0], p[1] * cos - p[2] * sin, p[1] * sin + p[2] * cos]);
+            for h in [0.9, 1.37, 2.05] {
+                assert_eq!(Grid::new(&lip, h).merged_gap_area, 0.0, "{degrees} {h}");
+            }
+        }
+    }
 }

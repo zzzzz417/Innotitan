@@ -10,6 +10,9 @@ use crate::material::Custom;
 #[serde(deny_unknown_fields)]
 pub struct Spec {
     pub parts: BTreeMap<String, Part>,
+    /// 受力零件之间怎么连。挨着但没写的，当成只是靠着。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joints: Vec<Joint>,
     pub cases: Vec<Case>,
     #[serde(default)]
     pub limits: Limits,
@@ -44,6 +47,37 @@ pub struct Part {
     /// 填充率，0 到 1。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub infill: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JointKind {
+    /// 挨着的面整个粘住或焊住。
+    Bonded,
+    /// 只是靠着：能压、有摩擦，拉不住。
+    Contact,
+    /// 几个位置用螺丝拉紧，其余的面只是靠着。
+    Screw,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Joint {
+    #[serde(rename = "type")]
+    pub kind: JointKind,
+    pub parts: [String; 2],
+    /// 螺丝的位置，在两个零件的接触面上或附近。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<[f64; 3]>,
+    /// 螺丝的公称直径。螺丝头压住的范围按它的两倍算。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diameter_mm: Option<f64>,
+}
+
+impl Joint {
+    pub fn diameter(&self) -> f64 {
+        self.diameter_mm.unwrap_or(4.0)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,7 +146,7 @@ pub enum Hold {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Support {
-    /// 只有一个受力零件，写不写都行。
+    /// 哪个受力零件被撑住。不写就是整个装配体最外侧的面。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part: Option<String>,
     /// 零件最外侧的那个面，和 `points` 二选一。
@@ -217,6 +251,9 @@ impl Default for Limits {
     }
 }
 
+/// 受力零件最多几个，再多每个分到的格子太少。
+const MAX_STRUCTURES: usize = 8;
+
 impl Spec {
     pub fn parse(text: &str) -> Result<Self, String> {
         let spec: Self = serde_json::from_str(text).map_err(|e| format!("仿真说明格式不对：{e}"))?;
@@ -224,10 +261,9 @@ impl Spec {
         Ok(spec)
     }
 
-    /// 要算强度的那个零件。
-    pub fn structure(&self) -> (&str, &Part) {
-        let (name, part) = self.parts.iter().find(|(_, part)| part.role == Role::Structure).expect("检查过");
-        (name, part)
+    /// 要算强度的零件，至少一个。
+    pub fn structures(&self) -> impl Iterator<Item = (&str, &Part)> {
+        self.parts.iter().filter(|(_, part)| part.role == Role::Structure).map(|(name, part)| (name.as_str(), part))
     }
 
     pub fn loads(&self) -> impl Iterator<Item = (&str, &Part)> {
@@ -235,11 +271,10 @@ impl Spec {
     }
 
     pub fn check(&self) -> Result<(), String> {
-        let structures: Vec<&str> =
-            self.parts.iter().filter(|(_, part)| part.role == Role::Structure).map(|(name, _)| name.as_str()).collect();
-        if structures.len() != 1 {
+        let structures: Vec<&str> = self.structures().map(|(name, _)| name).collect();
+        if structures.is_empty() || structures.len() > MAX_STRUCTURES {
             return Err(format!(
-                "现在只能算一个受力零件，说明里有 {} 个。只提供重量的写 \"role\": \"load\"；几个零件牢固连在一起的，在 module 里写成一个",
+                "受力零件要有 1 到 {MAX_STRUCTURES} 个，说明里有 {} 个。只提供重量的写 \"role\": \"load\"",
                 structures.len()
             ));
         }
@@ -263,6 +298,25 @@ impl Spec {
                 return fail("print_up 要是一个方向，如 [0, 0, 1]");
             }
         }
+        for (index, joint) in self.joints.iter().enumerate() {
+            let [a, b] = &joint.parts;
+            let fail = |reason: String| Err(format!("连接 {a} – {b}：{reason}"));
+            if let Some(name) = joint.parts.iter().find(|name| !structures.contains(&name.as_str())) {
+                return fail(format!("{name} 不是受力零件。重物不用写连接，会自动找它压在哪"));
+            }
+            if a == b {
+                return fail("要写两个不同的零件".into());
+            }
+            if self.joints[..index].iter().any(|other| other.parts.contains(a) && other.parts.contains(b)) {
+                return fail("写了两次。同一对零件只写一条，几颗螺丝都放进 points".into());
+            }
+            if (joint.kind == JointKind::Screw) == joint.points.is_empty() {
+                return fail("screw 要在 points 里写每颗螺丝的位置，其他连接不写 points".into());
+            }
+            if !joint.points.iter().all(|p| finite(p)) || !(1.0..=50.0).contains(&joint.diameter()) {
+                return fail("points 无效，或 diameter_mm 不在 1 到 50 之间".into());
+            }
+        }
         if self.cases.is_empty() || self.cases.len() > 8 {
             return Err("cases 要有 1 到 8 个工况".into());
         }
@@ -281,8 +335,8 @@ impl Spec {
                 return fail("要写 support，说明支架怎么放".into());
             }
             for support in case.support.list() {
-                if support.part.as_deref().is_some_and(|part| part != structures[0]) {
-                    return fail(format!("support 只能在 {} 上", structures[0]));
+                if support.part.as_deref().is_some_and(|part| !structures.contains(&part)) {
+                    return fail(format!("support 只能在受力零件上：{}", structures.join("、")));
                 }
                 if support.face.is_some() != support.points.is_empty() {
                     return fail("每处 support 写 face 或 points，二选一".into());
@@ -303,9 +357,9 @@ impl Spec {
                     return fail("extra 的力或位置无效".into());
                 }
                 // 受力零件的“一侧”是整个面平均分担，没有从哪移到哪。
-                let whole = |place: Place| matches!(place, Place::Side(_)) && force.on == structures[0];
+                let whole = |place: Place| matches!(place, Place::Side(_)) && structures.contains(&force.on.as_str());
                 if force.at_to.is_some_and(|to| whole(to) || whole(force.at)) {
-                    return fail(format!("力在 {} 上移动时，at 和 at_to 都要写坐标 [x, y, z]", structures[0]));
+                    return fail(format!("力在 {} 上移动时，at 和 at_to 都要写坐标 [x, y, z]", force.on));
                 }
             }
             if case.extra.is_empty() && !case.gravity {
@@ -321,6 +375,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn checks_how_parts_are_joined() {
+        let good = r#"{"parts": {"top": {"module": "top();", "material": "pla"}, "leg": {"module": "leg();", "material": "petg"},
+            "book": {"module": "book();", "role": "load", "mass_kg": 2}},
+            "joints": [{"type": "screw", "parts": ["top", "leg"], "points": [[0, 0, 0]], "diameter_mm": 3}],
+            "cases": [{"name": "放", "support": {"part": "leg", "face": "bottom"}}]}"#;
+        let spec = Spec::parse(good).unwrap();
+        assert_eq!(spec.structures().count(), 2);
+        assert_eq!(Spec::parse(&serde_json::to_string(&spec).unwrap()).unwrap(), spec);
+        for (from, to, reason) in [
+            ("[\"top\", \"leg\"]", "[\"top\", \"book\"]", "不是受力零件"),
+            ("[\"top\", \"leg\"]", "[\"top\", \"top\"]", "不同的零件"),
+            ("\"type\": \"screw\"", "\"type\": \"bonded\"", "points"),
+            ("\"part\": \"leg\"", "\"part\": \"book\"", "top"),
+            ("}],\n", "}, {\"type\": \"bonded\", \"parts\": [\"leg\", \"top\"]}],\n", "写了两次"),
+            ("\"diameter_mm\": 3", "\"diameter_mm\": 0", "diameter_mm"),
+        ] {
+            let error = Spec::parse(&good.replacen(from, to, 1)).unwrap_err();
+            assert!(error.contains(reason), "{to}: {error}");
+        }
+    }
+
+    #[test]
     fn reads_short_specs_and_explains_mistakes() {
         let good = r#"{"parts": {"stand": {"module": "stand();", "material": "pla"},
             "laptop": {"module": "laptop();", "role": "load", "mass_kg": 2}},
@@ -329,12 +405,11 @@ mod tests {
                        "extra": [{"on": "laptop", "at": "front", "force_n": [0, 0, -50]},
                                  {"on": "stand", "at": [1, 2, 3], "force_n": [0, 0, -5]}]}]}"#;
         let spec = Spec::parse(good).unwrap();
-        assert_eq!(spec.structure().0, "stand");
+        assert_eq!(spec.structures().next().unwrap().0, "stand");
         assert_eq!(spec.cases[0].support.list()[0].kind, Hold::Rest);
         assert!(spec.cases[0].gravity && spec.limits.safety_factor == 2.0);
         assert_eq!(Spec::parse(&serde_json::to_string(&spec).unwrap()).unwrap(), spec);
         for (from, to, reason) in [
-            ("\"role\": \"load\", ", "", "只能算一个"),
             ("\"mass_kg\": 2", "\"material\": \"pla\"", "mass_kg"),
             (", \"material\": \"pla\"", "", "material"),
             ("\"kind\": \"fixed\"", "\"kind\": \"rest\"", "fixed"),

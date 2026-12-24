@@ -7,8 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rayon::prelude::*;
 
-use crate::element::{DOFS, Element, corner};
+use crate::element::{DOFS, Element, corner, weights};
 use crate::grid::NONE;
+use crate::{Point, add, dot as along, scale as times, sub};
 
 /// 粗到这么多节点就直接解。
 const DIRECT_NODES: usize = 300;
@@ -28,11 +29,15 @@ pub struct Lattice {
     pub positions: Vec<[u32; 3]>,
     pub cells: Vec<[u32; 8]>,
     pub scale: Vec<f64>,
+    /// 每格属于第几个零件，也就是用哪个单元。
+    pub kind: Vec<u8>,
     /// 节点位置，编号沿 `major` 递增。
     pub nodes: Vec<[u32; 3]>,
     /// 格点 → 节点编号。
     lookup: Vec<u32>,
     blocks: Vec<Block>,
+    /// 还能变粗几次。几个零件时再粗下去，隔开的零件会碰到一起。
+    depth: usize,
 }
 
 /// 一段连续的格子，写到的节点也是连续的一段。隔一块的两块不会写到同一个节点。
@@ -42,10 +47,11 @@ struct Block {
 }
 
 impl Lattice {
-    pub fn new(size: [usize; 3], mut filled: Vec<([u32; 3], f64)>) -> Self {
+    /// `filled` 是每格的位置、刚度比例和零件。
+    pub fn new(size: [usize; 3], mut filled: Vec<([u32; 3], f64, u8)>, depth: usize) -> Self {
         let major = (0..3).max_by_key(|&axis| size[axis]).unwrap();
         let order = |p: &[u32; 3]| (p[major], p[(major + 1) % 3], p[(major + 2) % 3]);
-        filled.par_sort_unstable_by_key(|(p, _)| order(p));
+        filled.par_sort_unstable_by_key(|(p, ..)| order(p));
         let point = |p: [usize; 3]| p[0] + (size[0] + 1) * (p[1] + (size[1] + 1) * p[2]);
         let at = |p: &[u32; 3], c: usize| -> [usize; 3] {
             let bits = corner(c);
@@ -53,7 +59,7 @@ impl Lattice {
         };
         let mut lookup = vec![NONE; size.iter().map(|n| n + 1).product()];
         let mut nodes: Vec<[u32; 3]> = Vec::new();
-        for (p, _) in &filled {
+        for (p, ..) in &filled {
             for c in 0..8 {
                 let position = at(p, c);
                 if lookup[point(position)] == NONE {
@@ -66,7 +72,7 @@ impl Lattice {
         for (index, node) in nodes.iter().enumerate() {
             lookup[point(node.map(|v| v as usize))] = index as u32;
         }
-        let cells = filled.iter().map(|(p, _)| std::array::from_fn(|c| lookup[point(at(p, c))])).collect();
+        let cells = filled.iter().map(|(p, ..)| std::array::from_fn(|c| lookup[point(at(p, c))])).collect();
 
         let wanted = (filled.len() / (rayon::current_num_threads() * 6)).max(BLOCK);
         let mut blocks = Vec::new();
@@ -82,8 +88,10 @@ impl Lattice {
             blocks.push(Block { cells: from..to, nodes: first..last });
             from = to;
         }
-        let (positions, scale) = filled.into_iter().unzip();
-        Self { size, major, positions, cells, scale, nodes, lookup, blocks }
+        let positions = filled.iter().map(|(p, ..)| *p).collect();
+        let scale = filled.iter().map(|(_, scale, _)| *scale).collect();
+        let kind = filled.iter().map(|(.., kind)| *kind).collect();
+        Self { size, major, positions, cells, scale, kind, nodes, lookup, blocks, depth }
     }
 
     pub fn node_at(&self, p: [usize; 3]) -> u32 {
@@ -96,13 +104,13 @@ impl Lattice {
     fn coarser(&self) -> Self {
         let size = self.size.map(|n| n.div_ceil(2));
         let mut sums = std::collections::HashMap::new();
-        for (p, scale) in self.positions.iter().zip(&self.scale) {
-            *sums.entry(p.map(|v| v / 2)).or_insert(0.0) += scale / 8.0;
+        for ((p, scale), kind) in self.positions.iter().zip(&self.scale).zip(&self.kind) {
+            sums.entry(p.map(|v| v / 2)).or_insert((0.0, *kind)).0 += scale / 8.0;
         }
-        let mut filled: Vec<_> = sums.into_iter().collect();
+        let mut filled: Vec<_> = sums.into_iter().map(|(p, (scale, kind))| (p, scale, kind)).collect();
         // HashMap 的顺序每次不同，排好序结果才能重现。
-        filled.sort_unstable_by_key(|(p, _)| *p);
-        Self::new(size, filled)
+        filled.sort_unstable_by_key(|(p, ..)| *p);
+        Self::new(size, filled, self.depth - 1)
     }
 
     /// 逐块把 `work(格子范围, 这一块的节点起点, 这一块的输出)` 的结果加进 `out`。
@@ -130,11 +138,12 @@ impl Lattice {
     }
 
     /// `out = 刚度 * x`，不管约束。
-    pub fn multiply(&self, element: &Element, stiffness: f64, x: &[f64], out: &mut [f64]) {
+    pub fn multiply(&self, elements: &[Element], stiffness: f64, x: &[f64], out: &mut [f64]) {
         out.par_iter_mut().with_min_len(1 << 16).for_each(|v| *v = 0.0);
         self.scatter(out, |cells, first, out| {
             for cell in cells {
                 let nodes = &self.cells[cell];
+                let element = &elements[self.kind[cell] as usize];
                 let mut force = [0.0; DOFS];
                 for (c, &node) in nodes.iter().enumerate() {
                     for axis in 0..3 {
@@ -156,7 +165,89 @@ impl Lattice {
     }
 }
 
+/// 连接的一头：在哪个格子里，和格内坐标。
+#[derive(Debug, Clone, Copy)]
+pub struct End {
+    pub cell: [u32; 3],
+    pub local: [f64; 3],
+}
+
+impl End {
+    fn coarser(&self) -> Self {
+        Self { cell: self.cell.map(|v| v / 2), local: std::array::from_fn(|k| (f64::from(self.cell[k] % 2) + self.local[k]) / 2.0) }
+    }
+
+    /// 八个节点和各自的权重。
+    fn spread(&self, lattice: &Lattice) -> [(u32, f64); 8] {
+        let weights = weights(self.local);
+        std::array::from_fn(|c| (lattice.node_at(std::array::from_fn(|k| self.cell[k] as usize + corner(c)[k])), weights[c]))
+    }
+}
+
+/// 两个零件之间的一处连接：垂直方向和沿着面各一根弹簧。
+#[derive(Debug, Clone, Copy)]
+pub struct Link {
+    pub ends: [End; 2],
+    pub normal: Point,
+    pub press: Spring,
+    pub slide: Spring,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Spring {
+    pub value: f64,
+    /// 最硬多少：代表一薄层材料。格子变粗时这层也变厚变软，否则粗网格上界面太硬，收敛很慢。
+    pub cap: f64,
+}
+
+impl Spring {
+    fn coarser(self) -> Self {
+        Self { cap: self.cap / 2.0, ..self }
+    }
+
+    fn strength(self) -> f64 {
+        self.value.min(self.cap)
+    }
+}
+
+/// 查好了节点的连接。
+struct Bound {
+    ends: [[(u32, f64); 8]; 2],
+    normal: Point,
+    press: f64,
+    slide: f64,
+}
+
+impl Bound {
+    /// 第一头相对第二头移动了多少。
+    fn stretch(&self, x: &[f64]) -> Point {
+        let at = |end: &[(u32, f64); 8]| -> Point {
+            std::array::from_fn(|axis| end.iter().map(|(node, weight)| x[*node as usize * 3 + axis] * weight).sum())
+        };
+        sub(at(&self.ends[0]), at(&self.ends[1]))
+    }
+
+    fn force(&self, x: &[f64]) -> Point {
+        let shift = self.stretch(x);
+        let normal = times(self.normal, along(shift, self.normal));
+        add(times(normal, self.press), times(sub(shift, normal), self.slide))
+    }
+
+    /// 每个自由度的系数：两头符号相反。
+    fn entries(&self) -> impl Iterator<Item = (usize, f64)> {
+        let [first, second] = &self.ends;
+        first.iter().map(|(n, w)| (*n as usize, *w)).chain(second.iter().map(|(n, w)| (*n as usize, -*w))).filter(|(_, w)| *w != 0.0)
+    }
+
+    fn hardness(&self, row: usize, column: usize) -> f64 {
+        let same = f64::from(u8::from(row == column));
+        self.normal[row] * self.normal[column] * (self.press - self.slide) + same * self.slide
+    }
+}
+
 struct Level {
+    links: Vec<Link>,
+    bounds: Vec<Bound>,
     lattice: Lattice,
     stiffness: f64,
     fixed: Vec<bool>,
@@ -167,7 +258,7 @@ struct Level {
 }
 
 pub struct System<'a> {
-    element: &'a Element,
+    elements: &'a [Element],
     levels: Vec<Level>,
     /// 最粗一层的下三角分解，按行存。
     factor: Vec<Vec<f64>>,
@@ -188,24 +279,41 @@ fn combine(a: &mut [f64], scale: f64, b: &[f64]) {
 }
 
 impl Level {
-    fn new(element: &Element, lattice: Lattice, stiffness: f64, fixed: Vec<bool>) -> Self {
+    fn new(elements: &[Element], lattice: Lattice, links: Vec<Link>, stiffness: f64, fixed: Vec<bool>) -> Self {
         let mut diagonal = vec![0.0; fixed.len()];
-        for (nodes, scale) in lattice.cells.iter().zip(&lattice.scale) {
+        for ((nodes, scale), kind) in lattice.cells.iter().zip(&lattice.scale).zip(&lattice.kind) {
+            let element = &elements[*kind as usize];
             for (c, &node) in nodes.iter().enumerate() {
                 for axis in 0..3 {
                     diagonal[node as usize * 3 + axis] += element.stiffness[c * 3 + axis][c * 3 + axis] * scale * stiffness;
                 }
             }
         }
+        let bounds: Vec<Bound> = links
+            .iter()
+            .map(|link| Bound {
+                ends: link.ends.map(|end| end.spread(&lattice)),
+                normal: link.normal,
+                press: link.press.strength(),
+                slide: link.slide.strength(),
+            })
+            .collect();
+        for bound in &bounds {
+            for (node, weight) in bound.entries() {
+                for axis in 0..3 {
+                    diagonal[node * 3 + axis] += weight * weight * bound.hardness(axis, axis);
+                }
+            }
+        }
         let inverse_diagonal = diagonal.iter().zip(&fixed).map(|(d, fixed)| if *fixed { 0.0 } else { 1.0 / d }).collect();
-        let mut level = Self { lattice, stiffness, fixed, inverse_diagonal, largest: 0.0, spare: Mutex::default() };
+        let mut level = Self { links, bounds, lattice, stiffness, fixed, inverse_diagonal, largest: 0.0, spare: Mutex::default() };
         // 幂法估最大特征值，平滑时用。
         let mut x: Vec<f64> = (0..level.fixed.len()).map(|i| ((i * 7919 % 1013) as f64) / 1013.0 - 0.5).collect();
         let mut y = vec![0.0; x.len()];
         for _ in 0..12 {
             let norm = dot(&x, &x).sqrt().max(1e-300);
             x.iter_mut().zip(&level.fixed).for_each(|(v, fixed)| *v = if *fixed { 0.0 } else { *v / norm });
-            level.apply(element, &x, &mut y);
+            level.apply(elements, &x, &mut y);
             x.iter_mut().zip(&y).zip(&level.inverse_diagonal).for_each(|((x, y), d)| *x = y * d);
             level.largest = dot(&x, &x).sqrt();
         }
@@ -223,8 +331,22 @@ impl Level {
         self.spare.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(used);
     }
 
-    fn apply(&self, element: &Element, x: &[f64], out: &mut [f64]) {
-        self.lattice.multiply(element, self.stiffness, x, out);
+    /// 刚度乘 `x`，不管约束。
+    fn multiply(&self, elements: &[Element], x: &[f64], out: &mut [f64]) {
+        self.lattice.multiply(elements, self.stiffness, x, out);
+        // 连接比格子少得多：并行算力，再依次加上去。
+        let forces: Vec<Point> = self.bounds.par_iter().with_min_len(512).map(|bound| bound.force(x)).collect();
+        for (bound, force) in self.bounds.iter().zip(forces) {
+            for (node, weight) in bound.entries() {
+                for axis in 0..3 {
+                    out[node * 3 + axis] += weight * force[axis];
+                }
+            }
+        }
+    }
+
+    fn apply(&self, elements: &[Element], x: &[f64], out: &mut [f64]) {
+        self.multiply(elements, x, out);
         out.par_iter_mut().zip(&self.fixed).with_min_len(4096).for_each(|(v, fixed)| {
             if *fixed {
                 *v = 0.0;
@@ -233,13 +355,13 @@ impl Level {
     }
 
     /// 切比雪夫平滑：压掉高频误差。前后各做一次相同的，预处理才对称。
-    fn smooth(&self, element: &Element, right: &[f64], x: &mut [f64], fresh: bool) {
+    fn smooth(&self, elements: &[Element], right: &[f64], x: &mut [f64], fresh: bool) {
         let (high, low) = (self.largest, self.largest / 12.0);
         let (center, half) = ((high + low) / 2.0, (high - low) / 2.0);
         let (mut residual, mut image, mut direction) = (self.take(), self.take(), self.take());
         residual.copy_from_slice(right);
         if !fresh {
-            self.apply(element, x, &mut image);
+            self.apply(elements, x, &mut image);
             combine(&mut residual, -1.0, &image);
         }
         direction.par_iter_mut().zip(&residual).zip(&self.inverse_diagonal).with_min_len(4096)
@@ -250,7 +372,7 @@ impl Level {
             if step + 1 == SMOOTHING {
                 break;
             }
-            self.apply(element, &direction, &mut image);
+            self.apply(elements, &direction, &mut image);
             combine(&mut residual, -1.0, &image);
             let next = 1.0 / (2.0 * center / half - rho);
             let (keep, take) = (next * rho, 2.0 * next / half);
@@ -288,10 +410,11 @@ fn children(node: [u32; 3], size: [usize; 3]) -> impl Iterator<Item = ([usize; 3
 
 impl<'a> System<'a> {
     /// `stiffness` 是弹性模量乘格子边长；`fixed` 是每个自由度是否固定。
-    pub fn new(element: &'a Element, lattice: Lattice, stiffness: f64, fixed: Vec<bool>) -> Self {
-        let mut levels = vec![Level::new(element, lattice, stiffness, fixed)];
+    pub fn new(elements: &'a [Element], lattice: Lattice, links: Vec<Link>, stiffness: f64, fixed: Vec<bool>) -> Self {
+        let mut levels = vec![Level::new(elements, lattice, links, stiffness, fixed)];
         while let Some(fine) = levels.last()
             && fine.lattice.nodes.len() > DIRECT_NODES
+            && fine.lattice.depth > 0
         {
             let lattice = fine.lattice.coarser();
             if lattice.nodes.len() * 10 > fine.lattice.nodes.len() * 9 {
@@ -308,11 +431,18 @@ impl<'a> System<'a> {
             }
             // 边长加倍，刚度也加倍。
             let stiffness = fine.stiffness * 2.0;
-            levels.push(Level::new(element, lattice, stiffness, fixed));
+            let coarser = |link: &Link| Link {
+                ends: link.ends.map(|end| end.coarser()),
+                press: link.press.coarser(),
+                slide: link.slide.coarser(),
+                ..*link
+            };
+            let links = fine.links.iter().map(coarser).collect();
+            levels.push(Level::new(elements, lattice, links, stiffness, fixed));
         }
         let last = levels.last().unwrap();
-        let factor = if last.lattice.nodes.len() <= DIRECT_LIMIT { factorize(element, last) } else { Vec::new() };
-        Self { element, levels, factor }
+        let factor = if last.lattice.nodes.len() <= DIRECT_LIMIT { factorize(elements, last) } else { Vec::new() };
+        Self { elements, levels, factor }
     }
 
     pub fn lattice(&self) -> &Lattice {
@@ -323,9 +453,24 @@ impl<'a> System<'a> {
         &self.levels[0].fixed
     }
 
+    /// 刚度乘 `x`，包括固定的自由度上受到的力。
+    pub fn react(&self, x: &[f64], out: &mut [f64]) {
+        self.levels[0].multiply(self.elements, x, out);
+    }
+
+    /// 只算零件本身，不算连接，也不管约束。
+    pub fn react_without_links(&self, x: &[f64], out: &mut [f64]) {
+        self.levels[0].lattice.multiply(self.elements, self.levels[0].stiffness, x, out);
+    }
+
+    /// 每处连接的第一头相对第二头移动了多少。
+    pub fn stretches(&self, x: &[f64]) -> Vec<Point> {
+        self.levels[0].bounds.par_iter().map(|bound| bound.stretch(x)).collect()
+    }
+
     /// 刚度乘 `x`，固定的自由度是 0。
     pub fn apply(&self, x: &[f64], out: &mut [f64]) {
-        self.levels[0].apply(self.element, x, out);
+        self.levels[0].apply(self.elements, x, out);
     }
 
     /// 大致解一次方程，用来改进别的迭代。
@@ -345,17 +490,17 @@ impl<'a> System<'a> {
         x.fill(0.0);
         if depth + 1 == self.levels.len() {
             if self.factor.is_empty() {
-                level.smooth(self.element, right, &mut x, true);
-                level.smooth(self.element, right, &mut x, false);
+                level.smooth(self.elements, right, &mut x, true);
+                level.smooth(self.elements, right, &mut x, false);
             } else {
                 x.copy_from_slice(right);
                 back_substitute(&self.factor, &mut x);
             }
             return x;
         }
-        level.smooth(self.element, right, &mut x, true);
+        level.smooth(self.elements, right, &mut x, true);
         let mut residual = level.take();
-        level.apply(self.element, &x, &mut residual);
+        level.apply(self.elements, &x, &mut residual);
         residual.par_iter_mut().zip(right).with_min_len(4096).for_each(|(r, b)| *r = b - *r);
         let coarse = &self.levels[depth + 1];
         let mut down = coarse.take();
@@ -385,7 +530,7 @@ impl<'a> System<'a> {
             }
         });
         coarse.give(correction);
-        level.smooth(self.element, right, &mut x, false);
+        level.smooth(self.elements, right, &mut x, false);
         x
     }
 
@@ -398,7 +543,7 @@ impl<'a> System<'a> {
         free(x);
         let goal = dot(&target, &target).sqrt() * tolerance;
         let mut image = vec![0.0; x.len()];
-        level.apply(self.element, x, &mut image);
+        level.apply(self.elements, x, &mut image);
         let mut residual = target;
         combine(&mut residual, -1.0, &image);
         if dot(&residual, &residual).sqrt() <= goal {
@@ -410,7 +555,7 @@ impl<'a> System<'a> {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Failure::Cancelled);
             }
-            level.apply(self.element, &direction, &mut image);
+            level.apply(self.elements, &direction, &mut image);
             let step = energy / dot(&direction, &image);
             if !step.is_finite() {
                 return Err(Failure::Unstable);
@@ -431,15 +576,30 @@ impl<'a> System<'a> {
     }
 }
 
-fn factorize(element: &Element, level: &Level) -> Vec<Vec<f64>> {
+fn factorize(elements: &[Element], level: &Level) -> Vec<Vec<f64>> {
     let size = level.fixed.len();
     let mut rows: Vec<Vec<f64>> = (0..size).map(|row| vec![0.0; row + 1]).collect();
-    for (nodes, scale) in level.lattice.cells.iter().zip(&level.lattice.scale) {
+    for ((nodes, scale), kind) in level.lattice.cells.iter().zip(&level.lattice.scale).zip(&level.lattice.kind) {
+        let element = &elements[*kind as usize];
         for i in 0..DOFS {
             for j in 0..DOFS {
                 let (row, column) = (nodes[i / 3] as usize * 3 + i % 3, nodes[j / 3] as usize * 3 + j % 3);
                 if column <= row && !level.fixed[row] && !level.fixed[column] {
                     rows[row][column] += element.stiffness[i][j] * scale * level.stiffness;
+                }
+            }
+        }
+    }
+    for bound in &level.bounds {
+        for (a, first) in bound.entries() {
+            for (b, second) in bound.entries().filter(|(b, _)| *b <= a) {
+                for i in 0..3 {
+                    for j in 0..3 {
+                        let (row, column) = (a * 3 + i, b * 3 + j);
+                        if column <= row && !level.fixed[row] && !level.fixed[column] {
+                            rows[row][column] += first * second * bound.hardness(i, j);
+                        }
+                    }
                 }
             }
         }

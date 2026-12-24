@@ -1,11 +1,13 @@
 //! 会变的力：把位置和大小的各种组合都粗算一遍，再仔细算最危险的几个。
 
+use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 
 use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::analysis::{self, Options, Outcome, Problem, Rough, Stop, outermost};
+use crate::mesh::Patch;
 use crate::spec::{Case, Force, Place};
 use crate::{Point, add, length, scale, sub};
 
@@ -72,17 +74,23 @@ pub fn sweep(problem: &Problem, options: &Options, cancel: &AtomicBool) -> Resul
     }
     let total = moments.len();
     // 贴着表面取点用，不用很密。
-    let (min, max) = problem.mesh.bounds();
-    let surface = problem.mesh.refined((length(sub(max, min)) / 100.0).max(1.0)).patches();
-    let away = |point: Point| surface.iter().map(|p| length(sub(p.center, point))).fold(f64::INFINITY, f64::min);
+    let away: HashMap<&str, Vec<Patch>> = problem
+        .bodies
+        .iter()
+        .filter(|body| case.extra.iter().any(|force| force.at_to.is_some() && force.on == body.name))
+        .map(|body| {
+            let (min, max) = body.mesh.bounds();
+            (body.name, body.mesh.refined((length(sub(max, min)) / 100.0).max(1.0)).patches())
+        })
+        .collect();
     let candidates: Vec<(Moment, Case)> = moments
         .into_iter()
         .map(|moment| (moment, Case { extra: case.extra.iter().map(|force| at(problem, force, moment)).collect(), ..case.clone() }))
         .filter(|(_, now)| {
             now.extra.iter().zip(&case.extra).all(|(now, force)| match now.at {
-                Place::Point(point) if force.at_to.is_some() && !problem.loads.iter().any(|load| load.name == now.on) => {
-                    away(point) <= OFF_SURFACE
-                }
+                Place::Point(point) if force.at_to.is_some() => away
+                    .get(now.on.as_str())
+                    .is_none_or(|surface| surface.iter().any(|patch| length(sub(patch.center, point)) <= OFF_SURFACE)),
                 _ => true,
             })
         })
@@ -99,7 +107,7 @@ pub fn sweep(problem: &Problem, options: &Options, cancel: &AtomicBool) -> Resul
             if !now.gravity && now.extra.iter().all(|force| force.force_n == [0.0; 3]) {
                 return Ok(Rough { safety_factor: analysis::MAX_SAFETY, deflection_mm: 0.0, buckling_factor: None, tip_margin_mm: None });
             }
-            analysis::estimate(&with(problem, now), options, cancel)
+            analysis::estimate(&Problem { case: now, ..problem.clone() }, options, cancel)
         })
         .collect();
     let mut steps = Vec::with_capacity(roughs.len());
@@ -134,7 +142,7 @@ pub fn sweep(problem: &Problem, options: &Options, cancel: &AtomicBool) -> Resul
             continue;
         }
         done.push(index);
-        let outcome = analysis::run(&with(problem, now), options, cancel)?;
+        let outcome = analysis::run(&Problem { case: now, ..problem.clone() }, options, cancel)?;
         worst.push(Worst { moment: Some(*moment), extra: now.extra.clone(), outcome });
     }
     if worst.is_empty() {
@@ -144,23 +152,14 @@ pub fn sweep(problem: &Problem, options: &Options, cancel: &AtomicBool) -> Resul
     Ok(Sweep { steps, skipped, worst })
 }
 
-fn with<'a>(problem: &'a Problem, case: &'a Case) -> Problem<'a> {
-    Problem {
-        mesh: problem.mesh,
-        material: problem.material,
-        print_up: problem.print_up,
-        loads: problem.loads.iter().map(|load| analysis::Load { name: load.name, mesh: load.mesh, mass_kg: load.mass_kg }).collect(),
-        case,
-    }
-}
-
 /// 这一刻的力。
 fn at(problem: &Problem, force: &Force, moment: Moment) -> Force {
     let between = |from: Point, to: Point, part: f64| add(scale(from, 1.0 - part), scale(to, part));
-    let load = problem.loads.iter().find(|load| load.name == force.on);
+    let load = problem.loads.iter().find(|load| load.name == force.on).map(|load| load.mesh);
+    let mesh = load.or_else(|| problem.bodies.iter().find(|body| body.name == force.on).map(|body| body.mesh)).expect("检查过");
     let point = |place: Place| match place {
         Place::Point(point) => point,
-        Place::Side(side) => outermost(load.map_or(problem.mesh, |load| load.mesh), side),
+        Place::Side(side) => outermost(mesh, side),
     };
     Force {
         on: force.on.clone(),
@@ -205,7 +204,8 @@ mod tests {
         let spec = Spec::parse(&format!(r#"{{"parts": {{"a": {{"module": "a();", "material": "al-6061-t6"}}}}, "cases": [{case}]}}"#)).unwrap();
         let library = Library::default();
         let material = library.get("al-6061-t6").unwrap();
-        let problem = Problem { mesh, material, print_up: [0.0, 0.0, 1.0], loads: vec![], case: &spec.cases[0] };
+        let bodies = vec![analysis::Body { name: "a", mesh, material, print_up: [0.0, 0.0, 1.0] }];
+        let problem = Problem { bodies, joints: &[], loads: vec![], case: &spec.cases[0] };
         sweep(&problem, &Options { cells: 12000 }, &AtomicBool::new(false))
     }
 
