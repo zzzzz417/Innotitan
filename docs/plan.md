@@ -66,7 +66,8 @@ InnoCAD 的 Web 端继续保留。桌面端另走一条路：
 | crate | 内容 |
 |---|---|
 | `innotitan-protocol` | 内核与客户端之间的消息类型。TypeScript 类型由这里自动生成（`ts-rs` 或 `schemars`），给 Electron 用。 |
-| `innotitan-render` | 编译渲染引擎的接口和 OpenSCAD 实现（2026-12-24 从 core 拆出，方便换引擎）。 |
+| `innotitan-render` | 编译渲染引擎的接口，以及 OpenSCAD 和内置引擎两个实现（2026-12-24 从 core 拆出，方便换引擎）。 |
+| `innotitan-scad` | OpenSCAD 语言的 Rust 实现（内置引擎）。没装 OpenSCAD 时自动使用，也可用 `settings.json` 的 `engine` 指定。 |
 | `innotitan-core` | Agent 主循环、Responses 客户端、工具、会话存储。 |
 | `innotitan-cli` | 命令行入口，二进制名 `innotitan`：`exec`、`login`、`app-server` 等子命令。 |
 
@@ -311,7 +312,7 @@ InnoCAD 的 Web 端继续保留。桌面端另走一条路：
 
 1. **两套 Agent 实现会越走越远。** Web 继续用 TS 版，桌面用 Rust 版，同一个行为改两遍。需要一套共享的评测任务（`ai:eval`）来盯住差异。长期可选的路：Web 也改用内核（编成 WASM 或挪到后端运行），或者接受两套并存。
 2. **工具定义有两份。** 工具名称、参数和说明现在写在 TS 里，Rust 再写一份就有两份来源。要定一个唯一来源，比如用 JSON Schema 文件，两边共用。
-3. **OpenSCAD 二进制的分发。** 桌面端改用 Electron 渲染，不再需要带原生 OpenSCAD；纯 CLI 仍要求用户自己安装。同一项目在 CLI 和桌面端可能因 OpenSCAD 版本不同而结果略有差异，评测两种模式都要跑。
+3. **OpenSCAD 二进制的分发。** 桌面端改用 Electron 渲染，不再需要带原生 OpenSCAD；纯 CLI 有本机 OpenSCAD 就用，没有就用内置的 Rust 引擎，不要求用户安装；还不支持的功能见 README 的“内置引擎”。同一项目在 CLI 和桌面端可能因 OpenSCAD 版本不同而结果略有差异，评测两种模式都要跑。
 6. **桌面端渲染性能。** 内核渲染很频繁（每次编辑的编译检查、拆件检查、零件量测、规格验收、四视图），WASM 比原生慢，Electron 要用 Worker 池并行渲染。剖面图需要 WASM 支持导入内存里的网格，或改由 three.js 切。
 4. **后端要识别桌面内核这个客户端**：请求头、运行环境标记、统计口径都要对齐。CAD 前端现在用 `cadRequestContext` 区分 web 和 desktop。
 5. **和 CAD 主仓库的关系**：已定桌面应用放在本仓库，以 Web 端为模板、暂不同步。Web 修的问题需要手动移植，长期是否共享组件包再议。
