@@ -1,0 +1,5 @@
+220.207424 0.000000 -2.598080 0.000000 50.000000 14.000000 4.200000
+COLORS: 249,215,44=432.3655
+WARNING: Ignoring unknown variable "secret" in file libraries.scad, line 4
+ECHO: 8, 7, 14, undef
+ECHO: 28

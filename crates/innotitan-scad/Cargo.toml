@@ -1,0 +1,11 @@
+[package]
+name = "innotitan-scad"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "OpenSCAD 语言的 Rust 实现：解析、求值、生成网格"
+
+[dependencies]
+clipper2-rust = "2.0.0"
+manifold-rust = { version = "0.19.10", features = ["parallel"] }
+rustybuzz = "0.20.1"

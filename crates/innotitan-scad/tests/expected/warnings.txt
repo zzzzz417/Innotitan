@@ -1,0 +1,31 @@
+1.000000 0.000000 0.000000 0.000000 1.000000 1.000000 1.000000
+COLORS: 249,215,44=6.0000
+WARNING: "a" was assigned on line 2 but was overwritten in file warnings.scad, line 2
+WARNING: Ignoring unknown variable "import" in file warnings.scad, line 3
+WARNING: Ignoring unknown variable "nothing" in file warnings.scad, line 1
+ECHO: undef
+WARNING: Ignoring unknown module 'mystery' in file warnings.scad, line 1
+WARNING: Ignoring unknown function 'ghost' in file warnings.scad, line 1
+ECHO: undef
+WARNING: Unable to convert cube(size=[1, 2], ...) parameter to a number or a vec3 of numbers in file warnings.scad, line 1
+WARNING: undefined operation (number + string) in file warnings.scad, line 1
+WARNING: undefined operation (vector + number) in file warnings.scad, line 1
+WARNING: undefined operation (-string) in file warnings.scad, line 1
+WARNING: len() parameter could not be converted: argument 0: expected string, found number (3) in file warnings.scad, line 1
+ECHO: undef, undef, undef, undef, undef, undef
+WARNING: variable "b" not specified as parameter in file warnings.scad, line 2
+WARNING: Too many unnamed arguments supplied in file warnings.scad, line 2
+ECHO: 2
+WARNING: max() parameter could not be converted: argument 0: expected number, found string ("a") in file warnings.scad, line 2
+WARNING: sin() parameter could not be converted: argument 0: expected number, found string ("x") in file warnings.scad, line 2
+WARNING: sin() number of parameters does not match: expected 1, found 2 in file warnings.scad, line 2
+WARNING: norm() parameter could not be converted: argument 0: expected vector, found number (3) in file warnings.scad, line 2
+WARNING: Invalid vector size of parameter for cross() in file warnings.scad, line 2
+ECHO: undef, undef, undef, undef, undef
+WARNING: begin is greater than the end, but step is positive in file warnings.scad, line 3
+WARNING: Unable to convert translate("x") parameter to a vec3 or vec2 of numbers in file warnings.scad, line 3
+WARNING: Problem converting rotate(a="y") parameter in file warnings.scad, line 3
+WARNING: Unable to convert points = 3 to a vector of coordinates in file warnings.scad, line 3
+WARNING: Unable to convert square(size=[1, 2, 3], ...) parameter to a number or a vec2 of numbers in file warnings.scad, line 3
+WARNING: Experimental builtin module 'roof' is not enabled in file warnings.scad, line 3
+WARNING: Ignoring unknown module 'roof' in file warnings.scad, line 3

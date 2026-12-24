@@ -1,0 +1,1 @@
+text("Hello, gj"); translate([0,20]) text("ABC 123",size=8,halign="center",valign="center"); translate([0,40]) text("Right",halign="right",valign="top",spacing=1.3); translate([60,0]) text("Wq",size=20,valign="bottom",$fn=40); translate([60,40]) text("Bold",font="Liberation Sans:style=Bold"); translate([0,-20]) text(str(12.5,"mm"));

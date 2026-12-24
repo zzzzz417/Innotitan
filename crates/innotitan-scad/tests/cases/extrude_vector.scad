@@ -1,0 +1,1 @@
+linear_extrude(10,v=[1,0,1]) square(4); translate([20,0,0]) linear_extrude(v=[0,3,8]) circle(3); translate([40,0,0]) linear_extrude(12,twist=180,slices=6,segments=20) square(5,center=true); translate([60,0,0]) linear_extrude() square(3);

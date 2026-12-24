@@ -1,0 +1,1 @@
+hull(){translate([0,0,0])sphere(3);translate([20,5,8])cube(4);} translate([40,0,0]) hull(){cylinder(r=5,h=1);translate([0,0,10])cylinder(r=1,h=1);} translate([60,0,0]) linear_extrude(3) hull(){circle(3);translate([10,4])square(3);}

@@ -1,0 +1,1 @@
+color("red") cube(5); color([0,0,1,0.5]) translate([10,0,0]) sphere(3); color("#0f0") { translate([20,0,0]) cube(2); color("blue") translate([25,0,0]) cube(2); } difference(){color("orange")translate([30,0,0])cube(6);translate([32,2,-1])cylinder(r=1,h=9);}
