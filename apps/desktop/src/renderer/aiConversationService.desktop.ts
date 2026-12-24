@@ -16,7 +16,7 @@ import { conversationLastMessageTime } from '@ui/utils/conversationPresentation'
 import type { ConversationRecord } from '../shared/bridge';
 import { getProjectConversationIdPrefix } from './projectConversationScope.web';
 import { getWebFileConversationId } from './webConversationScope';
-import { call, desktopBridge, KernelError } from './desktop/kernel';
+import { call, desktopBridge, KernelError, onNotification } from './desktop/kernel';
 import {
   flushConversationImages,
   forgetConversationImages,
@@ -52,6 +52,7 @@ const WRITE_DELAY_MS = 1000;
 const records = new Map<string, ConversationRecord>();
 const writes = new Map<string, { timer: ReturnType<typeof setTimeout> | null; running: Promise<void> | null }>();
 let loaded = false;
+let stopTitles: (() => void) | null = null;
 let lastWriteError: string | null = null;
 
 /** 启动时读一次；界面渲染前调用。 */
@@ -61,6 +62,14 @@ export async function loadConversationRecords(): Promise<void> {
     records.set(record.conversationId, record);
   }
   loaded = true;
+  stopTitles?.();
+  stopTitles = onNotification('thread/titleChanged', ({ threadId, title }) => {
+    const record = [...records.values()].find((item) => item.threadId === threadId);
+    if (!record) return;
+    records.set(record.conversationId, { ...record, title, kernelTitle: title });
+    scheduleWrite(record.conversationId);
+    notifyChanged();
+  });
 }
 
 function requireLoaded(): void {
@@ -236,6 +245,7 @@ function upsert(
     attachmentsJson: existing?.attachmentsJson,
     projectFileId: existing?.projectFileId ?? fileIdFromConversationId(conversationId),
     threadId: existing?.threadId,
+    kernelTitle: existing?.kernelTitle,
     createTime: existing?.createTime ?? now,
     updateTime: now,
     ...update,
@@ -250,10 +260,11 @@ export function saveLocalAiConversation(
   payload: SaveAiConversationPayload
 ): boolean {
   const existing = records.get(conversationId);
-  if (existing && existing.messagesJson === payload.messagesJson && existing.title === payload.title) {
+  const title = existing?.kernelTitle ?? payload.title;
+  if (existing && existing.messagesJson === payload.messagesJson && existing.title === title) {
     return true;
   }
-  upsert(conversationId, { title: payload.title, messagesJson: payload.messagesJson });
+  upsert(conversationId, { title, messagesJson: payload.messagesJson });
   scheduleWrite(conversationId);
   notifyChanged();
   return true;

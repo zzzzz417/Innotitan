@@ -89,6 +89,12 @@ const server = createServer((req, res) => {
       res.end(JSON.stringify({ data: [{ id: 'model-a', display_name: '模型甲' }], has_more: false }));
       return;
     }
+    // 起标题的请求和对话同时进行，不算在脚本里。
+    if (String(JSON.parse(body || '{}').system).startsWith('You name conversations')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ content: [{ type: 'text', text: '假标题' }] }));
+      return;
+    }
     const parsed = JSON.parse(body);
     const history = JSON.stringify(parsed.messages);
     const name = Object.keys(scripts).sort((a, b) => history.lastIndexOf(b) - history.lastIndexOf(a))[0];
