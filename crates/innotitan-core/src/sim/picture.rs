@@ -24,24 +24,38 @@ pub fn stress(outcome: &Outcome) -> Result<(Vec<u8>, Mesh), String> {
     let surface = &outcome.surface;
     let mesh = &surface.mesh;
 
-    // 个别尖角的应力很高，拿它当上限的话整张图都是蓝的。
-    let mut sorted = surface.stress.clone();
-    sorted.sort_unstable_by(f64::total_cmp);
-    let highest = sorted.last().copied().unwrap_or_default();
-    let top = sorted.get(sorted.len() * 98 / 100).copied().unwrap_or_default().max(highest * 0.02);
-    let colored = Mesh {
-        positions: mesh.points.concat(),
-        triangles: mesh.triangles.concat(),
-        colors: colors(&mesh.triangles, &surface.stress, top),
+    // 第 `part` 个零件，或者全部；颜色按画出来的这些定。
+    let draw = |part: Option<usize>| -> (Mesh, Legend) {
+        let triangles: Vec<[usize; 3]> = mesh
+            .triangles
+            .iter()
+            .zip(&surface.parts)
+            .filter(|(_, owner)| part.is_none_or(|part| part == **owner))
+            .map(|(triangle, _)| *triangle)
+            .collect();
+        let mut used: Vec<usize> = triangles.iter().flatten().copied().collect();
+        used.sort_unstable();
+        used.dedup();
+        // 个别尖角的应力很高，拿它当上限的话整张图都是蓝的。
+        let mut sorted: Vec<f64> = used.iter().map(|&i| surface.stress[i]).collect();
+        sorted.sort_unstable_by(f64::total_cmp);
+        let highest = sorted.last().copied().unwrap_or_default();
+        let top = sorted.get(sorted.len() * 98 / 100).copied().unwrap_or_default().max(highest * 0.02);
+        let colors = colors(&triangles, &surface.stress, top);
+        let model = Mesh { positions: mesh.points.concat(), triangles: triangles.concat(), colors };
+        (model, Legend { top, clipped: highest > top * 1.001, unit: "MPa" })
     };
-    let png = picture(
-        &colored,
-        (outcome.weakest_at, outcome.weakest_normal),
-        &Legend { top, clipped: highest > top * 1.001, unit: "MPa" },
-        &format!("Stress. Circle: weakest point, safety factor {}", number(outcome.safety_factor)),
-    )?;
-
-    Ok((png, colored))
+    let (whole, legend) = draw(None);
+    let mark = (outcome.weakest_at, outcome.parts[outcome.weakest_part].weakest_normal);
+    let caption = format!("Stress. Circle: weakest point, safety factor {}", number(outcome.safety_factor));
+    // 被别的零件挡住时，只画最弱的那个零件。
+    let png = if outcome.parts.len() > 1 && !best_view(&whole, mark.0, mark.1)?.1 {
+        let (alone, legend) = draw(Some(outcome.weakest_part));
+        picture(&alone, mark, &legend, &format!("{caption}. Other parts not drawn"))?
+    } else {
+        picture(&whole, mark, &legend, &caption)?
+    };
+    Ok((png, whole))
 }
 
 pub fn deformation(outcome: &Outcome) -> Result<Vec<u8>, String> {
@@ -127,7 +141,7 @@ struct Legend {
 }
 
 fn picture(mesh: &Mesh, (point, normal): ([f64; 3], [f64; 3]), legend: &Legend, caption: &str) -> Result<Vec<u8>, String> {
-    let camera = best_view(mesh, point, normal)?;
+    let (camera, _) = best_view(mesh, point, normal)?;
     let (pixels, marks) = draw_marked(mesh, None, &camera, &[point])?;
     let mut image = RgbaImage::from_pixel(MODEL.0 + LEGEND, MODEL.1 + CAPTION, PAPER);
     for (index, rgb) in pixels.as_chunks::<3>().0.iter().enumerate() {
@@ -157,9 +171,9 @@ fn picture(mesh: &Mesh, (point, normal): ([f64; 3], [f64; 3]), legend: &Legend, 
     Ok(png.into_inner())
 }
 
-/// 看得见 `point`、又最正对它的斜视角。
-fn best_view(mesh: &Mesh, point: [f64; 3], normal: [f64; 3]) -> Result<Camera, String> {
-    let mut best: Option<(f64, Camera)> = None;
+/// 看得见 `point`、又最正对它的斜视角，和是不是真的看得见。
+fn best_view(mesh: &Mesh, point: [f64; 3], normal: [f64; 3]) -> Result<(Camera, bool), String> {
+    let mut best: Option<(f64, Camera, bool)> = None;
     for elevation in [28.0, -28.0] {
         for azimuth in [35.0, -35.0, 145.0, -145.0] {
             let small = Camera { azimuth, elevation, orthographic: false, width: MODEL.0 / 4, height: MODEL.1 / 4 };
@@ -170,12 +184,13 @@ fn best_view(mesh: &Mesh, point: [f64; 3], normal: [f64; 3]) -> Result<Camera, S
             // 差不多时优先从前上方看。
             let familiar = f64::from(u8::from(elevation > 0.0)) * 0.4 + f64::from(u8::from(azimuth.abs() < 90.0)) * 0.2;
             let score = facing + familiar + if marks[0].visible { 10.0 } else { 0.0 };
-            if best.is_none_or(|(found, _)| score > found) {
-                best = Some((score, Camera { width: MODEL.0, height: MODEL.1, ..small }));
+            if best.is_none_or(|(found, ..)| score > found) {
+                best = Some((score, Camera { width: MODEL.0, height: MODEL.1, ..small }, marks[0].visible));
             }
         }
     }
-    Ok(best.expect("至少有一个视角").1)
+    let (_, camera, visible) = best.expect("至少有一个视角");
+    Ok((camera, visible))
 }
 
 /// 黑圈白边，什么底色上都看得清。
