@@ -795,7 +795,7 @@ impl App {
     }
 
     fn command(&mut self, name: &str, argument: &str) -> Action {
-        let needs_idle = !matches!(name, "help" | "quit" | "image" | "render" | "shot");
+        let needs_idle = !matches!(name, "help" | "quit" | "image" | "render" | "shot" | "export");
         if needs_idle && self.busy() {
             self.error(&format!("/{name} 要等这一轮结束，或先按 Esc 中断"));
             return Action::None;
@@ -829,9 +829,21 @@ impl App {
                 Ok(shot) => self.start_job("截图中", Some(shot)),
                 Err(message) => self.error(&message),
             },
+            "export" => match innotitan_core::export::Format::parse(argument) {
+                Some(format) => self.export(format),
+                None => self.error("用法：/export glb，或 3mf、stl、obj"),
+            },
             other => self.error(&format!("没有 /{other} 这个命令，输入 /help 查看")),
         }
         Action::None
+    }
+
+    fn export(&mut self, format: innotitan_core::export::Format) {
+        let Some(target) = self.target.clone() else {
+            return self.error("项目没有渲染目标，先用 /target 选一个");
+        };
+        let (runtime, root, busy) = (self.runtime.clone(), self.project_root.clone(), self.busy());
+        self.spawn_job("导出中", async move { commands::export(&runtime, &root, &target, format, busy).await });
     }
 
     fn start_job(&mut self, label: &'static str, shot: Option<(String, innotitan_core::render::Camera)>) {

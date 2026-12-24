@@ -9,6 +9,7 @@ base64 = "0.23.1"
 font8x8 = "0.3.1"
 futures-util = "0.3.34"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+innotitan-export.workspace = true
 innotitan-protocol.workspace = true
 innotitan-render.workspace = true
 regex = "1.13.2"

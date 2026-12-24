@@ -7,6 +7,7 @@ InnoCAD 桌面端：Rust 内核 + CLI，Electron 桌面壳（`apps/desktop`）�
 crates/
   innotitan-protocol   内核与客户端之间的协议类型（事件流、JSON-RPC）
   innotitan-render     编译渲染引擎的接口，以及 OpenSCAD 和内置引擎两个实现
+  innotitan-export     把网格写成 GLB、3MF、STL、OBJ
   innotitan-scad       OpenSCAD 语言的 Rust 实现（内置引擎）
   innotitan-core       Agent 内核：模型调用、工具执行、渲染、上下文、会话
   innotitan-cli        命令行入口，二进制名 innotitan
@@ -48,6 +49,7 @@ innotitan exec -C ./demo --json "..."              # 输出协议事件
 innotitan exec -C ./demo --image ref.png "照着图做"  # 附参考图（可重复，最多 4 张，模型要能看图）
 innotitan sessions -C ./demo                       # 列出会话（--all 列全部）；sessions show <ID> 查看内容
 innotitan render -C ./demo                         # 只渲染，输出诊断和几何报告
+innotitan export -C ./demo -o demo.glb             # 导出；按扩展名认格式：glb、3mf、stl、obj
 innotitan app-server                               # JSON-RPC 服务，供桌面端调用
 ```
 
@@ -62,7 +64,8 @@ innotitan app-server                               # JSON-RPC 服务，供桌面
 - **命令**：`/model` 换模型，`/new` 新对话，`/resume` 接着以前的会话，`/image` 附参考图（也可以把图片拖进来），
   `/params` 调模型的尺寸、选项和开关（同桌面端的参数面板，`/params width=80` 直接改；
   编译通过才写进文件，写完截图并打开），`/paramsWithoutShot` 同上但不截图，
-  `/render` 看诊断和尺寸，`/shot [front | 方位角 仰角]` 截图并打开（这两个在后台跑，AI 干活时也能用），
+  `/render` 看诊断和尺寸，`/shot [front | 方位角 仰角]` 截图并打开，
+  `/export glb`（或 `3mf`、`stl`、`obj`）导出到项目目录（这三个在后台跑，AI 干活时也能用），
   `/target` 换渲染目标，`/help`，`/quit`。
 - **粘贴**：Ctrl+V（Windows 用 Alt+V）粘贴剪贴板里的图片，也可以是在访达里复制的图片文件；超过 8 行或 800 字的文字
   折叠成 `[粘贴 #1，120 行]`，发送时换回全文。远程登录时读到的是远程机器的剪贴板，图片请用 `/image`。
@@ -183,6 +186,20 @@ printf '%s\n' \
 项目目录没有 `.scad` 文件时会创建带起始代码的 `main.scad`。渲染目标记在 `<项目>/.innotitan/project.json`。
 截图存在 `<项目>/.innotitan/screenshots/`，如 `0003-front.png`：AI 自己截的（单张、三视图、剖面）和 `/shot` 截的都在这里，
 内容一样的不重复存，不进 git，也不会自动清理。
+
+### 导出
+
+`innotitan export -o 文件` 会替换已有的同名文件；`/export` 用入口文件的名字，重名就加序号。编译不过、2D 图形或空模型不导出。
+
+| 格式 | 颜色 | 说明 |
+| --- | --- | --- |
+| GLB | 有，含透明 | 网页、Blender、AR 等。换算成米、Y 朝上；夹角小于 29° 的相邻面平滑过渡，其余保留棱边 |
+| 3MF | 有 | 3D 打印。毫米，整个模型是一个封闭对象，颜色标在三角形上；有的切片软件会忽略这种颜色 |
+| STL | 无 | 二进制，毫米 |
+| OBJ | 有 | 毫米，Z 朝上；有颜色时旁边另有一个 `.mtl` |
+
+写文件的代码在 `crates/innotitan-export`，只管“网格 → 文件内容”，与用哪个引擎无关。不支持 STEP。
+桌面端界面里的导出是另一套（`apps/ui`），还没有 GLB。
 
 ### 渲染引擎
 

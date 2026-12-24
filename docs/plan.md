@@ -67,6 +67,7 @@ InnoCAD 的 Web 端继续保留。桌面端另走一条路：
 |---|---|
 | `innotitan-protocol` | 内核与客户端之间的消息类型。TypeScript 类型由这里自动生成（`ts-rs` 或 `schemars`），给 Electron 用。 |
 | `innotitan-render` | 编译渲染引擎的接口，以及 OpenSCAD 和内置引擎两个实现（2026-12-24 从 core 拆出，方便换引擎）。 |
+| `innotitan-export` | 把带颜色的网格写成 GLB、3MF、STL、OBJ（2026-12-24 新增；STEP 先不做）。不碰磁盘，不依赖引擎。 |
 | `innotitan-scad` | OpenSCAD 语言的 Rust 实现（内置引擎）。没装 OpenSCAD 时自动使用，也可用 `settings.json` 的 `engine` 指定。 |
 | `innotitan-core` | Agent 主循环、Responses 客户端、工具、会话存储。 |
 | `innotitan-cli` | 命令行入口，二进制名 `innotitan`：`exec`、`login`、`app-server` 等子命令。 |

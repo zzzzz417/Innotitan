@@ -1,10 +1,11 @@
-//! `config`、`models`、`render`：查看配置，列模型，只渲染不调模型。
+//! `config`、`models`、`render`、`export`：查看配置，列模型，只渲染或导出、不调模型。
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use innotitan_core::auth::mask;
+use innotitan_core::export::{Format, Model};
 use innotitan_core::mesh;
 use innotitan_core::project::Project;
 use innotitan_core::render::{Camera, PresetView, RenderInput, Renderer, View, format_diagnostics};
@@ -101,15 +102,44 @@ impl ShotArgs {
     }
 }
 
-pub async fn render(project: PathBuf, shot: ShotArgs) -> Result<i32> {
+fn open(project: &Path) -> Result<(Project, Renderer)> {
     let config = load_config()?;
-    let project = Project::open(&project)?;
+    let project = Project::open(project)?;
     let renderer = Renderer::system(config.engine, config.openscad_path.as_deref());
     let engine = renderer.status().map_err(|reason| anyhow::anyhow!("{reason}"))?;
+    eprintln!("渲染引擎：{engine}");
+    Ok((project, renderer))
+}
+
+fn target(project: &Project) -> Result<&str> {
     let Some(target) = project.render_target() else {
         bail!("项目没有渲染目标：目录里有多个 .scad，且没有 main.scad");
     };
-    eprintln!("渲染引擎：{engine}\n渲染目标：{target}");
+    eprintln!("渲染目标：{target}");
+    Ok(target)
+}
+
+pub async fn export(project: PathBuf, output: PathBuf, format: Option<String>) -> Result<i32> {
+    let extension = output.extension().and_then(|extension| extension.to_str()).unwrap_or_default();
+    let Some(format) = Format::parse(format.as_deref().unwrap_or(extension)) else {
+        bail!("不认识 {} 的格式：扩展名要是 .glb、.3mf、.stl 或 .obj，或者用 --format 指定", output.display());
+    };
+    let (project, renderer) = open(&project)?;
+    let overrides = HashMap::new();
+    let input = RenderInput { project: &project, target: target(&project)?, overrides: &overrides };
+    let model = Model::compile(&renderer, &input).await.map_err(anyhow::Error::msg)?;
+    if !model.diagnostics.is_empty() {
+        eprintln!("{}\n", model.diagnostics);
+    }
+    for path in model.save(&output, format).map_err(anyhow::Error::msg)? {
+        println!("{}", path.display());
+    }
+    Ok(0)
+}
+
+pub async fn render(project: PathBuf, shot: ShotArgs) -> Result<i32> {
+    let (project, renderer) = open(&project)?;
+    let target = target(&project)?;
     let overrides = HashMap::new();
     let input = RenderInput { project: &project, target, overrides: &overrides };
     let result = renderer.check(&input).await?;
