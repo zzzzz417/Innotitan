@@ -190,7 +190,7 @@ pub fn definitions() -> Vec<FunctionTool> {
     ]
 }
 
-fn text(max: usize) -> Value {
+pub(super) fn text(max: usize) -> Value {
     json!({"type": "string", "maxLength": max})
 }
 
@@ -198,11 +198,11 @@ fn text_list(items: usize, max: usize) -> Value {
     json!({"type": "array", "items": text(max), "maxItems": items})
 }
 
-fn enumeration(values: &[&str]) -> Value {
+pub(super) fn enumeration(values: &[&str]) -> Value {
     json!({"type": "string", "enum": values})
 }
 
-fn strict_object(properties: Value) -> Value {
+pub(super) fn strict_object(properties: Value) -> Value {
     let required: Vec<String> = properties.as_object().map(|p| p.keys().cloned().collect()).unwrap_or_default();
     json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false})
 }
@@ -262,7 +262,7 @@ fn enum_fallback(name: &str) -> Option<&'static str> {
         "symmetry" => "uncertain",
         "scaleStatus" => "unknown",
         "source" => "assumption-needed",
-        "severity" => "medium",
+        "severity" | "priority" => "medium",
         _ => return None,
     })
 }
@@ -392,7 +392,7 @@ pub struct PromptImage {
 
 /// 发一次结构化看图请求，最多两次。取消时返回 None。
 #[allow(clippy::too_many_arguments)]
-async fn run_structured(
+pub(super) async fn run_structured(
     client: &ModelClient,
     system: &str,
     schema: Value,
@@ -417,6 +417,7 @@ async fn run_structured(
             dynamic_context: None,
             max_output_tokens: Some(max_output_tokens),
             tool_choice: None,
+            effort: None,
             text_format: Some(json!({"type": "json_schema", "name": "response", "strict": true, "schema": schema})),
         };
         let result = match client.stream_step(&request, cancel, &mut |_| {}).await {

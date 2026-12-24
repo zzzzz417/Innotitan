@@ -233,7 +233,7 @@ impl Toolbox {
 }
 
 /// 拼图：每行两格，黑底；每格左上角一个深色标签，同 Web 端 `captureViewContactSheet`。
-fn contact_sheet(cells: &[(String, Vec<u8>)], cell_w: u32, cell_h: u32) -> Result<Vec<u8>, String> {
+pub(super) fn contact_sheet(cells: &[(String, Vec<u8>)], cell_w: u32, cell_h: u32) -> Result<Vec<u8>, String> {
     let columns = cells.len().clamp(1, 2) as u32;
     let rows = (cells.len() as u32).div_ceil(columns);
     let mut sheet = RgbaImage::from_pixel(cell_w * columns, cell_h * rows, Rgba([0, 0, 0, 255]));

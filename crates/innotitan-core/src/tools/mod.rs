@@ -6,11 +6,13 @@
 //! 这里的 [`Toolbox`] 执行项目相关的工具；`update_design_state`、`ask_user`、
 //! `validate_step_export` 和参考图工具要用对话状态、模型客户端或宿主，由 Agent 执行，这里只给定义。
 
+pub mod acceptance;
 pub mod ask_user;
 pub mod design_state;
 pub mod modeling;
 pub mod multipart;
 pub mod reference;
+pub mod review;
 pub mod simulate;
 pub mod step;
 pub mod vision;
@@ -32,6 +34,8 @@ const MAX_TEXT_TOOL_OUTPUT_CHARS: usize = 40_000;
 const MAX_CONTEXT_LINES: usize = 200;
 const TRUNCATION_LINES: usize = 150;
 const READ_FILE_MAX_LINES: usize = 400;
+/// 常见打印件的最小壁厚（毫米），同系统提示词。
+const MIN_PRINTABLE_WALL: f64 = 1.2;
 /// 编辑后等待渲染目标重新渲染的上限。
 const MUTATION_GEOMETRY_WAIT: Duration = Duration::from_secs(45);
 
@@ -71,6 +75,8 @@ pub struct ToolCaps {
     pub step_export: bool,
     /// 本轮有参考图：提供参考图分析和对比。
     pub reference_images: bool,
+    /// 能看图、又没有参考图可对比：提供独立审稿。
+    pub detail_review: bool,
     /// 用模型服务自带的搜索联网（`auth.json` 里没关）。
     pub web_search: bool,
 }
@@ -97,6 +103,10 @@ pub fn definitions(caps: ToolCaps) -> Vec<FunctionTool> {
         if name == "replace_file" && caps.step_export {
             tools.push(step::definition());
         }
+    }
+    tools.push(acceptance::definition());
+    if caps.detail_review {
+        tools.push(review::definition());
     }
     tools.extend(simulate::definitions());
     if caps.web_search {
@@ -417,6 +427,9 @@ pub struct Toolbox {
     user_request: Option<crate::modeling::integrity::UserRequest>,
     /// 用户同意了接下来这次大仿真。
     simulation_consented: bool,
+    /// 这一轮声明的验收数字，和动手之前的模型。
+    acceptance: Option<acceptance::Acceptance>,
+    before: acceptance::Before,
     home: Option<std::path::PathBuf>,
 }
 
@@ -432,6 +445,8 @@ impl Toolbox {
             modeling: None,
             user_request: None,
             simulation_consented: false,
+            acceptance: None,
+            before: acceptance::Before::default(),
             home: None,
         }
     }
@@ -445,6 +460,12 @@ impl Toolbox {
         self.turn_id = turn_id.to_string();
         self.user_request = None;
         self.simulation_consented = false;
+        self.begin_acceptance();
+    }
+
+    /// 渲染目标还是起始代码：这一轮多半是从零做模型。
+    pub fn is_untouched_project(&self) -> bool {
+        self.project.render_target().and_then(|t| self.project.read_file(t)).is_some_and(|source| is_untouched_starter(&source))
     }
 
     pub fn renderer(&self) -> &Renderer {
@@ -480,6 +501,7 @@ impl Toolbox {
                 self.simulate(&args, consented).await
             },
             simulate::MATERIALS => self.list_materials(),
+            acceptance::NAME => self.set_acceptance(&args),
             name if vision::NAMES.contains(&name) => self.execute_vision(name, &args).await,
             name if modeling::is_modeling_tool(name) && self.modeling.is_some() => self.execute_modeling(name, &args).await,
             _ => Err(format!("❌ Unknown tool: {name}.")),
@@ -603,11 +625,28 @@ impl Toolbox {
             };
             return Err(format!("❌ No 3D geometry available.\n{detail}"));
         }
-        let report = mesh::analyze_off(&result.output).map_err(|e| format!("❌ {e}"))?;
+        let mesh = mesh::parse_off(&result.output).map_err(|e| format!("❌ {e}"))?;
         Ok(format!(
-            "{}\n\nDimensions are in OpenSCAD model units (conventionally mm).",
-            mesh::format_report(&report)
+            "{}\n\nDimensions are in OpenSCAD model units (conventionally mm).{}",
+            mesh::format_report(&mesh::analyze_mesh(&mesh)),
+            self.thin_wall_note(&mesh)
         ))
+    }
+
+    /// 薄壁提醒。阈值按毫米定，别的单位只在声明了最小壁厚时检查。
+    fn thin_wall_note(&self, mesh: &mesh::Mesh) -> String {
+        let declared = self.acceptance.as_ref().and_then(|a| a.min_wall);
+        let Some(limit) = declared.or((self.measurement_unit == "mm").then_some(MIN_PRINTABLE_WALL)) else {
+            return String::new();
+        };
+        // 留一点余量，刚好等于下限的不报。
+        let Some((thickness, at)) = crate::wall::thinnest_below(mesh, limit * 0.99) else { return String::new() };
+        let [x, y, z] = at.map(mesh::format_number);
+        format!(
+            "\n\n⚠ Thin wall: about {} at ({x}, {y}, {z}), below {}. Found by sampling, so there may be others. Thicken it unless it is intended.",
+            mesh::format_number(thickness),
+            mesh::format_number(limit)
+        )
     }
 
     async fn inspect_geometry(&self, args: &Value) -> ToolOutput {
@@ -780,6 +819,7 @@ impl Toolbox {
                 "❌ Failed to apply edit{label}: the file changed while the edit was being validated. Call read_file again before retrying."
             ));
         }
+        self.remember_before(&target, &current);
         self.project.write_file(&target, &replacement.content).map_err(|e| format!("❌ Failed to apply edit{label}: {e}"))?;
         self.coverage.remove(&target);
         self.record_tool_authored(&target, &replacement.content);
@@ -826,6 +866,7 @@ impl Toolbox {
                 "❌ Failed to replace {target}: the file changed while the replacement was being validated. Call read_file again before retrying so newer user or tool changes are not overwritten."
             ));
         }
+        self.remember_before(&target, &current);
         self.project
             .write_file(&target, new_content)
             .map_err(|e| format!("❌ Failed to replace {target}: {e}\n\nThe file was not modified. Call read_file again before retrying."))?;

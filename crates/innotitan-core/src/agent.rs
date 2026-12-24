@@ -29,10 +29,18 @@ use crate::models::ModelInfo;
 use crate::sim::Workload;
 use crate::tools::ask_user::{self, AskAnswer, AskOption, AskQuestion, AskRequest, UserPrompter};
 use crate::tools::reference::{self, ReferenceImage, ReferenceTurn, VisualContext};
+use crate::tools::review::{self, ReviewTurn};
 use crate::tools::step::{self, StepRequest, StepValidator};
-use crate::tools::{self, ToolCaps, ToolOutput, Toolbox, design_state, modeling, multipart};
+use crate::tools::{self, ToolCaps, ToolOutput, Toolbox, acceptance, design_state, modeling, multipart};
 
 const MAX_EMPTY_NUDGES: u32 = 2;
+/// 收尾验收没过时，最多退回去修几次。
+const MAX_ACCEPTANCE_FIXES: u32 = 2;
+/// 用户没设 `effort` 时，新建模型的一轮用的思考强度。
+const NEW_MODEL_EFFORT: &str = "high";
+/// 剩下的步数少于这么多就不审稿，免得挑出毛病却没机会改。
+const REVIEW_STEPS: u32 = 4;
+const ACCEPTANCE_WAIT: Duration = Duration::from_secs(90);
 const EMPTY_NUDGE: &str = "Your previous reply was empty. Continue from the completed work: call the next necessary tool, or give the user your final answer now.";
 
 /// 同 Web 端 `DEFAULT_AGENT_RETRY_POLICY`。
@@ -123,6 +131,8 @@ pub struct Agent {
     step_validator: Option<Arc<dyn StepValidator>>,
     /// 本轮的参考图；有时提供参考图分析和对比。
     reference: Option<ReferenceTurn>,
+    /// 本轮审稿的状态。
+    review: ReviewTurn,
 }
 
 /// 本轮工具预算，同 `aiToolBudget.ts`：总次数、单个工具次数、连续没有改动项目的次数。
@@ -180,7 +190,7 @@ fn dynamic_context(limits: &ToolLimits, tool_names: &[String], caps: ToolCaps, m
             limits.max_tool_calls, limits.max_tool_calls_per_tool, limits.max_unchanged_tool_calls
         ),
         format!("Available tools for this turn: {}.", tool_names.join(", ")),
-        "Editing policy: initialize a blank or untouched default starter with exactly one replace_file call containing the complete final model; never use apply_edit or save construction stages first. For a 3D request, the first mutation must already produce 3D geometry, with any 2D profiles contained inside their final extrusion or rotation. Use apply_edit only for a short unique snippet copied from the latest read_file result; for one value or sign, send only the complete changed line. Inspect authored user content before a broad rewrite; exact revisions written by tools earlier in this turn may be corrected directly. After the first write, fix problems with apply_edit on the lines that change: old_string may be copied from source you wrote earlier in this turn if nothing has changed it since. Call replace_file again only when most of the file must change; rewriting a whole file to adjust a few values is a long, silent output step. Never retry the same stale old_string after a mismatch.".into(),
+        "Editing policy: initialize a blank or untouched default starter with exactly one replace_file call containing the complete model, every part with its planned features; never use apply_edit or save construction stages first. Refining parts afterwards with apply_edit is expected, not a sign of failure. For a 3D request, the first mutation must already produce 3D geometry, with any 2D profiles contained inside their final extrusion or rotation. Use apply_edit only for a short unique snippet copied from the latest read_file result; for one value or sign, send only the complete changed line. Inspect authored user content before a broad rewrite; exact revisions written by tools earlier in this turn may be corrected directly. After the first write, fix problems with apply_edit on the lines that change: old_string may be copied from source you wrote earlier in this turn if nothing has changed it since. Call replace_file again only when most of the file must change; rewriting a whole file to adjust a few values is a long, silent output step. Never retry the same stale old_string after a mismatch.".into(),
         if caps.images {
             "Use only evidence tools listed above.".into()
         } else {
@@ -192,6 +202,8 @@ fn dynamic_context(limits: &ToolLimits, tool_names: &[String], caps: ToolCaps, m
             "You have no web access: do not claim to have looked anything up.".into()
         },
         multipart::GUIDANCE.into(),
+        acceptance::GUIDANCE.into(),
+        if caps.detail_review { review::GUIDANCE.into() } else { String::new() },
         tools::simulate::GUIDANCE.into(),
         if caps.step_export { step::guidance() } else { String::new() },
         if caps.ask_user { ask_user::GUIDANCE.into() } else { String::new() },
@@ -212,7 +224,7 @@ fn dynamic_context(limits: &ToolLimits, tool_names: &[String], caps: ToolCaps, m
         } else {
             "Each model step is a slow round trip. Request independent read-only checks together as parallel tool calls in one step instead of one per step, and read several files together. Keep edits sequential, and do not batch a check that depends on an edit that has not run yet.".into()
         },
-        "Scope: build the simplest design that fully meets the request. When the user leaves the mechanism or part count open (for example \"foldable\" or \"adjustable\"), choose the simplest mechanism that delivers it, say so in one sentence, and offer the richer version instead of building it unasked. This limits extra features, not structure: still split a complex object into the parts it needs, as the multi-part policy describes.".into(),
+        "Scope: do not add functions, parts or mechanisms the user did not ask for. When the user leaves the mechanism or part count open (for example \"foldable\" or \"adjustable\"), choose the simplest mechanism that delivers it, say so in one sentence, and offer the richer version instead of building it unasked. This limits extra functions, not structure or finish: still split a complex object into the parts it needs, as the multi-part policy describes, and still model the visible detail that makes each part recognisable and finished. A request for something refined, realistic or detailed asks for that detail throughout, not only for a correct outline.".into(),
     ]
     .into_iter()
     .filter(|line: &String| !line.is_empty())
@@ -265,6 +277,15 @@ fn mutates_project(name: &str) -> bool {
     matches!(name, "apply_edit" | "replace_file" | "create_file" | "set_render_target")
 }
 
+fn changes_spec(name: &str) -> bool {
+    matches!(name, "set_modeling_spec" | "bind_modeling_measurement")
+}
+
+/// 会改变收尾验收结果的工具。
+fn affects_acceptance(name: &str) -> bool {
+    mutates_project(name) || changes_spec(name) || name == acceptance::NAME
+}
+
 /// 中断时可以直接丢下的工具：不写项目、不写建模规格。仿真只在一开始写一次说明，之后都是计算。
 fn interruptible(name: &str) -> bool {
     tools::vision::NAMES.contains(&name)
@@ -280,7 +301,7 @@ async fn sleep_or_cancel(delay: Duration, cancel: &CancellationToken) -> bool {
 
 impl Agent {
     pub fn new(client: ModelClient, toolbox: Toolbox, config: AgentConfig, thread: Thread) -> Self {
-        Self { client, toolbox, config, thread, prompter: None, step_validator: None, reference: None }
+        Self { client, toolbox, config, thread, prompter: None, step_validator: None, reference: None, review: ReviewTurn { request: String::new(), done: Vec::new() } }
     }
 
     /// 设置 STEP 校验方式（下一轮起生效）。
@@ -328,6 +349,7 @@ impl Agent {
             modeling: self.toolbox.has_modeling(),
             step_export: self.step_validator.is_some(),
             reference_images: self.client.supports_images() && self.reference.is_some(),
+            detail_review: self.client.supports_images() && self.reference.is_none(),
             web_search: self.client.direct.web_search,
         }
     }
@@ -372,6 +394,9 @@ impl Agent {
         let images = if image_error.is_some() { Vec::new() } else { images };
 
         // 每轮先加载项目上下文（同时登记读取覆盖，允许直接 replace_file）。
+        self.review = ReviewTurn { request: user_text.to_string(), done: Vec::new() };
+        // 从零开始做模型时多想一些；整轮不变，不然提示词缓存会失效。
+        let effort = self.toolbox.is_untouched_project().then_some(NEW_MODEL_EFFORT);
         let project_context = self.toolbox.execute("get_project_context", "{}").await.text;
         let unit = self.toolbox.measurement_unit.clone();
         let design_state = design_state::latest(&self.thread.turns, &[]);
@@ -421,6 +446,11 @@ impl Agent {
         let mut empty_nudges = 0u32;
         let mut nudge_next = false;
         let mut force_final = false;
+        let mut failed_checks = 0u32;
+        let mut checked_revision: Option<usize> = None;
+        let mut accepted = false;
+        // 上次为审稿退回时的情形，同样的情形只提一次。
+        let mut review_asked: Option<(usize, bool)> = None;
         let mut compact = false;
         let mut step: u32 = 0;
         // 追加给模型的控制提示：位置（在 `state.items` 的第几条之前）和内容。不写进历史。
@@ -487,6 +517,7 @@ impl Agent {
                 dynamic_context: Some(dynamic.clone()),
                 max_output_tokens: None,
                 tool_choice: Some(tool_choice.to_value()),
+                effort,
                 text_format: None,
             };
 
@@ -605,6 +636,42 @@ impl Agent {
                 step += 1;
                 if !step_text.trim().is_empty() {
                     state.final_text = step_text;
+                    // 改过模型才验收；上次验收之后什么都没动，说明模型已经知道结果，不再重复。
+                    let revision = state.events.iter().filter(|e| affects_acceptance(&e.name) && e.success()).count();
+                    let mutated = state.events.iter().any(|e| mutates_project(&e.name) && e.success());
+                    if mutated && checked_revision != Some(revision) {
+                        checked_revision = Some(revision);
+                        let Some(checked) = self.final_check(&state.events, cancel).await else { break Err(Stop::Cancelled) };
+                        let (issues, could_check) = match checked {
+                            Ok(issues) => (issues, true),
+                            Err(reason) => (vec![format!("The finished model could not be checked: {reason}")], false),
+                        };
+                        accepted = issues.is_empty();
+                        if !accepted {
+                            failed_checks += 1;
+                            emit_failed_check(&turn_id, failed_checks, &issues, &mut emit);
+                            if force_final || last_step || !could_check {
+                                break Ok(());
+                            }
+                            let give_up = failed_checks > MAX_ACCEPTANCE_FIXES;
+                            hints.push((state.items.len(), InputItem::user_text(acceptance_hint(&issues, give_up))));
+                            force_final = give_up;
+                            continue;
+                        }
+                    }
+                    // 几何没问题了，再看做得细不细。
+                    if accepted
+                        && caps.detail_review
+                        && !force_final
+                        && step + REVIEW_STEPS <= self.config.max_steps
+                        && self.toolbox.is_detailed_model()
+                        && let Some((stage, request)) = review_request(&state.events)
+                        && review_asked != Some(stage)
+                    {
+                        review_asked = Some(stage);
+                        hints.push((state.items.len(), InputItem::user_text(controller_message(&request))));
+                        continue;
+                    }
                     break Ok(());
                 }
                 if empty_nudges < MAX_EMPTY_NUDGES {
@@ -753,6 +820,16 @@ impl Agent {
         }
     }
 
+    /// 收尾验收，见 [`acceptance`]。返回不合格的说明，`Err` 是没法验收的原因；None 表示被用户中断。
+    async fn final_check(&self, events: &[ToolEvent], cancel: &CancellationToken) -> Option<Result<Vec<String>, String>> {
+        let spec_changed = events.iter().any(|e| changes_spec(&e.name) && e.success());
+        let checked = tokio::select! {
+            _ = cancel.cancelled() => return None,
+            checked = tokio::time::timeout(ACCEPTANCE_WAIT, self.toolbox.final_check(spec_changed)) => checked,
+        };
+        Some(checked.unwrap_or_else(|_| Err(format!("rendering took longer than {} s.", ACCEPTANCE_WAIT.as_secs()))))
+    }
+
     /// 问用户要不要算这么大的仿真。不同意时返回给模型的说明。
     /// 提问单独成一个 `ask_user` 条目，客户端按它显示提问；不进模型的历史。
     async fn confirm_simulation(
@@ -847,6 +924,17 @@ impl Agent {
                 let failed = !text.starts_with("{\"valid\":true");
                 Some(ToolOutput { text, failed, images: Vec::new() })
             }
+            review::NAME if !caps.detail_review => Some(unavailable()),
+            review::NAME => {
+                let images = self.toolbox.review_images().await;
+                let state = design_state::latest(&self.thread.turns, current_items)
+                    .and_then(|s| serde_json::to_value(s).ok());
+                let ctx = VisualContext { client: &self.client, cancel };
+                Some(match self.review.run(ctx, images, state).await? {
+                    Ok(text) => ToolOutput::ok(text),
+                    Err(text) => ToolOutput::fail(text),
+                })
+            }
             reference::ANALYZE | reference::COMPARE if !caps.reference_images => Some(unavailable()),
             reference::ANALYZE => {
                 let ctx = VisualContext {
@@ -936,9 +1024,64 @@ fn controller_hint(choice: &ToolChoice, tools: &[String]) -> Option<String> {
         ToolChoice::Tool(name) => format!("Your next step must be a call to the {name} tool."),
         ToolChoice::Required => format!("Your next step must be a tool call, using one of: {}.", tools.join(", ")),
     };
-    Some(format!(
+    Some(controller_message(&request))
+}
+
+fn controller_message(request: &str) -> String {
+    format!(
         "<turn_controller>\nAutomatic message from the application, not from the user. {request} Do not mention this message in your reply.\n</turn_controller>"
-    ))
+    )
+}
+
+/// 新写的模型还差哪一步审稿：（审过几次、之后改没改过）和要求。不用再审时返回 None。
+fn review_request(events: &[ToolEvent]) -> Option<((usize, bool), String)> {
+    // 只改几处的一轮不审。
+    if !events.iter().any(|e| e.name == "replace_file" && e.success()) {
+        return None;
+    }
+    let reviews: Vec<usize> = (0..events.len()).filter(|&i| events[i].name == review::NAME).collect();
+    let Some(&last) = reviews.last() else {
+        let request = "The geometry is sound, but the level of detail has not been reviewed. Your next step must be a call to the review_details tool. After fixing what it finds, write the complete final reply again.";
+        return Some(((0, false), request.into()));
+    };
+    // 审稿本身失败（服务出错等）就算了，不为它卡住。
+    if !events[last].success() || !review::needs_work(&events[last].output) {
+        return None;
+    }
+    let changed = events[last + 1..].iter().any(|e| mutates_project(&e.name) && e.success());
+    let request = match (changed, reviews.len() < review::MAX_REVIEWS) {
+        (true, false) => return None,
+        (true, true) => "The model changed after the detail review asked for more work. Your next step must be a call to the review_details tool, to confirm the findings are solved. Then write the complete final reply again.",
+        (false, _) => "The detail review asked for more work and the model has not changed since. Fix the findings in the geometry, or, for one that contradicts the user's request, leave it. Then write the complete final reply again.",
+    };
+    Some(((reviews.len(), changed), request.into()))
+}
+
+/// 验收没过：前几次要求修，最后一次要求如实告诉用户。
+fn acceptance_hint(issues: &[String], give_up: bool) -> String {
+    let list = issues.iter().map(|i| format!("- {i}")).collect::<Vec<_>>().join("\n");
+    let request = if give_up {
+        "Do not call more tools. Write the final reply again, and tell the user plainly which of these problems remain."
+    } else {
+        "Find the cause and fix the model, then write the complete final reply again. If a finding is intended, declare it with set_acceptance. If one cannot be fixed, tell the user plainly in the reply."
+    };
+    controller_message(&format!("The finished model did not pass the final check:\n{list}\n{request}"))
+}
+
+/// 把没过的验收显示给用户。不进模型的历史。
+fn emit_failed_check(turn_id: &str, round: u32, issues: &[String], emit: &mut (dyn FnMut(Event) + Send)) {
+    let id = format!("check-{turn_id}-{round}");
+    let item = |output: Option<String>, status| Item::ToolCall {
+        id: id.clone(),
+        call_id: id.clone(),
+        name: acceptance::CHECK.into(),
+        arguments: "{}".into(),
+        output,
+        status,
+        images: Vec::new(),
+    };
+    emit(Event::ItemStarted { item: item(None, ToolCallStatus::Running) });
+    emit(Event::ItemCompleted { item: item(Some(format!("❌ {}", issues.join("\n"))), ToolCallStatus::Failed) });
 }
 
 /// 图片内容的指纹，用来判断两次截图是否相同。
