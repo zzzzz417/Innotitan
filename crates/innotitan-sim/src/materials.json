@@ -1,0 +1,59 @@
+{
+  "pla": {
+    "name": "PLA（FDM 打印）", "density_g_cm3": 1.24, "modulus_mpa": 2300, "poisson": 0.35, "yield_mpa": 51,
+    "layer_strength_mpa": 17, "long_term_factor": 0.4, "max_temp_c": 55,
+    "source": "Prusament PLA 数据表 v1.1（2022）：平放打印的模量和屈服强度、层间粘合强度、1.8 MPa 热变形温度。密度取自 Ultimaker PLA 数据表",
+    "estimated": ["poisson", "long_term_factor"]
+  },
+  "petg": {
+    "name": "PETG（FDM 打印）", "density_g_cm3": 1.27, "modulus_mpa": 1500, "poisson": 0.38, "yield_mpa": 47,
+    "layer_strength_mpa": 18, "long_term_factor": 0.4, "max_temp_c": 68,
+    "source": "Prusament PETG 数据表 v1.1（2022）：平放打印的模量和屈服强度、层间粘合强度、热变形温度",
+    "estimated": ["poisson", "long_term_factor"]
+  },
+  "abs": {
+    "name": "ABS（FDM 打印）", "density_g_cm3": 1.04, "modulus_mpa": 2247, "poisson": 0.36, "yield_mpa": 33.4,
+    "layer_strength_mpa": 29.7, "long_term_factor": 0.4,
+    "source": "Polymaker PolyLite ABS 数据表 V5.6（2025）：X-Y 向模量和抗拉强度、Z 向抗拉强度。试样在 90 ℃ 环境里打印，普通打印机的层间强度会低",
+    "estimated": ["poisson", "long_term_factor"]
+  },
+  "asa": {
+    "name": "ASA（FDM 打印）", "density_g_cm3": 1.1, "modulus_mpa": 2379, "poisson": 0.36, "yield_mpa": 43.8,
+    "layer_strength_mpa": 27.4, "long_term_factor": 0.4,
+    "source": "Polymaker PolyLite ASA 数据表 V4.1（2019）：X-Y 向模量和抗拉强度、Z 向抗拉强度",
+    "estimated": ["poisson", "long_term_factor"]
+  },
+  "pc-blend": {
+    "name": "PC 混合料（FDM 打印）", "density_g_cm3": 1.22, "modulus_mpa": 1900, "poisson": 0.37, "yield_mpa": 63,
+    "layer_strength_mpa": 21, "long_term_factor": 0.4, "max_temp_c": 93,
+    "source": "Prusament PC Blend 数据表 v1.1（2022）：平放打印的模量和强度、层间粘合强度、1.8 MPa 热变形温度",
+    "estimated": ["poisson", "long_term_factor"]
+  },
+  "pa12-sls": {
+    "name": "尼龙 PA12（SLS 烧结）", "density_g_cm3": 0.93, "modulus_mpa": 1700, "poisson": 0.39, "yield_mpa": 48,
+    "layer_strength_mpa": 42, "long_term_factor": 0.4,
+    "source": "EOS PA 2200 数据表（2009）：模量、抗拉强度、密度；Z 向强度取自 EOS PA 2200 Speed 数据",
+    "estimated": ["poisson", "long_term_factor"]
+  },
+  "resin": {
+    "name": "光敏树脂（标准，已后固化）", "density_g_cm3": 1.18, "modulus_mpa": 2800, "poisson": 0.38, "yield_mpa": 65,
+    "long_term_factor": 0.4, "max_temp_c": 58,
+    "source": "Formlabs 标准树脂数据表（2016）：后固化的模量和强度、1.8 MPa 热变形温度",
+    "estimated": ["density_g_cm3", "poisson", "long_term_factor"]
+  },
+  "al-6061-t6": {
+    "name": "铝合金 6061-T6", "density_g_cm3": 2.7, "modulus_mpa": 68900, "poisson": 0.33, "yield_mpa": 276,
+    "conductivity_w_mk": 167, "specific_heat_j_kgk": 896, "expansion_um_mk": 23.6,
+    "source": "ASM / MatWeb 6061-T6 数据表"
+  },
+  "ss-304": {
+    "name": "不锈钢 304（退火）", "density_g_cm3": 8.0, "modulus_mpa": 193000, "poisson": 0.29, "yield_mpa": 215,
+    "conductivity_w_mk": 16.2, "specific_heat_j_kgk": 500, "expansion_um_mk": 17.3,
+    "source": "MatWeb 304 不锈钢数据表"
+  },
+  "steel-q235": {
+    "name": "碳素结构钢 Q235", "density_g_cm3": 7.85, "modulus_mpa": 206000, "poisson": 0.3, "yield_mpa": 235,
+    "source": "GB/T 700-2006：厚度 16 mm 以内的屈服强度。模量和密度是结构设计常用值",
+    "estimated": ["modulus_mpa", "density_g_cm3", "poisson"]
+  }
+}
