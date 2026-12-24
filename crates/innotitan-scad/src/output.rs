@@ -1,6 +1,5 @@
 //! 写出 OFF 和 SVG。
 
-use std::collections::HashMap;
 use std::fmt::Write;
 
 use manifold_rust::manifold::Manifold;
@@ -13,9 +12,22 @@ use crate::value::format_number;
 const DEFAULT: [u8; 4] = [249, 215, 44, 255];
 const CUT: [u8; 4] = [157, 203, 81, 255];
 
-/// 坐标取单精度，去掉 -0。布尔运算会留下相距极近的点，取整后重合的在写出时合并。
+/// 坐标取单精度，去掉 -0。
 fn coordinate(x: f64) -> f32 {
     x as f32 + 0.0
+}
+
+fn root(parent: &mut [usize], mut vertex: usize) -> usize {
+    while parent[vertex] != vertex {
+        parent[vertex] = parent[parent[vertex]];
+        vertex = parent[vertex];
+    }
+    vertex
+}
+
+fn join(parent: &mut [usize], a: usize, b: usize) {
+    let (a, b) = (root(parent, a), root(parent, b));
+    parent[a.max(b)] = a.min(b);
 }
 
 pub fn off(solid: &Manifold, cache: &Cache) -> String {
@@ -23,21 +35,37 @@ pub fn off(solid: &Manifold, cache: &Cache) -> String {
     if mesh.tri_verts.is_empty() {
         return String::new();
     }
-    let stride = mesh.num_prop as usize;
-    let mut index: HashMap<[u32; 3], usize> = HashMap::new();
+    let vertices: Vec<[f32; 3]> =
+        mesh.vert_properties.chunks_exact(mesh.num_prop as usize).map(|p| [p[0], p[1], p[2]].map(coordinate)).collect();
+    // 布尔运算会留下相距极近的点，取整后重合的要合并。只合并有边相连的：两个零件只碰到
+    // 一个点或一条棱时坐标也相同，合并了那条棱就有四个面，网格不再是规整的封闭实体。
+    let mut parent: Vec<usize> = (0..vertices.len()).collect();
+    for (&from, &to) in mesh.merge_from_vert.iter().zip(&mesh.merge_to_vert) {
+        join(&mut parent, from as usize, to as usize);
+    }
+    for triangle in mesh.tri_verts.as_chunks::<3>().0 {
+        let [a, b, c] = triangle.map(|v| v as usize);
+        for (from, to) in [(a, b), (b, c), (c, a)] {
+            if vertices[from] == vertices[to] {
+                join(&mut parent, from, to);
+            }
+        }
+    }
     let mut points = String::new();
-    let alias: Vec<usize> = mesh
-        .vert_properties
-        .chunks_exact(stride)
-        .map(|p| {
-            let p = [p[0], p[1], p[2]].map(coordinate);
-            let next = index.len();
-            *index.entry(p.map(f32::to_bits)).or_insert_with(|| {
-                let _ = writeln!(points, "{} {} {}", p[0], p[1], p[2]);
-                next
-            })
-        })
-        .collect();
+    let mut count = 0;
+    let mut alias = vec![0; vertices.len()];
+    for vertex in 0..vertices.len() {
+        // 每组的代表是编号最小的，一定先遇到。
+        let first = root(&mut parent, vertex);
+        if first == vertex {
+            let [x, y, z] = vertices[vertex];
+            let _ = writeln!(points, "{x} {y} {z}");
+            alias[vertex] = count;
+            count += 1;
+        } else {
+            alias[vertex] = alias[first];
+        }
+    }
     let mut faces: Vec<([usize; 3], [u8; 4])> = Vec::new();
     let color = |id: u32| match cache.paint_of(id) {
         Some(Paint::Color(rgba)) => rgba.map(|c| (c.clamp(0.0, 1.0) * 255.0) as u8),
@@ -65,7 +93,7 @@ pub fn off(solid: &Manifold, cache: &Cache) -> String {
     }
     // 三角形原来的顺序和来源编号有关，用没用缓存会不一样。排好序，同样的模型写出来就一样。
     faces.sort_unstable();
-    let mut out = format!("OFF\n{} {} 0\n{points}", index.len(), faces.len());
+    let mut out = format!("OFF\n{count} {} 0\n{points}", faces.len());
     for ([a, b, c], [r, g, bl, alpha]) in faces {
         let _ = write!(out, "3 {a} {b} {c} {r} {g} {bl}");
         if alpha != 255 {
@@ -114,4 +142,40 @@ pub fn svg(paths: &Paths) -> String {
     }
     out.push_str("\" stroke=\"black\" fill=\"none\" stroke-width=\"0.35\"/>\n</svg>\n");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Cancel, Files, Mode, compile};
+
+    use super::*;
+
+    struct One(&'static str);
+
+    impl Files for One {
+        fn read(&self, path: &str) -> Option<Vec<u8>> {
+            (path == "main.scad").then(|| self.0.into())
+        }
+    }
+
+    /// 每条棱只属于两个面，切片软件和其他 CAD 才认它是封闭实体。
+    #[test]
+    fn parts_that_only_touch_keep_their_own_vertices() {
+        for source in [
+            "cube(10); translate([10, 10, 0]) cube(10);",
+            "color(\"red\") cube(10); color(\"blue\") translate([10, 10, 10]) cube(10);",
+        ] {
+            let text = compile(&One(source), "main.scad", Mode::Solid, &Cancel::default(), &Cache::default()).text;
+            let faces = text.lines().filter_map(|line| line.strip_prefix("3 "));
+            let mut edges = std::collections::HashMap::new();
+            for face in faces {
+                let v: Vec<usize> = face.split(' ').take(3).map(|v| v.parse().unwrap()).collect();
+                for edge in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])] {
+                    *edges.entry(edge).or_insert(0) += 1;
+                }
+            }
+            assert!(text.starts_with("OFF\n16 24 0\n"), "{text}");
+            assert!(edges.iter().all(|(&(a, b), &count)| count == 1 && edges.contains_key(&(b, a))), "{text}");
+        }
+    }
 }
