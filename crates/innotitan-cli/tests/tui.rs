@@ -164,6 +164,13 @@ async fn edits_a_model_and_resumes_the_session() {
     let shot = ".innotitan/screenshots/0001-az30-el20.png";
     terminal.see(shot);
     assert!(std::fs::read(dir.path().join("project").join(shot)).unwrap().starts_with(b"\x89PNG"));
+    terminal.say("/export step");
+    terminal.see("用法：/export glb");
+    terminal.say("/export glb");
+    terminal.see("已导出：main.glb");
+    terminal.say("/export glb");
+    terminal.see("已导出：main-2.glb");
+    assert!(std::fs::read(dir.path().join("project/main-2.glb")).unwrap().starts_with(b"glTF"));
     let screen = terminal.quit();
     assert!(screen.contains("继续这段对话：innotitan --resume"), "{screen}");
     // 全屏界面收起来了，终端原来的内容还在。
@@ -328,6 +335,9 @@ async fn takes_screenshots_while_a_turn_runs() {
     terminal.say("/shot left");
     let screen = terminal.wait("两张截图", |screen| screen.contains("-front.png") && screen.contains("-left.png"));
     assert!(!screen.contains("看过了。") && screen.contains("Esc 中断"), "{screen}");
+    terminal.say("/export stl");
+    let screen = terminal.see("已导出：main.stl");
+    assert!(!screen.contains("看过了。") && screen.contains("AI 还在改"), "{screen}");
     let screen = terminal.see("看过了。");
     assert!(screen.contains("● 截图 top") && screen.contains(".innotitan/screenshots/0003-top.png"), "{screen}");
     terminal.quit();

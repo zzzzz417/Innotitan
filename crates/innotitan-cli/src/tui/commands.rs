@@ -1,9 +1,10 @@
-//! 斜杠命令：名字和说明、参数解析、`/render` 和 `/shot` 的执行。
+//! 斜杠命令：名字和说明、参数解析、`/render`、`/shot`、`/export` 的执行。
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
 
+use innotitan_core::export::{Format, Model};
 use innotitan_core::mesh;
 use innotitan_core::project::Project;
 use innotitan_core::render::{Camera, PresetView, RenderInput, View, format_diagnostics};
@@ -14,7 +15,7 @@ use super::params::Change;
 use super::text::{Line, bold, dim, plain, text_width};
 
 /// (名字, 必填参数, 说明)
-const COMMANDS: [(&str, &str, &str); 12] = [
+const COMMANDS: [(&str, &str, &str); 13] = [
     ("model", "", "换模型；/model <ID> 可以用列表之外的"),
     ("new", "", "开一段新对话"),
     ("resume", "", "接着以前的会话"),
@@ -23,6 +24,7 @@ const COMMANDS: [(&str, &str, &str); 12] = [
     ("paramsWithoutShot", "", "同 /params，改完不截图"),
     ("render", "", "编译当前模型，看诊断和尺寸"),
     ("shot", "", "截图并打开，不影响正在进行的一轮；/shot front，或 /shot 30 20（方位角 仰角）"),
+    ("export", "<格式>", "导出到项目目录，不影响正在进行的一轮；/export glb，或 3mf、stl、obj"),
     ("target", "", "换渲染目标"),
     ("help", "", "命令和快捷键"),
     ("quit", "", "退出"),
@@ -124,6 +126,30 @@ pub async fn render(runtime: &Runtime, root: &Path, target: &str, shot: Option<(
     let path = project.save_screenshot(&label, &shot.png).map_err(|e| format!("保存截图失败：{e}"))?;
     open(&project.root().join(&path));
     Ok(format!("截图：{path}"))
+}
+
+/// 把当前目标导出到项目目录，名字同入口文件，重名就加序号。`busy` 表示 AI 正在干活。
+pub async fn export(runtime: &Runtime, root: &Path, target: &str, format: Format, busy: bool) -> Result<String, String> {
+    let project = Project::open(root).map_err(|e| e.to_string())?;
+    let overrides = HashMap::new();
+    let input = RenderInput { project: &project, target, overrides: &overrides };
+    let model = Model::compile(runtime.renderer(), &input).await?;
+    let stem = Path::new(target).file_stem().and_then(|name| name.to_str()).unwrap_or("model").to_string();
+    let mut lines = vec![model.diagnostics.clone()];
+    let root = project.root().to_path_buf();
+    let saved = tokio::task::spawn_blocking(move || model.save_new(&root, &stem, format));
+    let names: Vec<String> = saved
+        .await
+        .map_err(|e| e.to_string())??
+        .iter()
+        .filter_map(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
+        .collect();
+    lines.push(format!("已导出：{}", names.join("、")));
+    if busy {
+        lines.push("AI 还在改，导出的是刚才那一刻的模型".into());
+    }
+    lines.retain(|line| !line.is_empty());
+    Ok(lines.join("\n"))
 }
 
 /// 参数改动写进文件，`shot` 时再截一张图。先用新内容编译，有错误就不写。

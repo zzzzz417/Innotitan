@@ -66,12 +66,23 @@ enum Command {
     },
     /// 以 JSON-RPC 2.0（标准输入输出，每行一条）提供服务，供桌面端调用
     AppServer,
-    /// 用本机 OpenSCAD 渲染项目，输出诊断和几何报告（不调用模型）
+    /// 编译渲染项目，输出诊断和几何报告（不调用模型）
     Render {
         #[arg(short = 'C', long, default_value = ".")]
         project: PathBuf,
         #[command(flatten)]
         shot: info::ShotArgs,
+    },
+    /// 把项目导出成 GLB、3MF、STL 或 OBJ（不调用模型）
+    Export {
+        #[arg(short = 'C', long, default_value = ".")]
+        project: PathBuf,
+        /// 写到这个文件，已有的会被替换；OBJ 有颜色时旁边还会写一个同名的 .mtl
+        #[arg(short = 'o', long, value_name = "FILE")]
+        output: PathBuf,
+        /// 文件格式，默认按扩展名
+        #[arg(long, value_parser = ["glb", "3mf", "stl", "obj"])]
+        format: Option<String>,
     },
     /// 显示生效的配置
     Config,
@@ -100,6 +111,7 @@ async fn main() {
         Command::Sessions { action: None, project, all, json } => sessions::list(project, all, json),
         Command::AppServer => app_server::run().await,
         Command::Render { project, shot } => info::render(project, shot).await,
+        Command::Export { project, output, format } => info::export(project, output, format).await,
         Command::Models => info::models().await,
         Command::Config => info::show_config(),
     })
