@@ -252,7 +252,9 @@ impl Default for Limits {
 }
 
 /// 受力零件最多几个，再多每个分到的格子太少。
-const MAX_STRUCTURES: usize = 8;
+const MAX_STRUCTURES: usize = 24;
+/// 工况最多几个。
+const MAX_CASES: usize = 64;
 
 impl Spec {
     pub fn parse(text: &str) -> Result<Self, String> {
@@ -317,8 +319,8 @@ impl Spec {
                 return fail("points 无效，或 diameter_mm 不在 1 到 50 之间".into());
             }
         }
-        if self.cases.is_empty() || self.cases.len() > 8 {
-            return Err("cases 要有 1 到 8 个工况".into());
+        if self.cases.is_empty() || self.cases.len() > MAX_CASES {
+            return Err(format!("cases 要有 1 到 {MAX_CASES} 个工况，说明里有 {} 个", self.cases.len()));
         }
         if !(self.limits.safety_factor >= 1.0 && self.limits.safety_factor <= 100.0) {
             return Err("limits.safety_factor 要在 1 到 100 之间".into());

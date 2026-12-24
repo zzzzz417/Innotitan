@@ -87,6 +87,10 @@ pub enum Critical {
     Yield,
     /// 打印的层与层被拉开。
     Layers,
+    /// 脆性材料被拉裂。
+    Crack,
+    /// 脆性材料被压碎。
+    Crush,
 }
 
 /// 切细的表面，每个点有应力和位移，画图用。
@@ -1037,9 +1041,10 @@ impl<'a> Shared<'a> {
             let up = unit(body.print_up);
             // 用掉了强度的多少，和是不是层间先坏。
             let used = |tensor: &Tensor| {
-                let bulk = von_mises(tensor) / (material.yield_mpa * lasting);
+                let (felt, critical) = equivalent(material, tensor);
+                let bulk = felt / (strength(material) * lasting);
                 let layers = material.layer_strength_mpa.map_or(0.0, |strength| between_layers(tensor, up) / (strength * lasting));
-                if layers > bulk { (layers, Critical::Layers) } else { (bulk, Critical::Yield) }
+                if layers > bulk { (layers, Critical::Layers) } else { (bulk, critical) }
             };
             let values: Vec<Option<(Tensor, Point)>> = spots[index].iter().map(|spot| spot.as_ref().map(at)).collect();
             let counted: Vec<bool> = mesh.points.par_iter().map(|p| !pressed[index].has(*p)).collect();
@@ -1058,7 +1063,7 @@ impl<'a> Shared<'a> {
                     }
                     let (ratio, critical) = used(tensor);
                     if ratio > worst.0 {
-                        worst = (ratio, critical, Patch { center: point, ..*patch }, von_mises(tensor));
+                        worst = (ratio, critical, Patch { center: point, ..*patch }, equivalent(material, tensor).0);
                     }
                 }
             }
@@ -1076,12 +1081,13 @@ impl<'a> Shared<'a> {
 
         let mut surface = Surface::default();
         for (index, spots) in shown.into_iter().flatten().enumerate() {
+            let material = self.problem.bodies[index].material;
             let mesh = &self.setup.shown[index];
             let base = surface.mesh.points.len();
             surface.mesh.points.extend(&mesh.points);
             surface.mesh.triangles.extend(mesh.triangles.iter().map(|t| t.map(|i| i + base)));
             surface.parts.resize(surface.mesh.triangles.len(), index);
-            let look = |spot: &Option<Spot>| spot.as_ref().map(at).map_or((0.0, [0.0; 3]), |(tensor, moved)| (von_mises(&tensor), moved));
+            let look = |spot: &Option<Spot>| spot.as_ref().map(at).map_or((0.0, [0.0; 3]), |(tensor, moved)| (equivalent(material, &tensor).0, moved));
             let (stress, displacement): (Vec<f64>, Vec<Point>) = spots.par_iter().map(look).unzip();
             surface.stress.extend(stress);
             surface.displacement.extend(displacement);
@@ -1113,6 +1119,40 @@ fn around(grid: &Grid, point: Point, radius: f64) -> Vec<[usize; 3]> {
 /// 某个点的位移，由所在格子的八个节点插值。
 fn moved(u: &[f64], (nodes, weights): &Spot) -> Point {
     std::array::from_fn(|k| nodes.iter().zip(weights).map(|(&node, weight)| u[node * 3 + k] * weight).sum())
+}
+
+fn strength(material: &Material) -> f64 {
+    material.strength_mpa().expect("材料库检查过")
+}
+
+/// 能直接和材料强度比的一个应力，和到了强度时怎么坏。
+fn equivalent(material: &Material, tensor: &Tensor) -> (f64, Critical) {
+    if !material.brittle() {
+        return (von_mises(tensor), Critical::Yield);
+    }
+    let (most, least) = principal(tensor);
+    let (pull, press) = (most.max(0.0), (-least).max(0.0));
+    let Some(crush) = material.compressive_strength_mpa else {
+        // 没有抗压数据时，当成和抗拉一样；实际抗压都高得多，偏保守。
+        return if pull >= press { (pull, Critical::Crack) } else { (press, Critical::Crush) };
+    };
+    // 莫尔-库仑：同时受拉和受压时，两份叠加。
+    let press = press * strength(material) / crush;
+    (pull + press, if pull >= press { Critical::Crack } else { Critical::Crush })
+}
+
+/// 最大和最小主应力，拉为正。
+fn principal([x, y, z, xy, yz, zx]: &Tensor) -> (f64, f64) {
+    let mean = (x + y + z) / 3.0;
+    let (a, b, c) = (x - mean, y - mean, z - mean);
+    let spread = ((a * a + b * b + c * c + 2.0 * (xy * xy + yz * yz + zx * zx)) / 6.0).sqrt();
+    if spread <= mean.abs() * 1e-12 {
+        return (mean, mean);
+    }
+    let det = a * (b * c - yz * yz) - xy * (xy * c - yz * zx) + zx * (xy * yz - b * zx);
+    let angle = (det / (2.0 * spread.powi(3))).clamp(-1.0, 1.0).acos() / 3.0;
+    let third = std::f64::consts::TAU / 3.0;
+    (mean + 2.0 * spread * angle.cos(), mean + 2.0 * spread * (angle + third).cos())
 }
 
 fn von_mises([x, y, z, xy, yz, zx]: &Tensor) -> f64 {
@@ -1290,6 +1330,43 @@ mod tests {
         let outcome = solve(&column, "pla", vec![], &pull, 5000).unwrap();
         assert_eq!(outcome.critical, Critical::Layers);
         near(outcome.safety_factor, 17.0, 0.12);
+    }
+
+    #[test]
+    fn principal_stresses_match_known_states() {
+        let same = |tensor: Tensor, (most, least): (f64, f64)| {
+            let found = principal(&tensor);
+            assert!((found.0 - most).abs() < 1e-9 && (found.1 - least).abs() < 1e-9, "{tensor:?}: {found:?}");
+        };
+        same([0.0; 6], (0.0, 0.0));
+        same([5.0, 5.0, 5.0, 0.0, 0.0, 0.0], (5.0, 5.0));
+        same([3.0, -7.0, 1.0, 0.0, 0.0, 0.0], (3.0, -7.0));
+        same([0.0, 0.0, 0.0, 4.0, 0.0, 0.0], (4.0, -4.0));
+        // 沿 (1, 1, 1) 拉 9。
+        same([3.0; 6], (9.0, 0.0));
+    }
+
+    /// 石头抗压是抗拉的十倍：受拉时按抗拉、受压时按抗压。没有抗压数据的玻璃都按抗弯。
+    #[test]
+    fn brittle_materials_crack_or_crush() {
+        let column = block([0.0, 0.0, 0.0], [10.0, 10.0, 60.0]);
+        let run = |material: &str, force: f64| {
+            let push = case(&format!(
+                r#"{{"name": "a", "gravity": false, "duration": "short", "support": {{"face": "bottom", "kind": "fixed"}},
+                    "extra": [{{"on": "a", "at": "top", "force_n": [0, 0, {force}]}}]}}"#
+            ));
+            solve(&column, material, vec![], &push, 5000).unwrap()
+        };
+        for (material, force, strength, critical) in [
+            ("stone-granite", 100.0, 10.93, Critical::Crack),
+            ("stone-granite", -100.0, 106.43, Critical::Crush),
+            ("glass-annealed", 100.0, 45.0, Critical::Crack),
+            ("glass-annealed", -100.0, 45.0, Critical::Crush),
+        ] {
+            let outcome = run(material, force);
+            assert_eq!(outcome.critical, critical, "{material} {force}");
+            near(outcome.safety_factor, strength, 0.15);
+        }
     }
 
     /// 放在桌上的 L 形支架会翘起来，比把整个底面粘住要软。
