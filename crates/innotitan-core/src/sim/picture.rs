@@ -59,13 +59,12 @@ pub fn stress(outcome: &Outcome) -> Result<(Vec<u8>, Mesh), String> {
 }
 
 pub fn deformation(outcome: &Outcome) -> Result<Vec<u8>, String> {
-    bent(outcome, &outcome.surface.displacement, "mm", |factor| {
-        format!("Deformation drawn {factor}x. Circle: max {} mm", number(outcome.deflection_mm))
-    })
+    let caption = |factor| format!("Deformation drawn {factor}x. Circle: max {} mm", number(outcome.deflection_mm));
+    Ok(bent(outcome, &outcome.surface.displacement, "mm", caption)?.0)
 }
 
-/// 压弯时的形状。只有形状有意义，所以颜色从 0 到 1。
-pub fn buckling(outcome: &Outcome) -> Result<Vec<u8>, String> {
+/// 压弯时的形状：图，和弯过去的模型。只有形状有意义，所以颜色从 0 到 1。
+pub fn buckling(outcome: &Outcome) -> Result<(Vec<u8>, Mesh), String> {
     let lengths = outcome.surface.buckled.iter().map(|d| length(*d));
     let largest = lengths.fold(0.0, f64::max).max(1e-300);
     let shape: Vec<[f64; 3]> = outcome.surface.buckled.iter().map(|d| d.map(|v| v / largest)).collect();
@@ -77,7 +76,7 @@ fn length(a: [f64; 3]) -> f64 {
 }
 
 /// 按 `displacement` 弯过去的模型，放大到看得清。
-fn bent(outcome: &Outcome, displacement: &[[f64; 3]], unit: &'static str, caption: impl Fn(f64) -> String) -> Result<Vec<u8>, String> {
+fn bent(outcome: &Outcome, displacement: &[[f64; 3]], unit: &'static str, caption: impl Fn(f64) -> String) -> Result<(Vec<u8>, Mesh), String> {
     let mesh = &outcome.surface.mesh;
     let moved: Vec<f64> = displacement.iter().map(|d| length(*d)).collect();
     let largest = moved.iter().copied().fold(0.0, f64::max);
@@ -94,12 +93,8 @@ fn bent(outcome: &Outcome, displacement: &[[f64; 3]], unit: &'static str, captio
         triangles: mesh.triangles.concat(),
         colors: colors(&mesh.triangles, &moved, largest),
     };
-    picture(
-        &bent,
-        (farthest, [0.0; 3]),
-        &Legend { top: largest, clipped: false, unit },
-        &caption(factor),
-    )
+    let png = picture(&bent, (farthest, [0.0; 3]), &Legend { top: largest, clipped: false, unit }, &caption(factor))?;
+    Ok((png, bent))
 }
 
 /// 变形放大多少倍才看得出来：最大处约为模型对角线的 6%，取 1、2、5 这样的整数。
