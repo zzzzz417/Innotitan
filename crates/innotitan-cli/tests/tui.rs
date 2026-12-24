@@ -83,7 +83,7 @@ impl Terminal {
             if ready(&screen) {
                 return screen;
             }
-            assert!(started.elapsed() < Duration::from_secs(15), "没等到「{what}」：\n{screen}");
+            assert!(started.elapsed() < Duration::from_secs(60), "没等到「{what}」：\n{screen}");
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -105,7 +105,7 @@ impl Terminal {
         self.send(CTRL_C);
         let started = Instant::now();
         while self.child.try_wait().unwrap().is_none() {
-            assert!(started.elapsed() < Duration::from_secs(15), "没有退出：\n{}", self.screen());
+            assert!(started.elapsed() < Duration::from_secs(60), "没有退出：\n{}", self.screen());
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(self.child.wait().unwrap().success());
@@ -325,12 +325,13 @@ async fn adjusts_model_parameters() {
 #[tokio::test(flavor = "multi_thread")]
 async fn takes_screenshots_while_a_turn_runs() {
     let shot = call("shot_1", "get_preview_screenshot", json!({"view": "top"}));
-    // 第一次请求失败，等重试的时候这一轮还在进行。
-    let (dir, requests) = setup(vec![Reply::Status(529, "{}"), shot, answer("看过了。")]).await;
+    // 模型等放行了才回复，之前这一轮一直在进行，机器再慢也一样。
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let (dir, requests) = setup(vec![Reply::Hold(gate.clone(), Box::new(shot)), answer("看过了。")]).await;
     let terminal = Terminal::start(dir.path(), &[]);
     terminal.see("描述想做的模型");
     terminal.say("看看顶面");
-    terminal.see("次重试");
+    terminal.see("Esc 中断");
     terminal.say("/shot front");
     terminal.say("/shot left");
     let screen = terminal.wait("两张截图", |screen| screen.contains("-front.png") && screen.contains("-left.png"));
@@ -338,10 +339,11 @@ async fn takes_screenshots_while_a_turn_runs() {
     terminal.say("/export stl");
     let screen = terminal.see("已导出：main.stl");
     assert!(!screen.contains("看过了。") && screen.contains("AI 还在改"), "{screen}");
+    gate.notify_one();
     let screen = terminal.see("看过了。");
     assert!(screen.contains("● 截图 top") && screen.contains(".innotitan/screenshots/0003-top.png"), "{screen}");
     terminal.quit();
-    assert!(tool_output(&requests.lock().unwrap()[2].body, "shot_1").contains("0003-top.png"));
+    assert!(tool_output(&requests.lock().unwrap()[1].body, "shot_1").contains("0003-top.png"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

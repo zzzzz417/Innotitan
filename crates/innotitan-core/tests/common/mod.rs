@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 
 /// 假模型服务的模型列表：没有内置的默认模型，所以默认是第一个。
 const MODELS: &str = r#"{"data":[{"id":"test-model","display_name":"测试模型"},{"id":"blind-model","capabilities":{"image_input":{"supported":false}}}],"has_more":false}"#;
@@ -16,6 +17,8 @@ pub enum Reply {
     Sse(Vec<Value>),
     Status(u16, &'static str),
     Json(Value),
+    /// 等测试放行了才回复，用来让一轮停在“进行中”。
+    Hold(Arc<Notify>, Box<Reply>),
 }
 
 #[derive(Debug, Clone)]
@@ -87,8 +90,13 @@ pub async fn start_model(replies: Vec<Reply>) -> (String, Arc<Mutex<Vec<Recorded
                 }
                 log.lock().unwrap().push(Recorded { path, headers, body });
 
-                let reply = replies.lock().unwrap().next().expect("假模型服务的脚本用完了");
+                let mut reply = replies.lock().unwrap().next().expect("假模型服务的脚本用完了");
+                while let Reply::Hold(gate, held) = reply {
+                    gate.notified().await;
+                    reply = *held;
+                }
                 let response = match reply {
+                    Reply::Hold(..) => unreachable!("上面已经放行了"),
                     Reply::Json(value) => {
                         let body = value.to_string();
                         format!(
