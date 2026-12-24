@@ -96,8 +96,25 @@ impl Projection {
     }
 }
 
+/// 模型上的一个点画在哪个像素，有没有被挡住。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mark {
+    pub at: [f64; 2],
+    pub visible: bool,
+}
+
 /// 画成 RGB 像素。
 fn draw(mesh: &Mesh, clip: Option<ClipBox>, camera: &Camera) -> Result<Vec<u8>, String> {
+    draw_marked(mesh, clip, camera, &[]).map(|(pixels, _)| pixels)
+}
+
+/// 同截图，另外算出 `points` 落在图上的哪里，用来加标注。
+pub fn draw_marked(
+    mesh: &Mesh,
+    clip: Option<ClipBox>,
+    camera: &Camera,
+    points_of_interest: &[V3],
+) -> Result<(Vec<u8>, Vec<Mark>), String> {
     let points: Vec<V3> = mesh.positions.as_chunks::<3>().0.to_vec();
     let used = || mesh.triangles.iter().map(|&index| points[index]);
     let (mut min, mut max) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
@@ -212,6 +229,23 @@ fn draw(mesh: &Mesh, clip: Option<ClipBox>, camera: &Camera) -> Result<Vec<u8>, 
         }
     }
 
+    let marks = points_of_interest
+        .iter()
+        .map(|&point| {
+            let [x, y, depth, _] = projection.project(point);
+            let (column, row) = (x.max(0.0) as usize, y.max(0.0) as usize);
+            // 点就在表面上，周围几个样本里有和它一样近的就算看得见。
+            let visible = (row.saturating_sub(2)..(row + 3).min(height)).any(|row| {
+                (column.saturating_sub(2)..(column + 3).min(width)).any(|column| {
+                    let slot = row * width + column;
+                    let away = projection.eye_z(depths[slot].into()) - projection.eye_z(depth);
+                    nearest[slot] != EMPTY && away.abs() < radius * 0.01
+                })
+            });
+            Mark { at: [x / SAMPLES as f64, y / SAMPLES as f64], visible }
+        })
+        .collect();
+
     // 着色。灯跟着相机走，从左上方照过来。
     let light = normalize([-0.35, 0.5, 0.8]);
     let normals: Vec<V3> = mesh
@@ -277,7 +311,7 @@ fn draw(mesh: &Mesh, clip: Option<ClipBox>, camera: &Camera) -> Result<Vec<u8>, 
             pixels.extend(sum.map(|v| (v / (SAMPLES * SAMPLES) as f64).round() as u8));
         }
     }
-    Ok(pixels)
+    Ok((pixels, marks))
 }
 
 /// 半透明：按透明度只占一部分样本，后面的东西从其余样本里露出来，不用给三角形排序。
@@ -346,6 +380,14 @@ mod tests {
                 assert_ne!(pixel(&pixels, 8, 50), PAPER);
             }
         }
+    }
+
+    #[test]
+    fn marks_know_whether_they_are_hidden() {
+        let points = [[0.0, -5.0, 0.0], [0.0, 5.0, 0.0], [5.0, -5.0, 0.0]];
+        let (_, marks) = draw_marked(&cube(10.0, None), None, &camera(0.0, 0.0), &points).unwrap();
+        assert_eq!(marks.iter().map(|m| m.visible).collect::<Vec<_>>(), [true, false, true]);
+        assert!((marks[0].at[0] - 50.0).abs() < 1e-6 && (marks[2].at[0] - 94.0).abs() < 1e-6, "{marks:?}");
     }
 
     #[test]
