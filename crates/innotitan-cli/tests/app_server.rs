@@ -563,7 +563,8 @@ async fn rendering_goes_through_the_client() {
     let init = server.call("initialize", json!({"capabilities": {"render": true}})).await;
     assert_eq!(init["renderer"], "客户端渲染");
     let thread = server.call("thread/start", json!({"projectRoot": project})).await["thread"]["threadId"].clone();
-    let mesh = "OFF\n3 1 0\n0 0 0\n2 0 0\n0 2 2\n3 0 1 2\n";
+    // 要封闭、落地，不然收尾验收会退回去。
+    let mesh = "OFF\n4 4 0\n0 0 0\n2 0 0\n0 2 0\n0 0 2\n3 0 2 1\n3 0 1 3\n3 1 2 3\n3 0 3 2\n";
 
     // 第一轮：改文件后检查编译，渲染请求发给客户端。
     server.call("turn/start", json!({"threadId": thread, "text": "改成 2 毫米"})).await;

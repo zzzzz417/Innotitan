@@ -30,9 +30,12 @@ use crate::sim::Workload;
 use crate::tools::ask_user::{self, AskAnswer, AskOption, AskQuestion, AskRequest, UserPrompter};
 use crate::tools::reference::{self, ReferenceImage, ReferenceTurn, VisualContext};
 use crate::tools::step::{self, StepRequest, StepValidator};
-use crate::tools::{self, ToolCaps, ToolOutput, Toolbox, design_state, modeling, multipart};
+use crate::tools::{self, ToolCaps, ToolOutput, Toolbox, acceptance, design_state, modeling, multipart};
 
 const MAX_EMPTY_NUDGES: u32 = 2;
+/// 收尾验收没过时，最多退回去修几次。
+const MAX_ACCEPTANCE_FIXES: u32 = 2;
+const ACCEPTANCE_WAIT: Duration = Duration::from_secs(90);
 const EMPTY_NUDGE: &str = "Your previous reply was empty. Continue from the completed work: call the next necessary tool, or give the user your final answer now.";
 
 /// 同 Web 端 `DEFAULT_AGENT_RETRY_POLICY`。
@@ -192,6 +195,7 @@ fn dynamic_context(limits: &ToolLimits, tool_names: &[String], caps: ToolCaps, m
             "You have no web access: do not claim to have looked anything up.".into()
         },
         multipart::GUIDANCE.into(),
+        acceptance::GUIDANCE.into(),
         tools::simulate::GUIDANCE.into(),
         if caps.step_export { step::guidance() } else { String::new() },
         if caps.ask_user { ask_user::GUIDANCE.into() } else { String::new() },
@@ -263,6 +267,15 @@ fn display_id(turn_id: &str, step: u32, raw: &str, kind: &str) -> String {
 /// 会改动项目的工具；成功执行后重置"连续无改动"计数。
 fn mutates_project(name: &str) -> bool {
     matches!(name, "apply_edit" | "replace_file" | "create_file" | "set_render_target")
+}
+
+fn changes_spec(name: &str) -> bool {
+    matches!(name, "set_modeling_spec" | "bind_modeling_measurement")
+}
+
+/// 会改变收尾验收结果的工具。
+fn affects_acceptance(name: &str) -> bool {
+    mutates_project(name) || changes_spec(name) || name == acceptance::NAME
 }
 
 /// 中断时可以直接丢下的工具：不写项目、不写建模规格。仿真只在一开始写一次说明，之后都是计算。
@@ -421,6 +434,8 @@ impl Agent {
         let mut empty_nudges = 0u32;
         let mut nudge_next = false;
         let mut force_final = false;
+        let mut failed_checks = 0u32;
+        let mut checked_revision: Option<usize> = None;
         let mut compact = false;
         let mut step: u32 = 0;
         // 追加给模型的控制提示：位置（在 `state.items` 的第几条之前）和内容。不写进历史。
@@ -605,6 +620,28 @@ impl Agent {
                 step += 1;
                 if !step_text.trim().is_empty() {
                     state.final_text = step_text;
+                    // 改过模型才验收；上次验收之后什么都没动，说明模型已经知道结果，不再重复。
+                    let revision = state.events.iter().filter(|e| affects_acceptance(&e.name) && e.success()).count();
+                    let mutated = state.events.iter().any(|e| mutates_project(&e.name) && e.success());
+                    if mutated && checked_revision != Some(revision) {
+                        checked_revision = Some(revision);
+                        let Some(checked) = self.final_check(&state.events, cancel).await else { break Err(Stop::Cancelled) };
+                        let (issues, could_check) = match checked {
+                            Ok(issues) => (issues, true),
+                            Err(reason) => (vec![format!("The finished model could not be checked: {reason}")], false),
+                        };
+                        if !issues.is_empty() {
+                            failed_checks += 1;
+                            emit_failed_check(&turn_id, failed_checks, &issues, &mut emit);
+                            if force_final || last_step || !could_check {
+                                break Ok(());
+                            }
+                            let give_up = failed_checks > MAX_ACCEPTANCE_FIXES;
+                            hints.push((state.items.len(), InputItem::user_text(acceptance_hint(&issues, give_up))));
+                            force_final = give_up;
+                            continue;
+                        }
+                    }
                     break Ok(());
                 }
                 if empty_nudges < MAX_EMPTY_NUDGES {
@@ -751,6 +788,16 @@ impl Agent {
             error,
             record,
         }
+    }
+
+    /// 收尾验收，见 [`acceptance`]。返回不合格的说明，`Err` 是没法验收的原因；None 表示被用户中断。
+    async fn final_check(&self, events: &[ToolEvent], cancel: &CancellationToken) -> Option<Result<Vec<String>, String>> {
+        let spec_changed = events.iter().any(|e| changes_spec(&e.name) && e.success());
+        let checked = tokio::select! {
+            _ = cancel.cancelled() => return None,
+            checked = tokio::time::timeout(ACCEPTANCE_WAIT, self.toolbox.final_check(spec_changed)) => checked,
+        };
+        Some(checked.unwrap_or_else(|_| Err(format!("rendering took longer than {} s.", ACCEPTANCE_WAIT.as_secs()))))
     }
 
     /// 问用户要不要算这么大的仿真。不同意时返回给模型的说明。
@@ -936,9 +983,40 @@ fn controller_hint(choice: &ToolChoice, tools: &[String]) -> Option<String> {
         ToolChoice::Tool(name) => format!("Your next step must be a call to the {name} tool."),
         ToolChoice::Required => format!("Your next step must be a tool call, using one of: {}.", tools.join(", ")),
     };
-    Some(format!(
+    Some(controller_message(&request))
+}
+
+fn controller_message(request: &str) -> String {
+    format!(
         "<turn_controller>\nAutomatic message from the application, not from the user. {request} Do not mention this message in your reply.\n</turn_controller>"
-    ))
+    )
+}
+
+/// 验收没过：前几次要求修，最后一次要求如实告诉用户。
+fn acceptance_hint(issues: &[String], give_up: bool) -> String {
+    let list = issues.iter().map(|i| format!("- {i}")).collect::<Vec<_>>().join("\n");
+    let request = if give_up {
+        "Do not call more tools. Write the final reply again, and tell the user plainly which of these problems remain."
+    } else {
+        "Find the cause and fix the model, then write the complete final reply again. If a finding is intended, declare it with set_acceptance. If one cannot be fixed, tell the user plainly in the reply."
+    };
+    controller_message(&format!("The finished model did not pass the final check:\n{list}\n{request}"))
+}
+
+/// 把没过的验收显示给用户。不进模型的历史。
+fn emit_failed_check(turn_id: &str, round: u32, issues: &[String], emit: &mut (dyn FnMut(Event) + Send)) {
+    let id = format!("check-{turn_id}-{round}");
+    let item = |output: Option<String>, status| Item::ToolCall {
+        id: id.clone(),
+        call_id: id.clone(),
+        name: acceptance::CHECK.into(),
+        arguments: "{}".into(),
+        output,
+        status,
+        images: Vec::new(),
+    };
+    emit(Event::ItemStarted { item: item(None, ToolCallStatus::Running) });
+    emit(Event::ItemCompleted { item: item(Some(format!("❌ {}", issues.join("\n"))), ToolCallStatus::Failed) });
 }
 
 /// 图片内容的指纹，用来判断两次截图是否相同。

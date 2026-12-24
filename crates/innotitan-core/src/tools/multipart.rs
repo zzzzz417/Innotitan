@@ -144,6 +144,18 @@ fn js(value: f64) -> String {
 
 /// 同 `assessPartsLayout` + `formatPartsLayoutAssessment`。
 pub fn assess_parts_layout(report: &GeometryReport) -> String {
+    let issues = layout_issues(report);
+    if issues.is_empty() {
+        return format!(
+            "Parts mode validation: PASS (separate, watertight parts on Z=0 with at least {} units clearance).",
+            js(MIN_PART_LAYOUT_GAP)
+        );
+    }
+    std::iter::once("Parts mode validation: FAIL".to_string()).chain(issues.iter().map(|i| format!("- {i}"))).collect::<Vec<_>>().join("\n")
+}
+
+/// 拆件摆放的问题，没有就是合格。
+pub fn layout_issues(report: &GeometryReport) -> Vec<String> {
     let mut issues = Vec::new();
     for (index, shell) in report.shells.iter().enumerate() {
         let label = format!("Surface shell {}", index + 1);
@@ -188,13 +200,7 @@ pub fn assess_parts_layout(report: &GeometryReport) -> String {
             }
         }
     }
-    if issues.is_empty() {
-        return format!(
-            "Parts mode validation: PASS (separate, watertight parts on Z=0 with at least {} units clearance).",
-            js(MIN_PART_LAYOUT_GAP)
-        );
-    }
-    std::iter::once("Parts mode validation: FAIL".to_string()).chain(issues.iter().map(|i| format!("- {i}"))).collect::<Vec<_>>().join("\n")
+    issues
 }
 
 #[cfg(test)]

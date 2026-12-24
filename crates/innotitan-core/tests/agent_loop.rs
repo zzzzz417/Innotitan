@@ -688,3 +688,80 @@ async fn web_search_uses_the_model_service() {
     assert!(!requests[2].body.to_string().contains("server_tool_use"));
     assert!(tool_output(&requests[4].body, "call_2").contains("may not support web search"));
 }
+
+fn failed_checks(events: &[Event]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ItemCompleted { item: Item::ToolCall { name, output, status: ToolCallStatus::Failed, .. } } if name == "final_check" => output.clone(),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 收尾验收没过就退回去修，修好了才结束；界面上看得到没过的那次。
+#[tokio::test]
+async fn failed_acceptance_goes_back_to_the_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let openscad = fake_openscad(dir.path());
+    // 假 openscad 总是输出 10 mm 立方体。
+    let (base, recorded) = start_model(vec![
+        step(vec![
+            tool("a1", "set_acceptance", json!({"size": {"x": 12}, "pieces": 1})),
+            tool("w1", "replace_file", json!({"new_content": "cube(10);\n"})),
+        ]),
+        answer("做好了。"),
+        call("a2", "set_acceptance", json!({"size": {"x": 10}, "pieces": 1})),
+        answer("宽 10 mm，做好了。"),
+    ])
+    .await;
+    let mut agent = agent(&base, &dir.path().join("p"), openscad);
+    let mut events = Vec::new();
+    let outcome = agent.run_turn("做个立方体", &CancellationToken::new(), &mut |e| events.push(e)).await;
+    assert_eq!(outcome.error, None);
+    assert_eq!(outcome.final_text, "宽 10 mm，做好了。");
+    assert_eq!(failed_checks(&events), ["❌ Overall X is 10, declared 12 (tolerance 0.1)."]);
+
+    let requests = recorded.lock().unwrap().clone();
+    assert_eq!(requests.len(), 4);
+    let hint = texts(&requests[2].body).pop().unwrap();
+    assert!(hint.contains("did not pass the final check") && hint.contains("declared 12"), "{hint}");
+    // 控制提示不进历史。
+    assert!(!serde_json::to_string(&outcome.record.items).unwrap().contains("turn_controller"));
+}
+
+/// 一直修不好：退回两次后要求如实说明，然后结束；没再动模型就不重复验收。
+#[tokio::test]
+async fn acceptance_gives_up_after_two_fixes() {
+    let dir = tempfile::tempdir().unwrap();
+    let openscad = fake_openscad(dir.path());
+    let write = |id: &str, n: u32| call(id, "replace_file", json!({"new_content": format!("cube(10); // {n}\n")}));
+    let declare = || tool("a1", "set_acceptance", json!({"size": {"x": 12}}));
+    let (base, recorded) = start_model(vec![
+        step(vec![declare(), tool("w0", "replace_file", json!({"new_content": "cube(10);\n"}))]),
+        answer("好了 1"),
+        write("w1", 1),
+        answer("好了 2"),
+        write("w2", 2),
+        answer("好了 3"),
+        answer("宽度还是 10，没做到 12。"),
+        // 第二轮：模型看到问题后只解释，不改，直接结束。
+        step(vec![declare(), tool("w3", "replace_file", json!({"new_content": "cube(10); // 3\n"}))]),
+        answer("好了"),
+        answer("宽度做不到 12。"),
+    ])
+    .await;
+    let mut agent = agent(&base, &dir.path().join("p"), openscad);
+    let mut events = Vec::new();
+    let outcome = agent.run_turn("做个 12 宽的立方体", &CancellationToken::new(), &mut |e| events.push(e)).await;
+    assert_eq!(outcome.final_text, "宽度还是 10，没做到 12。");
+    assert_eq!(failed_checks(&events).len(), 3);
+    let last = recorded.lock().unwrap().last().unwrap().body.clone();
+    assert!(texts(&last).pop().unwrap().contains("Do not call more tools."));
+    assert_eq!(last["tool_choice"]["type"], "none");
+
+    events.clear();
+    let outcome = agent.run_turn("再试", &CancellationToken::new(), &mut |e| events.push(e)).await;
+    assert_eq!(outcome.final_text, "宽度做不到 12。");
+    assert_eq!(failed_checks(&events).len(), 1);
+}

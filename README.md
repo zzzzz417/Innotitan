@@ -96,6 +96,10 @@ innotitan app-server                               # JSON-RPC 服务，供桌面
 - `get_preview_screenshot`、`get_orthographic_views`、`get_section_view`：3D 由内置的软件渲染器出 PNG（不需要窗口和显卡），2D 由 OpenSCAD 导出，
   尺寸、视角和拼图版式同 Web 端。`auth.json` 里 `images` 设为 `false` 时不提供。
 - `update_design_state`：结构化设计状态，每轮放进 `<turn_context>`，历史被压缩后关键事实还在。
+- `set_acceptance`：模型动手前声明外形尺寸、件数、是否落在 Z=0。改过模型的一轮收尾时，内核渲染一遍做验收：
+  能编译、封闭、件数对（没声明按 1 件）、落地、尺寸相符，多零件模型看拆件模式是否合格；这一轮写过建模规格的，
+  里面没通过的需求也算。没过就退回给模型修，最多两次，还不行就要求它如实告诉用户，客户端会看到一条失败的 `final_check`。
+  这一轮之前就有的问题不拦，2D 图形不检查。新做的较复杂模型没有声明也会退回。壁厚小于 1.2 mm 只在编辑结果里提醒（抽样）。
 - `ask_user`：一轮中途向用户提问。`exec` 在终端里直接问（标准输入和标准错误都是终端、
   提示词不是从标准输入读的、没加 `--json` 时）；app-server 见下文。
 - `inspect_geometry` 的 `model_mode`：多零件模型（`// @studio {"role":"model_mode"}` 下拉）临时切到

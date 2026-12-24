@@ -24,6 +24,7 @@ pub mod sim;
 pub mod sse;
 pub mod title;
 pub mod tools;
+pub mod wall;
 
 pub const VERSION: &str = match option_env!("INNOTITAN_VERSION") {
     // 发版时由 release.yml 设成 tag 的版本号。

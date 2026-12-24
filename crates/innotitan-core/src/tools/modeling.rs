@@ -779,6 +779,20 @@ impl Toolbox {
         }))
     }
 
+    /// 收尾验收用：建模规格里没通过的需求。验收跑不起来时由几何检查去报，这里不重复。
+    pub(super) async fn failed_requirements(&self) -> Vec<String> {
+        let Ok(result) = self.validate_modeling_spec().await else { return Vec::new() };
+        let checks = result["checks"].as_array().cloned().unwrap_or_default();
+        checks
+            .iter()
+            .filter(|check| check["status"] == "fail")
+            .map(|check| {
+                let text = |key: &str| check[key].as_str().unwrap_or_default().to_string();
+                format!("Modeling requirement {} ({}) fails: {}", text("requirementId"), text("label"), text("reason"))
+            })
+            .collect()
+    }
+
     /// 当前台账最近一次验收报告的 HTML；没有报告时返回 None。客户端"导出报告"用。
     pub fn modeling_report_html(&self) -> Result<Option<String>, String> {
         let (store, key) = self.modeling_scope()?;
