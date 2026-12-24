@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use innotitan_core::modeling::storage::ModelingStore;
 use innotitan_core::project::Project;
-use innotitan_core::render::{Renderer, openscad::NativeOpenScad};
+use innotitan_core::render::{RenderEngine, Renderer, builtin::BuiltinEngine, openscad::NativeOpenScad};
 use innotitan_core::tools::{ToolOutput, Toolbox};
 use serde_json::{Value, json};
 
@@ -42,9 +42,18 @@ async fn run(toolbox: &mut Toolbox, name: &str, args: Value) -> Value {
 #[tokio::test]
 #[ignore = "需要本机 OpenSCAD"]
 async fn multipart_and_specification_tools_with_real_openscad() {
+    multipart_and_specification_tools(Arc::new(NativeOpenScad::new(openscad()))).await;
+}
+
+#[tokio::test]
+async fn multipart_and_specification_tools_with_builtin_engine() {
+    multipart_and_specification_tools(Arc::new(BuiltinEngine::default())).await;
+}
+
+async fn multipart_and_specification_tools(engine: Arc<dyn RenderEngine>) {
     let dir = tempfile::tempdir().unwrap();
     let project = Project::open(dir.path().join("project")).unwrap();
-    let renderer = Arc::new(Renderer::new(Arc::new(NativeOpenScad::new(openscad()))));
+    let renderer = Arc::new(Renderer::new(engine));
     let mut toolbox = Toolbox::new(project, renderer);
     toolbox.set_modeling_store(ModelingStore::new(dir.path().join("modeling")));
     toolbox.begin_turn("t1");

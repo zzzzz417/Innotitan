@@ -1,0 +1,7 @@
+125.000000 0.000000 0.000000 0.000000 5.000000 5.000000 5.000000
+COLORS: 249,215,44=150.0000
+WARNING: Ignoring 3D child object for 2D operation in file mixed.scad, line 1
+WARNING: Mixing 2D and 3D objects is not supported in file mixed.scad, line 1
+WARNING: Ignoring 2D child object for 3D operation in file mixed.scad, line 1
+WARNING: Mixing 2D and 3D objects is not supported in file mixed.scad, line 1
+WARNING: Ignoring 2D child object for 3D operation in file mixed.scad, line 1

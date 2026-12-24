@@ -1,0 +1,2 @@
+none
+ERROR: Assertion '(n > 0)' failed: "n must be positive, got -1" in file assert_nested.scad, line 1

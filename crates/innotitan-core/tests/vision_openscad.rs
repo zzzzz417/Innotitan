@@ -1,4 +1,4 @@
-//! 用真的 OpenSCAD 出截图、三视图和剖面图。默认跳过；本机装了 OpenSCAD 时手动跑：
+//! 出截图、三视图和剖面图。内置引擎的平时就跑；真 OpenSCAD 的默认跳过，本机装了时手动跑：
 //!
 //! ```sh
 //! INNOTITAN_SNAPSHOT_OUT=/tmp/shots cargo test -p innotitan-core --test vision_openscad -- --ignored
@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use base64::Engine;
 use innotitan_core::project::Project;
-use innotitan_core::render::{Renderer, openscad::NativeOpenScad};
+use innotitan_core::render::{RenderEngine, Renderer, builtin::BuiltinEngine, openscad::NativeOpenScad};
 use innotitan_core::tools::{ToolOutput, Toolbox};
 use serde_json::json;
 
@@ -42,10 +42,18 @@ fn save(name: &str, png: &[u8]) -> (u32, u32) {
 #[tokio::test]
 #[ignore = "需要本机安装 OpenSCAD"]
 async fn renders_vision_tools_with_openscad() {
-    let backend = NativeOpenScad::discover(None).unwrap();
+    renders_vision_tools(Arc::new(NativeOpenScad::discover(None).unwrap())).await;
+}
+
+#[tokio::test]
+async fn renders_vision_tools_with_builtin_engine() {
+    renders_vision_tools(Arc::new(BuiltinEngine::default())).await;
+}
+
+async fn renders_vision_tools(engine: Arc<dyn RenderEngine>) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("main.scad"), MODEL).unwrap();
-    let renderer = Arc::new(Renderer::new(Arc::new(backend)));
+    let renderer = Arc::new(Renderer::new(engine));
     let mut toolbox = Toolbox::new(Project::open(dir.path()).unwrap(), renderer);
 
     let cases = [

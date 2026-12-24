@@ -1,0 +1,1 @@
+offset(r=2) square(10); translate([20,0]) offset(delta=2) square(10); translate([40,0]) offset(delta=2,chamfer=true) square(10); translate([60,0]) offset(r=-1.5) difference(){circle(10);circle(4);} translate([90,0]) offset(r=1,$fn=12) polygon([[0,0],[8,0],[4,7]]); translate([110,0]) offset(3) offset(-3) union(){square([4,20]);square([20,8]);}

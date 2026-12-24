@@ -1,0 +1,1 @@
+resize([10,0,5]) sphere(4); translate([20,0,0]) resize([10,0,0],auto=true) cube([2,3,4]); translate([40,0,0]) resize([20,8,0],auto=[false,false,true]) sphere(3); translate([70,0,0]) linear_extrude(2) resize([12,6]) circle(2);

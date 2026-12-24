@@ -1,0 +1,1 @@
+linear_extrude(20,twist=90) square([10,4]); translate([30,0,0]) linear_extrude(20,twist=-200,scale=0.5) circle(5); translate([60,0,0]) linear_extrude(20,twist=60,$fn=30) translate([3,0]) square(4,center=true);

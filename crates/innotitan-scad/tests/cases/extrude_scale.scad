@@ -1,0 +1,1 @@
+linear_extrude(10,scale=0) square(8,center=true); translate([20,0,0]) linear_extrude(10,scale=[2,0.5]) circle(4); translate([40,0,0]) linear_extrude(height=10,center=true,scale=1.5) difference(){circle(5);circle(3);} translate([60,0,0]) linear_extrude(10,scale=[1,3],slices=5) square(3);

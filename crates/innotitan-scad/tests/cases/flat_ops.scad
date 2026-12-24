@@ -1,0 +1,1 @@
+difference(){circle(10);translate([5,0])circle(6);square([2,30],center=true);} translate([30,0]) intersection(){square(10);circle(10);} translate([50,0]) rotate(30) square([10,2]); translate([70,0]) mirror([1,0]) polygon([[0,0],[5,0],[0,8]]); translate([80,0]) rotate([60,0,0]) square(5);

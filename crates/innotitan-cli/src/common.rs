@@ -15,10 +15,10 @@ pub fn load_config() -> Result<Config> {
     Config::load_from(home).map_err(anyhow::Error::msg)
 }
 
-/// 建运行时：模型客户端、渲染器、会话存储。`renderer` 不给时用本机 OpenSCAD。
+/// 建运行时：模型客户端、渲染器、会话存储。`renderer` 不给时按配置选引擎。
 pub fn runtime(config: &Config, renderer: Option<Renderer>) -> Result<Runtime> {
     let direct = config.require_direct().map_err(anyhow::Error::msg)?;
-    let renderer = renderer.unwrap_or_else(|| Renderer::system(config.openscad_path.as_deref()));
+    let renderer = renderer.unwrap_or_else(|| Renderer::system(config.engine, config.openscad_path.as_deref()));
     Ok(Runtime::new(direct, renderer, &config.home)?)
 }
 

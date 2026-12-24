@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use futures_util::future::BoxFuture;
 use tokio::io::AsyncReadExt;
@@ -14,7 +14,6 @@ use tokio::process::Command;
 use super::{capture_error, parse_stderr};
 use crate::{Camera, CaptureSubject, CompileJob, Compiled, RenderEngine, RenderError, View, raster};
 
-const RENDER_TIMEOUT: Duration = Duration::from_secs(180);
 const MAX_STDERR_BYTES: usize = 64 * 1024;
 
 /// 依次找：`OPENSCAD_BIN`、配置里的路径、PATH 里的 `openscad`、常见安装位置。
@@ -154,9 +153,9 @@ impl NativeOpenScad {
             let status = child.wait().await;
             (status, stderr)
         };
-        let (status, stderr) = tokio::time::timeout(RENDER_TIMEOUT, run)
+        let (status, stderr) = tokio::time::timeout(crate::RENDER_TIMEOUT, run)
             .await
-            .map_err(|_| RenderError::Timeout(RENDER_TIMEOUT.as_secs()))?;
+            .map_err(|_| RenderError::Timeout(crate::RENDER_TIMEOUT.as_secs()))?;
         status.map_err(io_err)?;
 
         let stderr = if stderr.len() > MAX_STDERR_BYTES {

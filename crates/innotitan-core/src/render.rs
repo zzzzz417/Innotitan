@@ -8,10 +8,11 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use crate::config::Engine;
 use crate::project::Project;
 
 pub use innotitan_render::{
-    Camera, CaptureSubject, ClipBox, CompileJob, Compiled, Diagnostic, DiagnosticKind, RenderEngine, RenderError, Severity,
+    builtin, Camera, CaptureSubject, ClipBox, CompileJob, Compiled, Diagnostic, DiagnosticKind, RenderEngine, RenderError, Severity,
     View, format_diagnostics, openscad,
 };
 
@@ -127,10 +128,16 @@ impl Renderer {
         Self { engine: None, unavailable: reason.into(), cache: Mutex::new(Vec::new()) }
     }
 
-    /// 本机默认引擎。换引擎改这里。`configured` 是配置里指定的 OpenSCAD 路径。
-    pub fn system(configured: Option<&Path>) -> Self {
+    /// 按配置选引擎。`configured` 是配置里指定的 OpenSCAD 路径。
+    pub fn system(choice: Engine, configured: Option<&Path>) -> Self {
+        // 指定了路径却找不到，说明写错了：要报出来，不能悄悄换引擎。
+        let pinned = configured.is_some() || std::env::var_os("OPENSCAD_BIN").is_some_and(|p| !p.is_empty());
+        if choice == Engine::Builtin {
+            return Self::new(Arc::new(builtin::BuiltinEngine::default()));
+        }
         match openscad::NativeOpenScad::discover(configured) {
             Ok(engine) => Self::new(Arc::new(engine)),
+            Err(_) if choice == Engine::Auto && !pinned => Self::new(Arc::new(builtin::BuiltinEngine::default())),
             Err(error) => Self::unavailable(error.to_string()),
         }
     }

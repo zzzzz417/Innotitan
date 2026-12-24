@@ -6,7 +6,8 @@ InnoCAD 桌面端：Rust 内核 + CLI，Electron 桌面壳（`apps/desktop`）�
 ```
 crates/
   innotitan-protocol   内核与客户端之间的协议类型（事件流、JSON-RPC）
-  innotitan-render     编译渲染引擎的接口，以及现在用的 OpenSCAD 实现
+  innotitan-render     编译渲染引擎的接口，以及 OpenSCAD 和内置引擎两个实现
+  innotitan-scad       OpenSCAD 语言的 Rust 实现（内置引擎）
   innotitan-core       Agent 内核：模型调用、工具执行、渲染、上下文、会话
   innotitan-cli        命令行入口，二进制名 innotitan
 bindings/              由协议类型生成的 TypeScript 类型
@@ -31,7 +32,8 @@ bindings/              由协议类型生成的 TypeScript 类型
 
 先在 `~/.innotitan/auth.json` 里填模型服务的密钥，见下文[配置](#配置)。
 
-需要本机 OpenSCAD（PATH 里的 `openscad`、`/Applications/OpenSCAD.app`，或用 `OPENSCAD_BIN` / 配置 `openscadPath` 指定）。
+不用另外装 OpenSCAD：本机有就用它（PATH 里的 `openscad`、`/Applications/OpenSCAD.app`，或用 `OPENSCAD_BIN` / 配置
+`openscadPath` 指定），没有就用内置的 Rust 引擎。`innotitan config` 会显示现在用的是哪个。
 
 在项目目录里直接运行 `innotitan`，进入交互界面（见下文[交互界面](#交互界面)）。脚本里用 `exec`：
 
@@ -169,11 +171,14 @@ printf '%s\n' \
 - 系统提示词用内置的 `core/system_prompt.md`（由 CAD 仓库的默认版改写），不含后台改过的内容。
 - 旧版文件里的 `origin`、`tokenSource`、`session` 和 `anthropic.model` 不再使用，留着也不影响。
 
-`settings.json` 只有一项，不写时自动找：
+`settings.json` 都可以不写：
 
 ```json
-{ "openscadPath": "/path/to/openscad" }
+{ "engine": "auto", "openscadPath": "/path/to/openscad" }
 ```
+
+`engine`：`auto`（默认，有 OpenSCAD 就用，没有用内置的）、`openscad`、`builtin`（总是用内置的）。
+指定了 `openscadPath` 或 `OPENSCAD_BIN` 却找不到文件时会报错，不会悄悄换成内置引擎。
 
 项目目录没有 `.scad` 文件时会创建带起始代码的 `main.scad`。渲染目标记在 `<项目>/.innotitan/project.json`。
 截图存在 `<项目>/.innotitan/screenshots/`，如 `0003-front.png`：AI 自己截的（单张、三视图、剖面）和 `/shot` 截的都在这里，
@@ -184,7 +189,24 @@ printf '%s\n' \
 内核通过 `RenderEngine` 接口（`crates/innotitan-render`）编译和截图：给源码，拿回网格（OFF）或 SVG 和结构化的诊断；
 给网格或源码，拿回 PNG。命令行参数、错误文字解析这些 OpenSCAD 特有的东西都在 `openscad/` 里。网格截图有内置的纯 CPU 实现
 （`raster.rs`），新引擎不用自己做；`innotitan render --png out.png` 可以直接出图：
-`--view front` 选固定视角，`--azimuth 30 --elevation 20` 指定任意视角，另有 `--projection`、`--size 宽x高`。换引擎分两处：
+`--view front` 选固定视角，`--azimuth 30 --elevation 20` 指定任意视角，另有 `--projection`、`--size 宽x高`。
+
+#### 内置引擎
+
+`crates/innotitan-scad` 用 Rust 实现 OpenSCAD 语言，布尔运算用 [manifold-rust](https://github.com/larsbrubaker/manifold-rust) 和
+Clipper2。目标是结果和诊断文字都与 OpenSCAD 2026.10.11 一致，`tests/cases/` 里的用例逐个对过。
+
+编译用多核，算过的零件留在内存里（最多约 450 MB）：交互界面、`exec` 和 `app-server` 里改一处代码再编译，只重算受影响的部分。
+
+和 OpenSCAD 不同的地方：
+
+- **还不支持**：导入 DXF / SVG / 3MF 等（只支持 STL、OFF）、`dxf_dim`、PNG 高度图、`textmetrics`、实验功能（`roof` 等）。用到时报错或警告。
+- **`text()`**：只有内置的 Liberation Sans 常规和粗体，没有中文字形，遇到会警告。
+- **不带 MCAD**，`include <MCAD/…>` 要自己把文件放进项目。
+- 不同颜色的面完全重合时，零星小块留下的颜色可能不同；2D 截图的配色和边距也不同。
+- 代码出错（如 `assert` 失败）时不输出模型；OpenSCAD 会输出出错之前的部分。
+
+#### 换引擎
 
 - **命令行**：实现 `RenderEngine`，再改 `core/render.rs` 的 `Renderer::system`。
 - **桌面端里内核发起的渲染**：实现 `renderEngine.ts` 的接口，再改 `renderHost.ts` 里的 `engine`
@@ -214,6 +236,8 @@ printf '%s\n' \
 | `render/lib.rs` | 渲染引擎接口和公共类型 | — |
 | `render/raster.rs`、`render/off.rs` | 内置的网格截图：打光、描边、半透明、剖切；OFF 解析 | `offscreenRenderer.ts` |
 | `render/openscad/` | OpenSCAD 引擎：调系统程序、解析错误输出、截图场景 | `render.rs`、`renderService.ts` |
+| `render/builtin.rs` | 把 `innotitan-scad` 接成渲染引擎：项目文件、超时、取消 | — |
+| `scad/` | 内置引擎：`lexer.rs`、`parser.rs` 语法，`eval.rs` 求值，`functions.rs`、`modules.rs` 内置函数和模块，`geom.rs` 几何，`cache.rs` 跨编译的缓存 | — |
 | `core/render.rs` | 选用引擎、结果缓存、2D 回退、剖切计算 | `renderService.ts` |
 | `cli/tui/` | 交互界面：`app.rs` 状态和按键，`screen.rs` 终端输出，其余是排版、输入框和命令 | — |
 | `core/mesh.rs` | OFF 网格几何分析 | `utils/meshAnalysis.ts` |
@@ -228,6 +252,8 @@ printf '%s\n' \
 cargo test            # 单元测试 + 假模型服务、假 OpenSCAD 的端到端测试（含 app-server 跨进程恢复），并重新生成 bindings/
 # 用本机 OpenSCAD 出截图、三视图、剖面，PNG 写到指定目录供目测：
 INNOTITAN_SNAPSHOT_OUT=/tmp/shots cargo test -p innotitan-core --test vision_openscad -- --ignored
+# 内置引擎和本机 OpenSCAD 现场对比；加 SCAD_RECORD=1 重新记录参照结果：
+cargo test -p innotitan-scad --test openscad -- --ignored
 # 用本机 OpenSCAD 跑多零件检查和规格工具（台账、零件量测、绑定、验收报告）：
 cargo test -p innotitan-core --test modeling_openscad -- --ignored --nocapture
 ```
