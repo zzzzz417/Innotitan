@@ -18,6 +18,17 @@ use crate::auth::AuthFile;
 pub const SETTINGS_FILE: &str = "settings.json";
 pub const AUTH_FILE: &str = "auth.json";
 
+/// 用哪个渲染引擎。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    /// 装了 OpenSCAD 就用它，没装用内置的。
+    #[default]
+    Auto,
+    Openscad,
+    Builtin,
+}
+
 /// 首次运行写入的模板。空字符串表示未设置（`openscadPath` 空则自动查找）。
 const SETTINGS_TEMPLATE: &str = r#"{
   "openscadPath": ""
@@ -52,6 +63,8 @@ pub fn ensure_default_files(home: &Path) -> Result<Vec<PathBuf>, String> {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
+    #[serde(default)]
+    pub engine: Engine,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub openscad_path: Option<PathBuf>,
 }
@@ -68,6 +81,7 @@ impl Settings {
 
 pub struct Config {
     pub home: PathBuf,
+    pub engine: Engine,
     pub openscad_path: Option<PathBuf>,
     /// 模型服务（auth.json 的 `anthropic`）；没填密钥时为 None。
     pub direct: Option<Direct>,
@@ -88,6 +102,7 @@ impl Config {
         let settings = Settings::read(&home.join(SETTINGS_FILE))?;
         let auth = AuthFile::read(&home.join(AUTH_FILE))?;
         Ok(Self {
+            engine: settings.engine,
             openscad_path: settings.openscad_path.filter(|p| !p.as_os_str().is_empty()),
             direct: auth.and_then(|f| f.anthropic).and_then(|a| a.resolve()),
             home,
@@ -132,7 +147,7 @@ mod tests {
         assert_eq!(created, vec![home.join(SETTINGS_FILE), home.join(AUTH_FILE)]);
         assert!(ensure_default_files(&home).unwrap().is_empty());
         let config = Config::load_from(home.clone()).unwrap();
-        assert_eq!(config.openscad_path, None);
+        assert_eq!((config.engine, config.openscad_path), (Engine::Auto, None));
         assert!(config.direct.is_none());
     }
 
@@ -140,7 +155,7 @@ mod tests {
     #[test]
     fn key_enables_the_model_service_and_old_fields_are_ignored() {
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), SETTINGS_FILE, r#"{"apiBase":"https://cad.example.com","tier":"high","openscadPath":"/x/openscad"}"#);
+        write(dir.path(), SETTINGS_FILE, r#"{"apiBase":"https://cad.example.com","tier":"high","engine":"builtin","openscadPath":"/x/openscad"}"#);
         write(
             dir.path(),
             AUTH_FILE,
@@ -148,6 +163,7 @@ mod tests {
         );
         let config = Config::load_from(dir.path().into()).unwrap();
         assert_eq!(config.openscad_path, Some("/x/openscad".into()));
+        assert_eq!(config.engine, Engine::Builtin);
         let direct = config.require_direct().unwrap();
         assert_eq!(direct.credential.secret(), "sk-1");
     }

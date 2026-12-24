@@ -21,7 +21,7 @@ pub fn show_config() -> Result<i32> {
         }
         Err(message) => println!("模型服务      {message}"),
     }
-    let renderer = Renderer::system(config.openscad_path.as_deref());
+    let renderer = Renderer::system(config.engine, config.openscad_path.as_deref());
     println!("渲染引擎      {}", renderer.status().unwrap_or_else(str::to_string));
     Ok(0)
 }
@@ -104,7 +104,7 @@ impl ShotArgs {
 pub async fn render(project: PathBuf, shot: ShotArgs) -> Result<i32> {
     let config = load_config()?;
     let project = Project::open(&project)?;
-    let renderer = Renderer::system(config.openscad_path.as_deref());
+    let renderer = Renderer::system(config.engine, config.openscad_path.as_deref());
     let engine = renderer.status().map_err(|reason| anyhow::anyhow!("{reason}"))?;
     let Some(target) = project.render_target() else {
         bail!("项目没有渲染目标：目录里有多个 .scad，且没有 main.scad");

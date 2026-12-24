@@ -2,16 +2,22 @@
 //!
 //! 内核只认识 [`RenderEngine`]。换引擎时写一个新的实现，再改 `innotitan-core` 里
 //! `Renderer::system` 选用的那个就行。某个引擎特有的东西（命令行参数、错误文字的格式、
-//! 辅助场景等）留在它自己的模块里，不要漏到这里；现有的实现见 [`openscad`]。
+//! 辅助场景等）留在它自己的模块里，不要漏到这里；现有的实现有 [`openscad`]（调用
+//! 外部程序）和 [`builtin`]（内置，纯 Rust）。
 
+pub mod builtin;
 pub mod off;
 pub mod openscad;
 pub mod raster;
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
+
+/// 一次编译最长等多久。
+pub(crate) const RENDER_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
