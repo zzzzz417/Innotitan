@@ -1104,6 +1104,7 @@ dependencies = [
  "innotitan-export",
  "innotitan-protocol",
  "innotitan-render",
+ "innotitan-sim",
  "regex",
  "reqwest",
  "serde",
@@ -1156,6 +1157,15 @@ dependencies = [
  "clipper2-rust",
  "manifold-rust",
  "rustybuzz",
+]
+
+[[package]]
+name = "innotitan-sim"
+version = "0.1.2"
+dependencies = [
+ "rayon",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

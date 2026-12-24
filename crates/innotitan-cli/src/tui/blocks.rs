@@ -91,6 +91,8 @@ pub fn tool_label(name: &str, arguments: &str) -> String {
         "get_preview_screenshot" => "截图",
         "get_orthographic_views" => "三视图",
         "get_section_view" => "剖面图",
+        "simulate" => "仿真",
+        "list_materials" => "查材料",
         "update_design_state" => "记录设计",
         "set_measurement_unit" => "设置单位",
         "analyze_reference_images" => "分析参考图",

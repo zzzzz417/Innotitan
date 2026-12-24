@@ -20,6 +20,7 @@ pub mod render;
 pub mod project;
 pub mod runtime;
 pub mod session;
+pub mod sim;
 pub mod sse;
 pub mod tools;
 

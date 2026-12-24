@@ -104,6 +104,7 @@ impl Runtime {
         let mut toolbox = Toolbox::new(project, self.renderer.clone());
         // 建模规格台账放在本机数据目录，按项目和渲染目标分开（Web 端存在浏览器本地存储）。
         toolbox.set_modeling_store(ModelingStore::new(self.home.join("modeling")));
+        toolbox.set_home(self.home.clone());
         Ok(Agent::new(self.client.with_model(model), toolbox, config, thread))
     }
 

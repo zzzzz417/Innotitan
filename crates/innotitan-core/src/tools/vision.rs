@@ -251,7 +251,6 @@ fn contact_sheet(cells: &[(String, Vec<u8>)], cell_w: u32, cell_h: u32) -> Resul
 }
 
 fn draw_label(image: &mut RgbaImage, x: u32, y: u32, text: &str, scale: u32) {
-    use font8x8::UnicodeFonts;
     let glyph = 8 * scale;
     let pad = glyph / 2;
     let (box_w, box_h) = (text.chars().count() as u32 * glyph + glyph, glyph + glyph * 4 / 5);
@@ -262,19 +261,22 @@ fn draw_label(image: &mut RgbaImage, x: u32, y: u32, text: &str, scale: u32) {
             }
         }
     }
+    draw_text(image, x + pad, y + (box_h - glyph) / 2, text, scale, Rgba([255, 255, 255, 255]));
+}
+
+/// 8×8 点阵字，只有 ASCII，放大 `scale` 倍。画到图外的部分不管。
+pub(crate) fn draw_text(image: &mut RgbaImage, x: u32, y: u32, text: &str, scale: u32, ink: Rgba<u8>) {
+    use font8x8::UnicodeFonts;
     for (i, ch) in text.chars().enumerate() {
         let Some(bitmap) = font8x8::BASIC_FONTS.get(ch) else { continue };
         for (row, bits) in bitmap.iter().enumerate() {
-            for col in 0..8 {
-                if bits & (1 << col) == 0 {
-                    continue;
-                }
+            for col in (0..8).filter(|col| bits & (1 << col) != 0) {
                 for sy in 0..scale {
                     for sx in 0..scale {
-                        let px = x + pad + i as u32 * glyph + col * scale + sx;
-                        let py = y + (box_h - glyph) / 2 + row as u32 * scale + sy;
+                        let px = x + (i as u32 * 8 + col) * scale + sx;
+                        let py = y + row as u32 * scale + sy;
                         if px < image.width() && py < image.height() {
-                            image.put_pixel(px, py, Rgba([255, 255, 255, 255]));
+                            image.put_pixel(px, py, ink);
                         }
                     }
                 }

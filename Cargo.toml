@@ -12,9 +12,12 @@ innotitan-protocol = { path = "crates/innotitan-protocol" }
 innotitan-scad = { path = "crates/innotitan-scad" }
 innotitan-render = { path = "crates/innotitan-render" }
 innotitan-export = { path = "crates/innotitan-export" }
+innotitan-sim = { path = "crates/innotitan-sim" }
 innotitan-core = { path = "crates/innotitan-core" }
 
 # 几何计算不优化会慢几十倍，开发和测试时也要能用。
+[profile.dev.package.innotitan-sim]
+opt-level = 3
 [profile.dev.package.manifold-rust]
 opt-level = 3
 [profile.dev.package.clipper2-rust]
