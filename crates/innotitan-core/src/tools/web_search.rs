@@ -8,7 +8,6 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use crate::anthropic;
 use crate::model::{ErrorClass, FunctionTool, ModelClient};
 
 use super::ToolOutput;
@@ -84,25 +83,13 @@ pub async fn run(client: &ModelClient, arguments: &str, cancel: &CancellationTok
 }
 
 async fn send(client: &ModelClient, body: &Value) -> Result<Value, String> {
-    let builder = client
-        .http
-        .post(client.direct.url())
-        .header("anthropic-version", anthropic::API_VERSION)
-        .json(body);
-    let response = client.direct.authorize(builder).send().await.map_err(|e| e.without_url().to_string())?;
-    let status = response.status().as_u16();
-    let text = response.text().await.map_err(|e| e.without_url().to_string())?;
-    if !(200..300).contains(&status) {
-        let error = crate::model::classify_http_error(status, &text);
-        return Err(match error.class {
-            ErrorClass::InvalidRequest => format!(
-                "this model or model service may not support web search ({}); do not call web_search again this turn",
-                error.message
-            ),
-            _ => error.message,
-        });
-    }
-    serde_json::from_str(&text).map_err(|_| "unreadable response from the model service".into())
+    client.post(body).await.map_err(|error| match error.class {
+        ErrorClass::InvalidRequest => format!(
+            "this model or model service may not support web search ({}); do not call web_search again this turn",
+            error.message
+        ),
+        _ => error.message,
+    })
 }
 
 fn clip(text: &str, max: usize) -> String {

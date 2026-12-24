@@ -58,6 +58,13 @@
   }
   check('提问并作答', (await until(() => page().includes('提问完成'), 15000)) && (await until(idle, 8000)));
 
+  const history = () => [...document.querySelectorAll('button')].find((b) => (b.innerText || '').trim() === '对话记录');
+  history()?.click();
+  const listed = () => document.querySelector('[data-testid="conversation-item"]')?.innerText.includes('假标题');
+  check('侧栏用模型起的标题', await until(listed, 8000));
+  history()?.click();
+  await wait(300);
+
   await say('场景仿真');
   if (await until(card, 15000)) {
     check('大仿真先说明时间和占用', /9 个工况.*分钟.*CPU.*GB/s.test(card().innerText), card().innerText);

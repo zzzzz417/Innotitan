@@ -81,6 +81,8 @@ export interface ConversationRecord {
   projectFileId: string | null;
   /** 内核里对应的会话；第一次发消息时创建。 */
   threadId?: string;
+  /** 内核起的标题；有了就不再用第一句话的开头。 */
+  kernelTitle?: string;
   createTime: string;
   updateTime: string;
 }

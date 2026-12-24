@@ -386,7 +386,7 @@ async fn edits_multiline_input_and_survives_resizing() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn folds_long_pastes_and_attaches_dropped_images() {
-    let (dir, requests) = setup(vec![answer("看到了。")]).await;
+    let (dir, requests) = setup(vec![answer("看到了。"), answer("又看了一遍。")]).await;
     // 1×1 的 PNG。
     let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
     let path = dir.path().join("ref.png");
@@ -399,23 +399,40 @@ async fn folds_long_pastes_and_attaches_dropped_images() {
     let screen = terminal.see("[粘贴 #1，40 行]");
     assert!(!screen.contains("尺寸40"), "{screen}");
     terminal.send(&format!("\x1b[200~{}\x1b[201~", path.display()));
-    terminal.see("图片 ref.png");
+    terminal.see("行][image#1]");
+    // 再附一张，退格一次整个删掉，这张就不发。
+    terminal.send(&format!("\x1b[200~{}\x1b[201~", path.display()));
+    terminal.see("[image#1][image#2]");
+    terminal.send("\x7f");
     terminal.send(" 照着做");
-    terminal.see("行] 照着做");
+    terminal.see("[image#1] 照着做");
     terminal.send("\r");
-    let screen = terminal.see("看到了。");
-    assert!(screen.contains("› 尺寸1") && screen.contains("…另 30 行") && screen.contains("附 1 张参考图"), "{screen}");
-    // 翻历史拿回来的还是折叠的。
+    let screen = terminal.see("标题：假标题");
+    assert!(screen.contains("› 尺寸1") && screen.contains("…另 30 行") && !screen.contains("张参考图"), "{screen}");
+    // 翻历史拿回来的还是折叠的，图也还在。
     terminal.send("\x1b[A");
-    terminal.see("› [粘贴 #1，40 行] 照着做");
+    terminal.see("› [粘贴 #1，40 行][image#1] 照着做");
+    terminal.send("\r");
+    terminal.see("又看了一遍。");
+    terminal.say("/title 我的支架");
+    terminal.see("标题：我的支架");
+    terminal.send("草稿");
+    terminal.see("› 草稿");
     // 输入框不为空时，第一次 Ctrl+C 只清空它。
     terminal.send("\x03");
     terminal.see("描述想做的模型");
     terminal.quit();
 
-    let body = &requests.lock().unwrap()[0].body;
-    assert!(texts(body).iter().any(|text| text.contains(&format!("{} 照着做", long.join("\n")))));
-    assert!(common::blocks(body).iter().any(|block| block["type"] == "image"));
+    let requests = requests.lock().unwrap();
+    let images = |body| common::blocks(body).iter().filter(|block| block["type"] == "image").count();
+    let body = &requests[0].body;
+    assert!(texts(body).iter().any(|text| text.contains(&format!("{}[image#1] 照着做", long.join("\n")))));
+    assert!(texts(body).iter().any(|text| text.contains("image#1 ref.png")));
+    assert_eq!(images(body), 1);
+    assert!(images(&requests[1].body) >= 1);
+    let sessions = std::fs::read_dir(dir.path().join("home/sessions")).unwrap().next().unwrap().unwrap();
+    let saved = std::fs::read_to_string(sessions.path()).unwrap();
+    assert!(saved.contains("假标题") && saved.trim_end().ends_with(r#"{"type":"title","title":"我的支架"}"#));
 }
 
 #[tokio::test(flavor = "multi_thread")]

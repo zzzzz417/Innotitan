@@ -48,6 +48,12 @@ const server = createServer((req, res) => {
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data, has_more: false }));
       return;
     }
+    // 起标题的请求和对话同时进行，不算在脚本里。
+    if (String(JSON.parse(body || '{}').system).startsWith('You name conversations')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ content: [{ type: 'text', text: '假标题' }] }));
+      return;
+    }
     if (url.pathname === '/v1/messages' && req.headers['x-api-key'] === 'key-e2e') {
       requests.push(JSON.parse(body));
       // 策略可能插入额外的步骤（如强制 update_design_state）：脚本用完后一律回答。

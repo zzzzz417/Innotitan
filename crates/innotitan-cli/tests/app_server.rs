@@ -157,7 +157,7 @@ async fn threads_run_persist_and_resume_across_processes() {
 
     let listed = server.call("thread/list", json!({"projectRoot": project})).await;
     assert_eq!(listed["threads"][0]["threadId"], thread_id.as_str());
-    assert_eq!(listed["threads"][0]["title"], "你好");
+    assert_eq!(listed["threads"][0]["title"], "假标题");
     assert_eq!(listed["threads"][0]["turnCount"], 1);
     server.shutdown().await;
 
@@ -189,7 +189,7 @@ async fn threads_run_persist_and_resume_across_processes() {
         .lines()
         .map(|l| serde_json::from_str::<Value>(l).unwrap()["type"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(types, ["thread", "epoch", "turn", "turn"]);
+    assert_eq!(types, ["thread", "epoch", "turn", "title", "turn"]);
 }
 
 /// 没配密钥时 initialize 报错并说明怎么配；补上配置后重试就好，不用重启进程。

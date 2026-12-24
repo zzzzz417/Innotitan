@@ -187,10 +187,11 @@ pub struct App {
     target: Option<String>,
     files: Vec<String>,
     editor: Editor,
-    images: Vec<ReferenceImage>,
-    /// 粘贴过几张图，用来起名。
-    pasted_images: usize,
-    queue: VecDeque<(String, Vec<ReferenceImage>)>,
+    /// 附过的图：（输入框里的占位符，图）。占位符还在的才会发出去；翻历史还会用到，所以一直留着。
+    images: Vec<(String, ReferenceImage)>,
+    /// 用过的最大的图片编号。
+    image_number: usize,
+    queue: VecDeque<String>,
     running: Option<Running>,
     jobs: Vec<Job>,
     next_job: u64,
@@ -226,7 +227,7 @@ impl App {
             files: Vec::new(),
             editor: Editor::default(),
             images: Vec::new(),
-            pasted_images: 0,
+            image_number: 0,
             queue: VecDeque::new(),
             running: None,
             jobs: Vec::new(),
@@ -285,7 +286,9 @@ impl App {
 
     fn user(&mut self, text: &str, images: usize) {
         let text = text.to_string();
-        self.block(false, move |width| blocks::user(&text, images, width));
+        // 文字里有占位符的不用再说。
+        let unmarked = images.saturating_sub(image_marks(&text).len());
+        self.block(false, move |width| blocks::user(&text, unmarked, width));
     }
 
     fn item(&mut self, mut item: Item) {
@@ -326,6 +329,8 @@ impl App {
             let said = self.editor.fold(turn.user_text.trim());
             self.editor.remember(&said);
             self.user(&turn.user_text, turn.images.len());
+            // 接着编号，免得和以前的图混了。
+            self.image_number = image_marks(&turn.user_text).into_iter().fold(self.image_number, usize::max);
             for item in turn.display {
                 self.item(item);
             }
@@ -462,17 +467,17 @@ impl App {
         self.has_turns.then(|| format!("继续这段对话：innotitan --resume {}", short_id(&self.thread_id)))
     }
 
-    /// `text` 里的长粘贴还是占位符，发出去时才换回原文。
-    fn submit(&mut self, text: String, images: Vec<ReferenceImage>) {
+    /// `text` 里的长粘贴还是占位符，发出去时才换回原文。图片按占位符找。
+    fn submit(&mut self, text: String) {
         if self.busy() {
-            self.queue.push_back((text, images));
+            self.queue.push_back(text);
             return;
         }
+        let images = self.attached(&text);
         let Some(mut thread) = self.thread.take() else { return };
         if let Err(message) = Agent::check_images(thread.agent.caps().images, &images) {
             self.thread = Some(thread);
             self.editor.set(text);
-            self.images = images;
             return self.error(&message);
         }
         let text = self.editor.unfold(&text);
@@ -520,11 +525,7 @@ impl App {
         if self.queue.is_empty() {
             return;
         }
-        let mut parts = Vec::new();
-        for (text, images) in self.queue.drain(..) {
-            parts.push(text);
-            self.images.extend(images);
-        }
+        let mut parts: Vec<String> = self.queue.drain(..).collect();
         if !self.editor.is_empty() {
             parts.push(self.editor.take());
         }
@@ -533,8 +534,8 @@ impl App {
     }
 
     fn send_next(&mut self) {
-        if let Some((text, images)) = self.queue.pop_front() {
-            self.submit(text, images);
+        if let Some(text) = self.queue.pop_front() {
+            self.submit(text);
         }
     }
 
@@ -564,9 +565,7 @@ impl App {
                 self.send_next();
             }
             Message::Clipboard(Ok(Content::Image(png))) => {
-                self.pasted_images += 1;
-                let name = format!("粘贴 {}.png", self.pasted_images);
-                self.add_image(ReferenceImage::from_bytes(&name, "image/png", &png, None, None));
+                self.add_image(ReferenceImage::from_bytes("clipboard.png", "image/png", &png, None, None));
             }
             Message::Clipboard(Ok(Content::Files(files))) => {
                 for file in files {
@@ -638,6 +637,7 @@ impl App {
             Event::TurnCompleted { usage, duration_ms, steps, .. } => {
                 self.note(&blocks::summary(steps.len(), duration_ms, &usage));
             }
+            Event::TitleChanged { title } => self.note(&format!("标题：{title}，用 /title 可以改")),
             Event::TurnFailed { message, .. } => {
                 self.streaming.clear();
                 self.error(&message);
@@ -691,12 +691,27 @@ impl App {
 
     fn add_image(&mut self, image: Result<ReferenceImage, String>) {
         match image {
-            Ok(_) if self.images.len() >= MAX_REFERENCE_IMAGES => {
+            Ok(_) if self.attached(self.editor.text()).len() >= MAX_REFERENCE_IMAGES => {
                 self.error(&format!("一次最多附 {MAX_REFERENCE_IMAGES} 张图，这张没有加上"));
             }
-            Ok(image) => self.images.push(image),
+            Ok(mut image) => {
+                self.image_number += 1;
+                let number = self.image_number;
+                // 模型按文件名认图，名字里带上编号才对得上文字里的占位符。
+                image.filename = format!("image#{number} {}", image.filename);
+                let mark = format!("[image#{number}]");
+                self.editor.insert_mark(&mark);
+                self.images.push((mark, image));
+            }
             Err(error) => self.error(&error),
         }
+    }
+
+    /// `text` 里占位符对应的图，按出现的先后。
+    fn attached(&self, text: &str) -> Vec<ReferenceImage> {
+        let mut found: Vec<_> = self.images.iter().filter_map(|(mark, image)| Some((text.find(mark.as_str())?, image))).collect();
+        found.sort_by_key(|(at, _)| *at);
+        found.into_iter().map(|(_, image)| image.clone()).collect()
     }
 
     pub fn key(&mut self, key: KeyEvent) -> Action {
@@ -731,16 +746,13 @@ impl App {
                 }
                 self.editor.delete();
             }
-            // Windows 终端自己占用了 Ctrl+V，那里用 Alt+V。
-            KeyCode::Char('v') if ctrl || key.modifiers.contains(KeyModifiers::ALT) => self.read_clipboard(),
+            // Windows 终端自己占用了 Ctrl+V，那里用 Alt+V。Cmd+V 多数终端自己处理，肯转给程序的才会到这里。
+            KeyCode::Char('v') if ctrl || key.modifiers.intersects(KeyModifiers::ALT | KeyModifiers::SUPER) => self.read_clipboard(),
             KeyCode::Esc => self.interrupt(),
             KeyCode::Enter if !(key.modifiers & (KeyModifiers::SHIFT | KeyModifiers::ALT)).is_empty() => {
                 self.editor.insert("\n");
             }
             KeyCode::Enter => return self.enter(),
-            KeyCode::Backspace if self.editor.is_empty() => {
-                self.images.pop();
-            }
             _ => {
                 let width = self.input_width();
                 edit(&mut self.editor, key, width);
@@ -755,10 +767,9 @@ impl App {
         }
         if self.busy() {
             self.interrupt();
-        } else if self.picker.take().is_none() && self.params.take().is_none() && !(self.editor.is_empty() && self.images.is_empty()) {
+        } else if self.picker.take().is_none() && self.params.take().is_none() && !self.editor.is_empty() {
             let draft = self.editor.take();
             self.editor.remember(&draft);
-            self.images.clear();
             return Action::None;
         }
         self.quit_armed = Some(Instant::now());
@@ -783,7 +794,7 @@ impl App {
             return Action::None;
         }
         let text = self.editor.text().trim().to_string();
-        if text.is_empty() && self.images.is_empty() {
+        if text.is_empty() {
             return Action::None;
         }
         self.editor.take();
@@ -791,8 +802,7 @@ impl App {
         if let Some((name, argument)) = commands::parse(&text) {
             return self.command(name, argument);
         }
-        let images = std::mem::take(&mut self.images);
-        self.submit(text, images);
+        self.submit(text);
         Action::None
     }
 
@@ -828,6 +838,7 @@ impl App {
             _ if name.eq_ignore_ascii_case("paramsWithoutShot") => self.open_params(argument, false),
             "render" => self.start_job("渲染中", None),
             "sim" => self.simulate(),
+            "title" => self.set_title(argument),
             "shot" => match commands::camera(argument) {
                 Ok(shot) => self.start_job("截图中", Some(shot)),
                 Err(message) => self.error(&message),
@@ -847,6 +858,27 @@ impl App {
         };
         let (runtime, root, busy) = (self.runtime.clone(), self.project_root.clone(), self.busy());
         self.spawn_job("导出中", async move { commands::export(&runtime, &root, &target, format, busy).await });
+    }
+
+    /// 没带参数就让模型按整段对话重新起。
+    fn set_title(&mut self, argument: &str) {
+        let Some(thread) = self.thread.as_mut().filter(|_| self.has_turns) else {
+            return self.error("还没说过话，说完第一句才有标题");
+        };
+        if argument.is_empty() {
+            thread.titled = true;
+            let (runtime, id, title) = (self.runtime.clone(), self.thread_id.clone(), thread.suggest_title(None));
+            return self.spawn_job("起标题中", async move {
+                let title = title.await.ok_or("模型没有起出标题，可以自己写：/title 新标题")?;
+                runtime.store().append_title(&id, &title).map_err(|e| e.to_string())?;
+                Ok(format!("标题：{title}"))
+            });
+        }
+        let Some(title) = innotitan_core::title::clean(argument) else { return self.error("用法：/title 新标题") };
+        match thread.set_title(self.runtime.store(), &title) {
+            Ok(()) => self.note(&format!("标题：{title}")),
+            Err(error) => self.error(&error.to_string()),
+        }
     }
 
     fn simulate(&mut self) {
@@ -1100,8 +1132,8 @@ impl App {
         if let Some(line) = self.activity() {
             lines.push(line);
         }
-        for (text, _) in &self.queue {
-            lines.push(vec![dim(format!("  排队：{}", text.lines().next().unwrap_or("（图片）")))]);
+        for text in &self.queue {
+            lines.push(vec![dim(format!("  排队：{}", text.lines().next().unwrap_or_default()))]);
         }
         if lines.len() > 1 {
             lines.push(Vec::new());
@@ -1161,10 +1193,6 @@ impl App {
 
     fn input_view(&self, out: &mut Vec<Line>, cursor: &mut Option<(usize, usize)>) {
         let rule = || vec![dim("─".repeat(self.width))];
-        if !self.images.is_empty() {
-            let names: Vec<_> = self.images.iter().map(|image| image.filename.as_str()).collect();
-            out.push(vec![colored("图片 ", Color::Cyan), plain(names.join("、")), dim("  输入框为空时按退格去掉")]);
-        }
         out.push(rule());
         let (rows, (row, column)) = self.editor.layout(self.input_width());
         let first = (row + 1).saturating_sub(MAX_INPUT_ROWS);
@@ -1333,6 +1361,11 @@ pub(super) fn edit(editor: &mut Editor, key: KeyEvent, width: usize) {
     }
 }
 
+/// 文字里的图片占位符（`[image#1]`）的编号。
+fn image_marks(text: &str) -> Vec<usize> {
+    text.split("[image#").skip(1).filter_map(|rest| rest.split_once(']')?.0.parse().ok()).collect()
+}
+
 /// 整段文字就是一个存在的图片文件时返回路径；去掉终端拖放时加的引号和转义。
 fn image_path(text: &str) -> Option<PathBuf> {
     let text = text.trim();
@@ -1360,6 +1393,12 @@ fn image_path(text: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_image_marks() {
+        assert_eq!(image_marks("照[image#2]和 [image#10] 做 [image#] [image#a]"), [2, 10]);
+        assert!(image_marks("没有").is_empty());
+    }
 
     #[test]
     fn recognizes_dropped_image_paths() {

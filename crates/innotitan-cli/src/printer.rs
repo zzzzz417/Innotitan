@@ -42,7 +42,7 @@ impl Printer {
             return;
         }
         match event {
-            Event::TurnStarted { .. } => {}
+            Event::TurnStarted { .. } | Event::TitleChanged { .. } => {}
             Event::ItemStarted { .. } => {}
             Event::ItemDelta { kind: DeltaKind::AgentMessage, delta, .. } => {
                 if self.stderr_open {

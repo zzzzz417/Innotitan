@@ -204,6 +204,9 @@ pub enum Event {
         #[serde(rename = "turnId")]
         turn_id: String,
     },
+    /// 对话有了标题。在 `turn/completed` 前后都可能到。
+    #[serde(rename = "thread/titleChanged")]
+    TitleChanged { title: String },
 }
 
 impl Event {
@@ -218,6 +221,7 @@ impl Event {
             Event::TurnCompleted { .. } => "turn/completed",
             Event::TurnFailed { .. } => "turn/failed",
             Event::TurnInterrupted { .. } => "turn/interrupted",
+            Event::TitleChanged { .. } => "thread/titleChanged",
         }
     }
 }

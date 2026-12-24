@@ -15,10 +15,11 @@ use super::params::Change;
 use super::text::{Line, bold, dim, plain, text_width};
 
 /// (名字, 必填参数, 说明)
-const COMMANDS: [(&str, &str, &str); 14] = [
+const COMMANDS: [(&str, &str, &str); 15] = [
     ("model", "", "换模型；/model <ID> 可以用列表之外的"),
     ("new", "", "开一段新对话"),
     ("resume", "", "接着以前的会话"),
+    ("title", "", "按整段对话重新起标题；/title 新标题 自己改"),
     ("image", "<路径>", "附一张参考图，也可以直接把图片拖进来"),
     ("params", "", "调尺寸、选项和开关，改完截图；/params width=80 直接改"),
     ("paramsWithoutShot", "", "同 /params，改完不截图"),
@@ -58,7 +59,7 @@ pub fn help() -> Vec<Line> {
     let keys = [
         ("Enter", "发送；一轮进行中时排队"),
         ("Ctrl+J", "换行（Shift+Enter、Alt+Enter 或行尾 \\ 再回车也行）"),
-        ("Ctrl+V", "粘贴剪贴板里的图片（Windows 用 Alt+V）；长文字粘贴后会折叠显示"),
+        ("Ctrl+V", "粘贴剪贴板里的图片（Windows 用 Alt+V），显示成 [image#1]，删掉它就不发；Cmd+V 看终端是否支持"),
         ("←", "回答提问时回上一题修改"),
         ("Esc", "中断这一轮"),
         ("↑ ↓", "翻以前说过的话"),
