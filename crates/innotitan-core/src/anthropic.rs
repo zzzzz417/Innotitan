@@ -134,8 +134,9 @@ impl Direct {
         }
     }
 
-    /// 请求体。`replay_thinking` 为 false 时不回传思考块（见 [`is_thinking_rejected`]）。
-    pub fn body(&self, model: &ModelInfo, request: &ModelRequest, replay_thinking: bool) -> Value {
+    /// 请求体。`replay_thinking` 为 false 时不回传思考块（见 [`is_thinking_rejected`]），
+    /// `auto_effort` 为 false 时不用请求里建议的思考强度（见 [`is_effort_rejected`]）。
+    pub fn body(&self, model: &ModelInfo, request: &ModelRequest, replay_thinking: bool, auto_effort: bool) -> Value {
         let base = request.instructions.as_deref().unwrap_or(SYSTEM_PROMPT);
         let mut system = base.trim_end().to_string();
         if let Some(context) = request.dynamic_context.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
@@ -171,7 +172,8 @@ impl Direct {
         if self.thinking.unwrap_or(model.adaptive_thinking) {
             body["thinking"] = json!({"type": "adaptive", "display": "summarized"});
         }
-        if let Some(effort) = &self.effort {
+        let suggested = request.effort.filter(|_| auto_effort && model.adaptive_thinking);
+        if let Some(effort) = self.effort.as_deref().or(suggested) {
             body["output_config"] = json!({"effort": effort});
         }
         if !request.tools.is_empty() {
@@ -278,6 +280,11 @@ fn is_thinking(block: &Value) -> bool {
 /// 这时去掉思考块重发一次即可，只是模型看不到之前的思考。
 pub fn is_thinking_rejected(error: &ModelError) -> bool {
     error.status == Some(400) && error.message.contains("signature") && error.message.contains("thinking")
+}
+
+/// 网关或模型不认 `output_config.effort`。
+pub fn is_effort_rejected(error: &ModelError) -> bool {
+    error.status == Some(400) && (error.message.contains("effort") || error.message.contains("output_config"))
 }
 
 // ---------------------------------------------------------------------------
@@ -494,6 +501,7 @@ mod tests {
             dynamic_context: Some("本轮说明".into()),
             max_output_tokens: None,
             tool_choice: Some(json!({"type": "function", "name": "read_file"})),
+            effort: None,
             text_format: None,
         }
     }
@@ -523,12 +531,26 @@ mod tests {
     fn the_request_follows_the_model_and_settings_win() {
         let small = ModelInfo { images: false, adaptive_thinking: false, max_tokens: Some(8000), ..ModelInfo::unknown("small") };
         let mut direct = direct();
-        let body = direct.body(&small, &request(vec![InputItem::user_text("x")]), true);
+        let body = direct.body(&small, &request(vec![InputItem::user_text("x")]), true, true);
         assert_eq!((&body["model"], &body["max_tokens"]), (&json!("small"), &json!(8000)));
         assert!(body.get("thinking").is_none() && !direct.supports_images(&small));
         (direct.thinking, direct.images) = (Some(true), Some(true));
-        assert!(direct.body(&small, &request(Vec::new()), true).get("thinking").is_some());
+        assert!(direct.body(&small, &request(Vec::new()), true, true).get("thinking").is_some());
         assert!(direct.supports_images(&small));
+    }
+
+    #[test]
+    fn suggested_effort_yields_to_the_users() {
+        let suggested = ModelRequest { effort: Some("high"), ..request(Vec::new()) };
+        let effort = |direct: &Direct, model: &ModelInfo, auto| direct.body(model, &suggested, true, auto)["output_config"]["effort"].clone();
+        let (model, mut direct) = (ModelInfo::unknown("m"), direct());
+        direct.effort = None;
+        assert_eq!(effort(&direct, &model, true), "high");
+        assert_eq!(effort(&direct, &model, false), Value::Null);
+        assert_eq!(effort(&direct, &ModelInfo { adaptive_thinking: false, ..model.clone() }, true), Value::Null);
+        direct.effort = Some("low".into());
+        assert_eq!(effort(&direct, &model, true), "low");
+        assert_eq!(effort(&direct, &model, false), "low");
     }
 
     #[test]
@@ -557,7 +579,7 @@ mod tests {
             input.push(InputItem::Typed(TypedItem::FunctionCallOutput { call_id: id.into(), output: "好".into() }));
         }
         input.push(InputItem::user_text("接着"));
-        let body = direct().body(&ModelInfo::unknown("m"), &request(input.clone()), true);
+        let body = direct().body(&ModelInfo::unknown("m"), &request(input.clone()), true, true);
         let messages = body["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 3);
         assert_eq!(
@@ -576,7 +598,7 @@ mod tests {
         let system = field(&body["system"][0], "text");
         assert!(system.starts_with(SYSTEM_PROMPT.trim_end()) && system.ends_with("本轮说明"));
 
-        let stripped = direct().body(&ModelInfo::unknown("m"), &request(input), false);
+        let stripped = direct().body(&ModelInfo::unknown("m"), &request(input), false, true);
         assert_eq!(stripped["messages"][1]["content"][0]["type"], "tool_use");
     }
 

@@ -222,7 +222,7 @@ fn size_issues(report: &GeometryReport, acceptance: &Acceptance, unit: &str) -> 
         .collect()
 }
 
-fn is_complex(source: &str) -> bool {
+pub(super) fn is_complex(source: &str) -> bool {
     let lines = source.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).count();
     let modules = source.lines().filter(|l| l.trim_start().starts_with("module ")).count();
     lines >= COMPLEX_LINES || modules >= COMPLEX_MODULES

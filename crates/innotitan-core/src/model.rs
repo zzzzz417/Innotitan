@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio_util::sync::CancellationToken;
 
@@ -229,6 +230,8 @@ pub struct ModelRequest {
     pub max_output_tokens: Option<u32>,
     /// `none` 禁止再调工具，用于预算用完后逼出最终回答。默认 `auto`。
     pub tool_choice: Option<Value>,
+    /// 用户没设 `effort` 时用的思考强度。模型不支持就不发。
+    pub effort: Option<&'static str>,
     /// 结构化输出的 JSON Schema（`{"schema": …}`），用于参考图分析等嵌套请求。
     pub text_format: Option<Value>,
 }
@@ -502,6 +505,8 @@ pub struct ModelClient {
     pub direct: Arc<Direct>,
     model: Arc<ModelInfo>,
     pub watchdog: Watchdog,
+    /// 服务不认自动加的思考强度。
+    effort_rejected: Arc<AtomicBool>,
 }
 
 impl ModelClient {
@@ -513,12 +518,13 @@ impl ModelClient {
             .user_agent(format!("innotitan/{}", crate::VERSION))
             .build()
             .map_err(|e| ModelError::new(ErrorClass::Other, None, e.to_string()))?;
-        Ok(Self { http, direct: Arc::new(direct), model: Arc::new(model), watchdog: Watchdog::default() })
+        Ok(Self { http, direct: Arc::new(direct), model: Arc::new(model), watchdog: Watchdog::default(), effort_rejected: Arc::default() })
     }
 
     /// 同一个服务，换个模型。
     pub fn with_model(&self, model: ModelInfo) -> Self {
-        Self { model: Arc::new(model), ..self.clone() }
+        let effort_rejected = if model.id == self.model.id { self.effort_rejected.clone() } else { Arc::default() };
+        Self { model: Arc::new(model), effort_rejected, ..self.clone() }
     }
 
     pub fn model(&self) -> &ModelInfo {
@@ -564,7 +570,7 @@ impl ModelClient {
                 .post(direct.url())
                 .header("accept", "text/event-stream")
                 .header("anthropic-version", anthropic::API_VERSION)
-                .json(&direct.body(&self.model, request, replay_thinking));
+                .json(&direct.body(&self.model, request, replay_thinking, !self.effort_rejected.load(Ordering::Relaxed)));
             let sent = tokio::select! {
                 _ = cancel.cancelled() => return Err(ModelError::cancelled()),
                 sent = tokio::time::timeout(self.watchdog.first_data, direct.authorize(builder).send()) => sent,
@@ -581,6 +587,11 @@ impl ModelClient {
             let error = classify_http_error(status, &response.text().await.unwrap_or_default());
             if replay_thinking && anthropic::is_thinking_rejected(&error) {
                 replay_thinking = false;
+                continue;
+            }
+            // 自动加的思考强度网关不认：去掉重发，以后也不再加。用户自己设的照样报错。
+            if request.effort.is_some() && !self.effort_rejected.load(Ordering::Relaxed) && anthropic::is_effort_rejected(&error) {
+                self.effort_rejected.store(true, Ordering::Relaxed);
                 continue;
             }
             return Err(error);

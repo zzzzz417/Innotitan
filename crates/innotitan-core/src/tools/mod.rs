@@ -12,6 +12,7 @@ pub mod design_state;
 pub mod modeling;
 pub mod multipart;
 pub mod reference;
+pub mod review;
 pub mod simulate;
 pub mod step;
 pub mod vision;
@@ -74,6 +75,8 @@ pub struct ToolCaps {
     pub step_export: bool,
     /// 本轮有参考图：提供参考图分析和对比。
     pub reference_images: bool,
+    /// 能看图、又没有参考图可对比：提供独立审稿。
+    pub detail_review: bool,
     /// 用模型服务自带的搜索联网（`auth.json` 里没关）。
     pub web_search: bool,
 }
@@ -102,6 +105,9 @@ pub fn definitions(caps: ToolCaps) -> Vec<FunctionTool> {
         }
     }
     tools.push(acceptance::definition());
+    if caps.detail_review {
+        tools.push(review::definition());
+    }
     tools.extend(simulate::definitions());
     if caps.web_search {
         tools.push(web_search::definition());
@@ -455,6 +461,11 @@ impl Toolbox {
         self.user_request = None;
         self.simulation_consented = false;
         self.begin_acceptance();
+    }
+
+    /// 渲染目标还是起始代码：这一轮多半是从零做模型。
+    pub fn is_untouched_project(&self) -> bool {
+        self.project.render_target().and_then(|t| self.project.read_file(t)).is_some_and(|source| is_untouched_starter(&source))
     }
 
     pub fn renderer(&self) -> &Renderer {

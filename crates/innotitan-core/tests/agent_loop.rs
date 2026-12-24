@@ -64,7 +64,7 @@ fn agent(base: &str, project_dir: &std::path::Path, openscad: std::path::PathBuf
         serde_json::from_value(json!({"baseUrl": base, "apiKey": "sk-test"})).unwrap();
     let toolbox = Toolbox::new(Project::open(project_dir).unwrap(), Arc::new(Renderer::new(Arc::new(NativeOpenScad::new(openscad)))));
     let config = AgentConfig {
-        max_steps: 10,
+        max_steps: 14,
         tool_limits: ToolLimits::default(),
         retry: RetryPolicy {
             max_retries: 3,
@@ -764,4 +764,94 @@ async fn acceptance_gives_up_after_two_fixes() {
     let outcome = agent.run_turn("再试", &CancellationToken::new(), &mut |e| events.push(e)).await;
     assert_eq!(outcome.final_text, "宽度做不到 12。");
     assert_eq!(failed_checks(&events).len(), 1);
+}
+
+const TWO_MODULES: &str = "module body() { cube(10); }\nmodule helmet() { sphere(2); }\nbody();\n";
+
+fn review(verdict: &str, findings: Value) -> Reply {
+    answer(&json!({"verdict": verdict, "summary": "头盔太简单", "findings": findings}).to_string())
+}
+
+/// 新做的较复杂模型：没审过就要求审稿，挑出的毛病改完再审一次，通过才结束。
+#[tokio::test]
+async fn new_models_are_reviewed_for_detail() {
+    let dir = tempfile::tempdir().unwrap();
+    let openscad = fake_openscad(dir.path());
+    let finding = json!([{"part": "头盔", "priority": "critical", "problem": "只是个球", "change": "挖出面罩开口"}]);
+    let (base, recorded) = start_model(vec![
+        step(vec![
+            tool("a1", "set_acceptance", json!({"size": {"x": 10}, "pieces": 1})),
+            tool("w1", "replace_file", json!({"new_content": TWO_MODULES})),
+        ]),
+        answer("做好了。"),
+        call("r1", "review_details", json!({})),
+        review("needs-work", finding),
+        // 没改就想结束，提醒一次。
+        answer("就这样吧。"),
+        call("e1", "apply_edit", json!({"old_string": "sphere(2);", "new_string": "difference() { sphere(2); cube(1); }"})),
+        answer("改好了。"),
+        call("r2", "review_details", json!({})),
+        review("pass", json!([])),
+        answer("头盔有面罩开口了。"),
+        // 下一轮只改一处，不审。
+        call("e2", "apply_edit", json!({"old_string": "cube(1);", "new_string": "cube(1.5);"})),
+        answer("改大了。"),
+    ])
+    .await;
+    let mut agent = agent(&base, &dir.path().join("p"), openscad);
+    agent.set_model(ModelInfo::unknown("test-model"));
+    let run = CancellationToken::new();
+    let outcome = agent.run_turn("做个精致的赛车", &run, &mut |_| {}).await;
+    assert_eq!(outcome.error, None);
+    assert_eq!(outcome.final_text, "头盔有面罩开口了。");
+    let outcome = agent.run_turn("开口大一点", &run, &mut |_| {}).await;
+    assert_eq!(outcome.final_text, "改大了。");
+
+    let requests: Vec<Value> = recorded.lock().unwrap().iter().map(|r| r.body.clone()).collect();
+    assert_eq!(requests.len(), 12);
+    let last_text = |i: usize| texts(&requests[i]).pop().unwrap();
+    assert!(last_text(2).contains("has not been reviewed"), "{}", last_text(2));
+    assert!(last_text(5).contains("the model has not changed since"));
+    assert!(last_text(7).contains("to confirm the findings are solved"));
+
+    // 审稿是独立请求：只有要求、放大的图和输出格式，第二次带上之前的问题。
+    let (first, second) = (&requests[3], &requests[8]);
+    assert!(system(first).starts_with("You are an isolated design reviewer") && tool_names(first).is_empty());
+    assert!(texts(first)[0].contains("做个精致的赛车") && !texts(first)[0].contains("previous review"));
+    assert!(texts(first).iter().any(|t| t.starts_with("Image label: ENLARGED")));
+    assert!(texts(second)[0].contains("previous review") && texts(second)[0].contains("只是个球"));
+    let output = tool_output(&requests[4], "r1");
+    assert!(output.contains(r#""verdict":"needs-work""#) && output.contains(r#""priority":"medium""#), "{output}");
+
+    // 从零做模型时思考强度调高，以后的修改用模型默认。
+    assert_eq!(requests[0]["output_config"]["effort"], "high");
+    assert_eq!(requests[9]["output_config"]["effort"], "high");
+    assert_eq!(requests[10].get("output_config"), None);
+}
+
+/// 服务不认思考强度时去掉重发，之后不再带；审稿失败不影响结束。
+#[tokio::test]
+async fn effort_and_review_failures_do_not_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let openscad = fake_openscad(dir.path());
+    let (base, recorded) = start_model(vec![
+        Reply::Status(400, r#"{"error":{"message":"output_config: Extra inputs are not permitted"}}"#),
+        step(vec![
+            tool("a1", "set_acceptance", json!({"pieces": 1})),
+            tool("w1", "replace_file", json!({"new_content": TWO_MODULES})),
+        ]),
+        call("r1", "review_details", json!({})),
+        Reply::Status(400, r#"{"error":{"message":"images are not supported"}}"#),
+        answer("做好了。"),
+    ])
+    .await;
+    let mut agent = agent(&base, &dir.path().join("p"), openscad);
+    agent.set_model(ModelInfo::unknown("test-model"));
+    let outcome = agent.run_turn("做个赛车", &CancellationToken::new(), &mut |_| {}).await;
+    assert_eq!((outcome.error, outcome.final_text.as_str()), (None, "做好了。"));
+    let requests = recorded.lock().unwrap().clone();
+    assert_eq!(requests.len(), 5);
+    assert_eq!(requests[0].body["output_config"]["effort"], "high");
+    assert!(requests[1..].iter().all(|r| r.body.get("output_config").is_none()));
+    assert!(tool_output(&requests[4].body, "r1").contains("Continue without it"));
 }
