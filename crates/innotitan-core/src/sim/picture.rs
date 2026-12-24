@@ -19,17 +19,10 @@ const STEPS: usize = 24;
 const PAPER: Rgba<u8> = Rgba([248, 248, 248, 255]);
 const INK: Rgba<u8> = Rgba([30, 30, 30, 255]);
 
-pub struct Pictures {
-    pub stress: Vec<u8>,
-    pub deformation: Vec<u8>,
-    /// 按应力上色的模型。
-    pub colored: Mesh,
-}
-
-pub fn draw(outcome: &Outcome) -> Result<Pictures, String> {
+/// 应力图，和按应力上色的模型。
+pub fn stress(outcome: &Outcome) -> Result<(Vec<u8>, Mesh), String> {
     let surface = &outcome.surface;
     let mesh = &surface.mesh;
-    let moved: Vec<f64> = surface.displacement.iter().map(|d| d.iter().map(|v| v * v).sum::<f64>().sqrt()).collect();
 
     // 个别尖角的应力很高，拿它当上限的话整张图都是蓝的。
     let mut sorted = surface.stress.clone();
@@ -41,34 +34,58 @@ pub fn draw(outcome: &Outcome) -> Result<Pictures, String> {
         triangles: mesh.triangles.concat(),
         colors: colors(&mesh.triangles, &surface.stress, top),
     };
-    let stress = picture(
+    let png = picture(
         &colored,
         (outcome.weakest_at, outcome.weakest_normal),
         &Legend { top, clipped: highest > top * 1.001, unit: "MPa" },
         &format!("Stress. Circle: weakest point, safety factor {}", number(outcome.safety_factor)),
     )?;
 
+    Ok((png, colored))
+}
+
+pub fn deformation(outcome: &Outcome) -> Result<Vec<u8>, String> {
+    bent(outcome, &outcome.surface.displacement, "mm", |factor| {
+        format!("Deformation drawn {factor}x. Circle: max {} mm", number(outcome.deflection_mm))
+    })
+}
+
+/// 压弯时的形状。只有形状有意义，所以颜色从 0 到 1。
+pub fn buckling(outcome: &Outcome) -> Result<Vec<u8>, String> {
+    let lengths = outcome.surface.buckled.iter().map(|d| length(*d));
+    let largest = lengths.fold(0.0, f64::max).max(1e-300);
+    let shape: Vec<[f64; 3]> = outcome.surface.buckled.iter().map(|d| d.map(|v| v / largest)).collect();
+    bent(outcome, &shape, "", |_| format!("Buckling shape at {}x the load", number(outcome.buckling_factor.unwrap_or_default())))
+}
+
+fn length(a: [f64; 3]) -> f64 {
+    a.iter().map(|v| v * v).sum::<f64>().sqrt()
+}
+
+/// 按 `displacement` 弯过去的模型，放大到看得清。
+fn bent(outcome: &Outcome, displacement: &[[f64; 3]], unit: &'static str, caption: impl Fn(f64) -> String) -> Result<Vec<u8>, String> {
+    let mesh = &outcome.surface.mesh;
+    let moved: Vec<f64> = displacement.iter().map(|d| length(*d)).collect();
     let largest = moved.iter().copied().fold(0.0, f64::max);
     let factor = magnification(mesh, largest);
     let shifted: Vec<[f64; 3]> = mesh
         .points
         .iter()
-        .zip(&surface.displacement)
+        .zip(displacement)
         .map(|(point, shift)| [0, 1, 2].map(|axis| point[axis] + shift[axis] * factor))
         .collect();
     let farthest = (0..moved.len()).max_by(|&a, &b| moved[a].total_cmp(&moved[b])).map_or([0.0; 3], |index| shifted[index]);
     let bent = Mesh {
         positions: shifted.concat(),
-        triangles: colored.triangles.clone(),
+        triangles: mesh.triangles.concat(),
         colors: colors(&mesh.triangles, &moved, largest),
     };
-    let deformation = picture(
+    picture(
         &bent,
         (farthest, [0.0; 3]),
-        &Legend { top: largest, clipped: false, unit: "mm" },
-        &format!("Deformation drawn {factor}x. Circle: max {} mm", number(outcome.deflection_mm)),
-    )?;
-    Ok(Pictures { stress, deformation, colored })
+        &Legend { top: largest, clipped: false, unit },
+        &caption(factor),
+    )
 }
 
 /// 变形放大多少倍才看得出来：最大处约为模型对角线的 6%，取 1、2、5 这样的整数。

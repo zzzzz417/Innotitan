@@ -4,6 +4,7 @@
 //! 单位：毫米、牛、兆帕（N/mm²），Z 朝上。
 
 mod analysis;
+mod buckling;
 mod contact;
 mod element;
 mod grid;
@@ -11,9 +12,11 @@ pub mod material;
 mod mesh;
 mod solver;
 pub mod spec;
+mod sweep;
 
-pub use analysis::{Critical, Load, Options, Outcome, Problem, Stop, Surface, run};
+pub use analysis::{Critical, Load, Options, Outcome, Problem, Stop, Surface};
 pub use mesh::Mesh;
+pub use sweep::{Moment, Step, Sweep, Worst, describe, sweep};
 
 pub type Point = [f64; 3];
 

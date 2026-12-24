@@ -9,7 +9,7 @@ use crate::sim;
 pub const SIMULATE: &str = "simulate";
 pub const MATERIALS: &str = "list_materials";
 
-pub const GUIDANCE: &str = "Strength simulation: use simulate when the user asks whether a part will hold, bend, break or tip over, or asks for a simulation; do not run it unasked. It computes one structural part under gravity, objects resting on it and extra forces. Model each resting object (a laptop, a book) as a module shown with the % modifier, so it is not part of the printed model, and place it exactly where it rests: its faces must touch the part within 0.5 mm. The material of the part, the mass of each object and how the part is held must come from the user or the conversation; if one is missing, ask with ask_user (offer the materials from list_materials by name) instead of assuming it. Never invent material values: choose a material by id, and add an entry under materials only with numbers the user gave, naming where they come from in source. In the report state the verdict per case, the safety factor, the largest deflection, the weakest place and the assumptions; repeat every warning, call the result a design estimate rather than a safety certification, and say it is uncertain when the tool says so. If a case fails, name the change that would help, and simulate again after changing the model.";
+pub const GUIDANCE: &str = "Strength simulation: use simulate when the user asks whether a part will hold, bend, break or tip over, or asks for a simulation; do not run it unasked. It computes one structural part under gravity, objects resting on it and extra forces. Model each resting object (a laptop, a book) as a module shown with the % modifier, so it is not part of the printed model, and place it exactly where it rests: its faces must touch the part within 0.5 mm. The material of the part, the mass of each object and how the part is held must come from the user or the conversation; if one is missing, ask with ask_user (offer the materials from list_materials by name) instead of assuming it. Never invent material values: choose a material by id, and add an entry under materials only with numbers the user gave, naming where they come from in source. When a force can act in different places or with different strength (a hand anywhere along an edge, 0 to 50 N), give the range with at_to and force_to_n instead of guessing the worst spot. In the report state the verdict per case, the safety factor, the buckling factor, the largest deflection, the weakest place and the assumptions; repeat every warning, call the result a design estimate rather than a safety certification, and say it is uncertain when the tool says so. If a case fails, name the change that would help, and simulate again after changing the model.";
 
 pub fn definitions() -> Vec<FunctionTool> {
     let point = json!({"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3});
@@ -27,7 +27,7 @@ pub fn definitions() -> Vec<FunctionTool> {
     vec![
         FunctionTool::new(
             SIMULATE,
-            "Static strength simulation of one part: safety factor, largest deflection, weakest place, tip-over check, and colored stress and deformation images. Pass spec to save it as <render target>.sim.json and run it; omit spec to run the saved file again, for example after changing the model. Takes from a few seconds to a minute.",
+            "Static strength simulation of one part: safety factor, buckling, largest deflection, weakest place, tip-over check, and colored stress and deformation images. Pass spec to save it as <render target>.sim.json and run it; omit spec to run the saved file again, for example after changing the model. Forces can vary in position and size. Takes from a few seconds to a few minutes.",
             json!({
                 "type": "object",
                 "properties": {
@@ -70,7 +70,9 @@ pub fn definitions() -> Vec<FunctionTool> {
                                                 "properties": {
                                                     "on": {"type": "string", "description": "Part name."},
                                                     "at": {"description": "A side of that part or a point [x,y,z] on it.", "anyOf": [side, point]},
-                                                    "force_n": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "Force vector in newtons; [0,0,-50] presses down with about 5 kg."}
+                                                    "force_n": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "Force vector in newtons; [0,0,-50] presses down with about 5 kg."},
+                                                    "at_to": {"description": "Only when the position varies: the force moves in a straight line from at to here. On the structure both must be points.", "anyOf": [side, point]},
+                                                    "force_to_n": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "Only when the size varies: the other end of the range. Position and size vary independently; all combinations are checked and the worst is reported."}
                                                 },
                                                 "required": ["on", "at", "force_n"],
                                                 "additionalProperties": false
@@ -85,6 +87,7 @@ pub fn definitions() -> Vec<FunctionTool> {
                                 "type": "object",
                                 "properties": {
                                     "safety_factor": {"type": "number", "description": "Default 2."},
+                                    "buckling_factor": {"type": "number", "description": "How many times the load must fit before slender parts buckle. Default 3."},
                                     "max_deflection_mm": {"type": "number"}
                                 },
                                 "additionalProperties": false

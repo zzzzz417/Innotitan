@@ -8,7 +8,7 @@ crates/
   innotitan-protocol   内核与客户端之间的协议类型（事件流、JSON-RPC）
   innotitan-render     编译渲染引擎的接口，以及 OpenSCAD 和内置引擎两个实现
   innotitan-export     把网格写成 GLB、3MF、STL、OBJ
-  innotitan-sim        静力仿真：强度、变形、会不会翻
+  innotitan-sim        静力仿真：强度、失稳、变形、会不会翻，力可以变
   innotitan-scad       OpenSCAD 语言的 Rust 实现（内置引擎）
   innotitan-core       Agent 内核：模型调用、工具执行、渲染、上下文、会话
   innotitan-cli        命令行入口，二进制名 innotitan
