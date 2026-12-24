@@ -2,6 +2,7 @@
 //!
 //! 说明是入口文件旁边的 `<入口名>.sim.json`，结果在 `<项目>/.innotitan/sim/<序号>/`。
 
+mod chart;
 mod picture;
 
 use std::collections::{BTreeMap, HashMap};
@@ -16,7 +17,7 @@ pub use innotitan_sim::material::{Library, Material};
 use innotitan_sim::material::Custom;
 pub use innotitan_sim::spec::Spec;
 use innotitan_sim::spec::{Case, Duration, Limits};
-use innotitan_sim::{Critical, Load, Mesh, Options, Outcome, Problem, Stop};
+use innotitan_sim::{Critical, Load, Mesh, Options, Outcome, Problem, Stop, Sweep, Worst};
 use serde::Serialize;
 use serde_json::json;
 
@@ -73,26 +74,68 @@ pub enum Verdict {
 
 impl Verdict {
     fn new(outcome: &Outcome, limits: &Limits, solid: bool) -> Self {
-        let passes = |safety: f64, deflection: f64| {
-            safety >= limits.safety_factor && limits.max_deflection_mm.is_none_or(|limit| deflection <= limit)
+        let passes = |safety: f64, deflection: f64, buckling: Option<f64>| {
+            safety >= limits.safety_factor
+                && limits.max_deflection_mm.is_none_or(|limit| deflection <= limit)
+                && buckling.is_none_or(|times| times >= limits.buckling_factor)
         };
-        if !passes(outcome.safety_factor, outcome.deflection_mm) {
+        if !passes(outcome.safety_factor, outcome.deflection_mm, outcome.buckling_factor) {
             return Self::Fail;
         }
         // 粗细网格差多少，就当结果可能差多少，往坏处算仍要合格。
-        let careful =
-            passes(outcome.safety_factor * (1.0 - outcome.safety_change), outcome.deflection_mm * (1.0 + outcome.deflection_change));
+        let careful = passes(
+            outcome.safety_factor * (1.0 - outcome.safety_change),
+            outcome.deflection_mm * (1.0 + outcome.deflection_change),
+            outcome.buckling_factor.map(|times| times * (1.0 - outcome.buckling_change)),
+        );
         if careful && solid { Self::Pass } else { Self::Unsure }
+    }
+}
+
+/// 一个工况算完的结果。力会变时，各项指标最差的可能不是同一时刻。
+struct Done<'a> {
+    case: &'a Case,
+    sweep: Sweep,
+    verdict: Verdict,
+}
+
+impl Done<'_> {
+    fn by(&self, value: impl Fn(&Outcome) -> f64) -> &Worst {
+        self.sweep.worst.iter().min_by(|a, b| value(&a.outcome).total_cmp(&value(&b.outcome))).expect("至少算过一次")
+    }
+
+    fn weakest(&self) -> &Worst {
+        self.by(|o| o.safety_factor)
+    }
+
+    fn most_bent(&self) -> &Worst {
+        self.by(|o| -o.deflection_mm)
+    }
+
+    fn first_to_buckle(&self) -> &Worst {
+        self.by(|o| o.buckling_factor.unwrap_or(f64::INFINITY))
+    }
+
+    fn closest_to_tipping(&self) -> &Worst {
+        self.by(|o| o.tip_margin_mm.unwrap_or(f64::INFINITY))
+    }
+
+    /// 离各项要求最近的有多近，小于 1 就是不合格。
+    fn margin(&self, limits: &Limits) -> f64 {
+        let bent = self.most_bent().outcome.deflection_mm;
+        let buckle = self.first_to_buckle().outcome.buckling_factor.map_or(f64::INFINITY, |times| times / limits.buckling_factor);
+        let stiff = limits.max_deflection_mm.map_or(f64::INFINITY, |limit| limit / bent);
+        (self.weakest().outcome.safety_factor / limits.safety_factor).min(buckle).min(stiff)
     }
 }
 
 pub struct Report {
     /// 给用户看的结论。
     pub text: String,
-    /// 安全系数最低的是第几个工况，从 0 数。
+    /// 离要求最近（或超出最多）的是第几个工况，从 0 数。
     pub worst: usize,
-    /// 这个工况的应力图和变形图。其余工况的在结果文件夹里。
-    pub images: [Vec<u8>; 2],
+    /// 这个工况的应力图和变形图；会失稳时还有压弯的形状。其余工况的在结果文件夹里。
+    pub images: Vec<Vec<u8>>,
     /// 所有工况都合格。
     pub passed: bool,
     /// 结果文件夹。
@@ -190,7 +233,7 @@ impl Job {
         let (name, part) = spec.structure();
         let material = self.library.get(part.material.as_deref().unwrap_or_default())?;
         let infill = part.infill.unwrap_or(1.0);
-        let mut done: Vec<(&Case, Outcome, Verdict)> = Vec::new();
+        let mut done: Vec<Done> = Vec::new();
         for case in &spec.cases {
             let loads = spec
                 .loads()
@@ -198,37 +241,52 @@ impl Job {
                 .collect();
             let problem =
                 Problem { mesh: &self.meshes[name], material, print_up: part.print_up.unwrap_or([0.0, 0.0, 1.0]), loads, case };
-            let outcome = innotitan_sim::run(&problem, &Options::default(), &self.stop).map_err(|stop| match stop {
+            let sweep = innotitan_sim::sweep(&problem, &Options::default(), &self.stop).map_err(|stop| match stop {
                 Stop::Cancelled => "已中断".to_string(),
                 Stop::Problem(reason) => format!("工况「{}」没法算：{reason}", case.name),
             })?;
-            let verdict = Verdict::new(&outcome, &spec.limits, infill >= 1.0);
-            done.push((case, outcome, verdict));
+            let verdicts: Vec<Verdict> =
+                sweep.worst.iter().map(|worst| Verdict::new(&worst.outcome, &spec.limits, infill >= 1.0)).collect();
+            let verdict = [Verdict::Fail, Verdict::Unsure].into_iter().find(|v| verdicts.contains(v)).unwrap_or(Verdict::Pass);
+            done.push(Done { case, sweep, verdict });
         }
 
         let mut files: Vec<(String, Vec<u8>)> = Vec::new();
-        let safety = |index: &usize| done[*index].1.safety_factor;
-        let worst = (0..done.len()).min_by(|a, b| safety(a).total_cmp(&safety(b))).unwrap_or(0);
-        let mut images = [Vec::new(), Vec::new()];
-        for (index, (_, outcome, _)) in done.iter().enumerate() {
+        let limits = &spec.limits;
+        let worst = (0..done.len()).min_by(|&a, &b| done[a].margin(limits).total_cmp(&done[b].margin(limits))).unwrap_or(0);
+        let mut images = Vec::new();
+        for (index, ran) in done.iter().enumerate() {
             if self.stop.load(Ordering::Relaxed) {
                 return Err("已中断".into());
             }
-            let pictures = picture::draw(outcome)?;
+            let number = index + 1;
+            let (stress, model) = picture::stress(&ran.weakest().outcome)?;
+            let mut pictures = vec![("stress", stress), ("deformation", picture::deformation(&ran.most_bent().outcome)?)];
+            let buckled = &ran.first_to_buckle().outcome;
+            // 离失稳很远时，形状没什么可看的。
+            if buckled.buckling_factor.is_some_and(|times| times < limits.buckling_factor * 5.0) {
+                pictures.push(("buckling", picture::buckling(buckled)?));
+            }
             if index == worst {
-                images = [pictures.stress.clone(), pictures.deformation.clone()];
+                let show = if buckled.buckling_factor.is_some_and(|times| times < limits.buckling_factor) { 3 } else { 2 };
+                images = pictures.iter().take(show).map(|(_, png)| png.clone()).collect();
             }
-            for (kind, png) in [("stress", pictures.stress), ("deformation", pictures.deformation)] {
-                files.push((format!("{}-{kind}.png", index + 1), png));
+            files.extend(pictures.into_iter().map(|(kind, png)| (format!("{number}-{kind}.png"), png)));
+            if !ran.sweep.steps.is_empty() {
+                let png = chart::draw(&ran.sweep.steps, limits.safety_factor, limits.buckling_factor, limits.max_deflection_mm)?;
+                files.push((format!("{number}-sweep.png"), png));
             }
-            let model = &pictures.colored;
             let mesh = innotitan_export::Mesh { positions: &model.positions, triangles: &model.triangles, colors: &model.colors };
             let glb = export(&mesh, Format::Glb, "stress").map_err(|e| e.to_string())?;
-            files.extend(glb.into_iter().map(|file| (format!("{}-stress.glb", index + 1), file.bytes)));
+            files.extend(glb.into_iter().map(|file| (format!("{number}-stress.glb"), file.bytes)));
         }
         let cases: Vec<_> = done
             .iter()
-            .map(|(case, outcome, verdict)| json!({"name": case.name, "verdict": verdict, "result": outcome}))
+            .map(|Done { case, sweep, verdict }| {
+                let results: Vec<_> =
+                    sweep.worst.iter().map(|w| json!({"moment": w.moment, "extra": w.extra, "result": w.outcome})).collect();
+                json!({"name": case.name, "verdict": verdict, "results": results, "steps": sweep.steps})
+            })
             .collect();
         let record = json!({
             "target": self.target,
@@ -242,51 +300,82 @@ impl Job {
         files.push(("report.md".into(), text.clone().into_bytes()));
         let dir = save(&self.root, &files).map_err(|e| format!("保存仿真结果失败：{e}"))?;
         let shown = dir.strip_prefix(&self.root).unwrap_or(&dir).to_string_lossy().replace('\\', "/");
-        text.push_str(&format!("\n结果保存在 {shown}/：应力和变形图、彩色模型（.glb）、result.json"));
-        Ok(Report { text, worst, images, passed: done.iter().all(|(.., verdict)| *verdict == Verdict::Pass), dir })
+        text.push_str(&format!("\n结果保存在 {shown}/：各种彩图、彩色模型（.glb）、result.json"));
+        Ok(Report { text, worst, images, passed: done.iter().all(|ran| ran.verdict == Verdict::Pass), dir })
     }
 
-    fn describe(&self, done: &[(&Case, Outcome, Verdict)], material: &Material, infill: f64) -> String {
+    fn describe(&self, done: &[Done], material: &Material, infill: f64) -> String {
         let limits = &self.spec.limits;
         let (name, part) = self.spec.structure();
-        let mass = done.first().map_or(0.0, |(_, outcome, _)| outcome.part_mass_kg) * 1000.0;
+        let mass = done.first().map_or(0.0, |ran| ran.weakest().outcome.part_mass_kg) * 1000.0;
         let mut lines = vec![format!("静力仿真：{}", self.target)];
         lines.push(format!("受力零件 {name}：{}，实心约 {} g", material.name, number(mass)));
         for (name, part) in self.spec.loads() {
             lines.push(format!("重物 {name}：{} kg", part.mass_kg.unwrap_or_default()));
         }
-        for (index, (case, outcome, verdict)) in done.iter().enumerate() {
+        for (index, ran) in done.iter().enumerate() {
+            let Done { case, sweep, verdict } = ran;
             let conclusion = match verdict {
                 Verdict::Pass => "✅ 合格",
                 Verdict::Fail => "不合格",
                 Verdict::Unsure => "⚠️ 不能确定",
             };
             lines.push(format!("\n工况 {}「{}」：{conclusion}", index + 1, case.name));
+            // 力会变时，每一项后面注明是什么时刻。
+            let same = sweep.worst.len() == 1;
+            let when = |worst: &Worst| match worst.moment {
+                Some(_) if !same => format!("\n    {}", innotitan_sim::describe(&worst.extra, &case.extra)),
+                _ => String::new(),
+            };
+            if !sweep.steps.is_empty() {
+                lines.push(format!("  力会变：粗算了 {} 种位置和大小，以下是仔细算过的最危险的时刻", sweep.steps.len()));
+                if same {
+                    lines.push(format!("  都是在 {}", innotitan_sim::describe(&sweep.worst[0].extra, &case.extra)));
+                }
+                if sweep.skipped > 0 {
+                    lines.push(format!("  注意：有 {} 种的位置上没有零件表面，跳过了", sweep.skipped));
+                }
+            }
+            let weakest = ran.weakest();
+            let outcome = &weakest.outcome;
             let how = match (outcome.critical, case.duration) {
                 (Critical::Yield, Duration::Long) => "材料长期受力后屈服",
                 (Critical::Yield, Duration::Short) => "材料屈服",
                 (Critical::Layers, _) => "打印的层与层被拉开",
             };
-            lines.push(format!(
-                "  安全系数 {}（要求至少 {}），最先出问题的方式是{how}",
-                if outcome.safety_factor >= 100.0 { "100 以上".into() } else { number(outcome.safety_factor) },
-                limits.safety_factor
-            ));
+            lines.push(format!("  安全系数 {}（要求至少 {}），最弱处{how}{}", times(outcome.safety_factor), limits.safety_factor, when(weakest)));
             lines.push(format!("  最弱处在 {}，等效应力 {} MPa", place(outcome.weakest_at), number(outcome.stress_mpa)));
+            let buckled = ran.first_to_buckle();
+            lines.push(match buckled.outcome.buckling_factor {
+                Some(factor) => format!("  失稳：力放大到 {}会压弯（要求至少 {} 倍）{}", if factor >= 100.0 { "100 倍以上才".into() } else { number(factor) + " 倍" }, limits.buckling_factor, when(buckled)),
+                None => "  失稳：没有会压弯的地方".into(),
+            });
+            let bent = ran.most_bent();
             let limit = limits.max_deflection_mm.map_or(String::new(), |limit| format!("（要求不超过 {limit} mm）"));
-            lines.push(format!("  最大变形 {} mm{limit}，在 {}", number(outcome.deflection_mm), place(outcome.deflection_at)));
-            if let Some(margin) = outcome.tip_margin_mm {
-                lines.push(format!("  放得稳：合力落点离支撑边缘还有 {} mm", number(margin)));
-            }
             lines.push(format!(
-                "  网格 {} 万格，每格 {} mm；换粗一些的网格，变形差 {:.0}%，安全系数差 {:.0}%{}",
+                "  最大变形 {} mm{limit}，在 {}{}",
+                number(bent.outcome.deflection_mm),
+                place(bent.outcome.deflection_at),
+                when(bent)
+            ));
+            let tipping = ran.closest_to_tipping();
+            if let Some(margin) = tipping.outcome.tip_margin_mm {
+                lines.push(format!("  放得稳：合力落点离支撑边缘还有 {} mm{}", number(margin), when(tipping)));
+            }
+            let widest = |change: fn(&Outcome) -> f64| sweep.worst.iter().map(|w| change(&w.outcome)).fold(0.0, f64::max) * 100.0;
+            lines.push(format!(
+                "  网格 {} 万格，每格 {} mm；换粗一些的网格，变形差 {:.0}%，安全系数差 {:.0}%，失稳倍数差 {:.0}%{}",
                 number(outcome.cells as f64 / 1e4),
                 number(outcome.cell_mm),
-                outcome.deflection_change * 100.0,
-                outcome.safety_change * 100.0,
-                if outcome.stable() { "" } else { "，数值还不稳，只看大概" }
+                widest(|o| o.deflection_change),
+                widest(|o| o.safety_change),
+                widest(|o| o.buckling_change),
+                if sweep.worst.iter().all(|w| w.outcome.stable()) { "" } else { "，数值还不稳，只看大概" }
             ));
-            lines.extend(outcome.warnings.iter().map(|warning| format!("  注意：{warning}")));
+            let mut warnings: Vec<&String> = sweep.worst.iter().flat_map(|w| &w.outcome.warnings).collect();
+            warnings.sort();
+            warnings.dedup();
+            lines.extend(warnings.into_iter().map(|warning| format!("  注意：{warning}")));
         }
         lines.push(String::new());
         lines.extend(self.notes.iter().map(|note| format!("注意：{note}")));
@@ -298,8 +387,8 @@ impl Job {
             let up = part.print_up.unwrap_or([0.0, 0.0, 1.0]);
             assumptions.push(format!("打印时朝上的方向是 [{}]", up.map(number).join(", ")));
         }
-        if material.long_term_factor < 1.0 && done.iter().any(|(case, ..)| case.duration == Duration::Long) {
-            assumptions.push(format!("长期受力的强度按 {} 倍算", material.long_term_factor));
+        if material.long_term_factor < 1.0 && done.iter().any(|ran| ran.case.duration == Duration::Long) {
+            assumptions.push(format!("长期受力的强度和抗失稳能力按 {} 倍算", material.long_term_factor));
         }
         assumptions.push("紧挨支撑的一圈应力不计".into());
         lines.push(format!("前提：{}", assumptions.join("；")));
@@ -310,6 +399,11 @@ impl Job {
         lines.push("这是设计参考，不能代替实物测试或安全认证".into());
         lines.join("\n")
     }
+}
+
+/// 倍数，大得没有意义时不写具体数字。
+fn times(value: f64) -> String {
+    if value >= 100.0 { "100 以上".into() } else { number(value) }
 }
 
 /// 三位有效数字。
@@ -396,11 +490,30 @@ translate([200, 0, 0]) sphere(30); // 别的东西不算进来";
         let record: serde_json::Value = serde_json::from_slice(&std::fs::read(report.dir.join("result.json")).unwrap()).unwrap();
         // 60×40×20 挖掉 44×40×14，球没有算进来。
         let volume = 60.0 * 40.0 * 20.0 - 44.0 * 40.0 * 14.0;
-        let mass = record["cases"][0]["result"]["part_mass_kg"].as_f64().unwrap();
+        let mass = record["cases"][0]["results"][0]["result"]["part_mass_kg"].as_f64().unwrap();
         assert!((mass - volume * 1.27e-6).abs() < 1e-9, "{mass}");
         assert_eq!(record["material"]["values"]["modulus_mpa"], 1500.0);
         // 源文件没有被改动。
         assert_eq!(project.read_file("main.scad").unwrap(), STAND);
+    }
+
+    #[tokio::test]
+    async fn moving_forces_and_buckling_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = r#"{"parts": {"post": {"module": "translate([0, 0, 0]) cube([6, 6, 140]);", "material": "pla"}},
+            "cases": [{"name": "压柱顶", "duration": "short", "gravity": false, "support": {"face": "bottom", "kind": "fixed"},
+                       "extra": [{"on": "post", "at": "top", "force_n": [0, 0, -5], "force_to_n": [0, 0, -40]}]}]}"#;
+        let project = project(dir.path(), Some(spec));
+        let report = run(&Renderer::system(Engine::Builtin, None), &project, "main.scad", None).await.unwrap();
+        println!("{}", report.text);
+        // 欧拉公式：π² · 2300 · 6⁴/12 / (4 · 140²) ≈ 31.3 N。材料本身还远没有到强度。
+        assert!(!report.passed && report.images.len() == 3);
+        for text in ["粗算了 5 种", "失稳：力放大到 0.7", "post 上 top 侧的力为 [0, 0, -40] N 时"] {
+            assert!(report.text.contains(text), "缺少 {text}");
+        }
+        for name in ["1-buckling.png", "1-sweep.png"] {
+            assert!(report.dir.join(name).is_file(), "缺少 {name}");
+        }
     }
 
     #[tokio::test]
