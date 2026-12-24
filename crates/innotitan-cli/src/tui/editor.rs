@@ -16,8 +16,10 @@ pub struct Editor {
     history: Vec<String>,
     /// 正在看第几条历史，以及开始翻之前的草稿。
     browsing: Option<(usize, String)>,
-    /// 折叠过的粘贴：（占位符，原文）。翻历史还会用到，所以一直留着。
+    /// 折叠过的粘贴：（占位符，原文）。翻历史还会用到，所以一直留着。图片的占位符原文就是它自己。
     folded: Vec<(String, String)>,
+    /// 折叠过几段文字，用来编号。
+    pastes: usize,
 }
 
 /// 换行统一成 `\n`，去掉其他控制字符。
@@ -83,9 +85,16 @@ impl Editor {
             return text;
         }
         let size = if lines > 1 { format!("{lines} 行") } else { format!("{chars} 字") };
-        let mark = format!("[粘贴 #{}，{size}]", self.folded.len() + 1);
+        self.pastes += 1;
+        let mark = format!("[粘贴 #{}，{size}]", self.pastes);
         self.folded.push((mark.clone(), text));
         mark
+    }
+
+    /// 在光标处插入一个占位符，和折叠的粘贴一样是一个整体，发送时原样保留。
+    pub fn insert_mark(&mut self, mark: &str) {
+        self.folded.push((mark.to_string(), mark.to_string()));
+        self.insert(mark);
     }
 
     /// 把占位符换回原文。
@@ -344,6 +353,19 @@ mod tests {
         let tricky = format!("[粘贴 #1，20 行]{}", "\n".repeat(20)) + "x";
         let mark = editor.fold(&tricky);
         assert_eq!(editor.unfold(&mark), tricky);
+    }
+
+    #[test]
+    fn marks_are_one_unit_and_stay_as_they_are() {
+        let mut editor = Editor::default();
+        editor.insert("照");
+        editor.insert_mark("[image#1]");
+        editor.insert("做");
+        assert_eq!(editor.unfold(editor.text()), "照[image#1]做");
+        assert_eq!(editor.fold(&"字".repeat(801)), "[粘贴 #1，801 字]");
+        editor.left();
+        editor.backspace();
+        assert_eq!(editor.text(), "照做");
     }
 
     #[test]

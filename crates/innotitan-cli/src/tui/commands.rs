@@ -59,7 +59,7 @@ pub fn help() -> Vec<Line> {
     let keys = [
         ("Enter", "发送；一轮进行中时排队"),
         ("Ctrl+J", "换行（Shift+Enter、Alt+Enter 或行尾 \\ 再回车也行）"),
-        ("Ctrl+V", "粘贴剪贴板里的图片（Windows 用 Alt+V）；长文字粘贴后会折叠显示"),
+        ("Ctrl+V", "粘贴剪贴板里的图片（Windows 用 Alt+V），显示成 [image#1]，删掉它就不发；Cmd+V 看终端是否支持"),
         ("←", "回答提问时回上一题修改"),
         ("Esc", "中断这一轮"),
         ("↑ ↓", "翻以前说过的话"),
