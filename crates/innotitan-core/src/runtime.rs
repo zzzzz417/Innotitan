@@ -3,12 +3,13 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use innotitan_protocol::Event;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::{Agent, AgentConfig, RetryPolicy, Thread, TurnOutcome, new_id};
-use crate::history::ContextBudget;
+use crate::history::{ContextBudget, TurnStatus};
 use crate::project::Project;
 use crate::render::Renderer;
 use crate::anthropic::Direct;
@@ -130,7 +131,7 @@ impl Runtime {
             // 没指定时沿用项目默认值，不用单独记。
             saved_render_target = agent.toolbox.project.render_target().map(str::to_string);
         }
-        Ok(ManagedThread { agent, project_root, saved: false, saved_epoch: None, saved_render_target })
+        Ok(ManagedThread { agent, project_root, saved: false, saved_epoch: None, saved_render_target, titled: false })
     }
 
     /// 恢复对话：`query` 是完整 ID、唯一前缀或 `last`（`project` 下最近的对话）。
@@ -144,7 +145,7 @@ impl Runtime {
         let project = project.map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()));
         let thread_id = self.store.resolve(query, project.as_deref())?;
         let stored = self.store.load(&thread_id)?;
-        let StoredThread { thread_id, project_root, epoch, model: stored_model, render_target, turns, .. } = stored;
+        let StoredThread { thread_id, project_root, epoch, model: stored_model, render_target, title, turns, .. } = stored;
         // 以前版本记的是 `tier-low` 这样的档位，当作没选过。
         let previous = stored_model.as_deref().filter(|m| !m.starts_with("tier-"));
         let chosen = self.pick(model.or(previous)).await;
@@ -157,7 +158,7 @@ impl Runtime {
             let _ = agent.toolbox.project.use_render_target(target);
         }
         let saved_render_target = agent.toolbox.project.render_target().map(str::to_string);
-        Ok(ManagedThread { agent, project_root, saved: true, saved_epoch: epoch, saved_render_target })
+        Ok(ManagedThread { agent, project_root, saved: true, saved_epoch: epoch, saved_render_target, titled: title.is_some() })
     }
 }
 
@@ -171,7 +172,14 @@ pub struct ManagedThread {
     saved_epoch: Option<String>,
     /// 会话文件里（或项目默认值里）已有的渲染目标。
     saved_render_target: Option<String>,
+    /// 有标题了，或者用户自己管，不用再起。
+    pub titled: bool,
 }
+
+/// 前几轮都没起出标题（比如网关不支持）就算了。
+const TITLE_TURNS: usize = 3;
+/// 这一轮比起标题还快时，最多等这么久。
+const TITLE_WAIT: Duration = Duration::from_secs(5);
 
 impl ManagedThread {
     pub fn id(&self) -> &str {
@@ -188,9 +196,43 @@ impl ManagedThread {
         cancel: &CancellationToken,
         emit: &mut (dyn FnMut(Event) + Send),
     ) -> (TurnOutcome, Option<String>) {
+        // 标题和这一轮同时进行，一般不会让用户多等。
+        let naming = (!self.titled && self.agent.thread.turns.len() < TITLE_TURNS)
+            .then(|| tokio::spawn(self.suggest_title(Some(text))));
         let outcome = self.agent.run_turn_with_id(turn_id, text, images, cancel, emit).await;
-        let warning = self.persist(store, &outcome).err().map(|e| format!("保存会话失败：{e}"));
+        let mut warning = self.persist(store, &outcome).err().map(|e| format!("保存会话失败：{e}"));
+        if let Some(mut naming) = naming {
+            let title = if warning.is_none() && outcome.status == TurnStatus::Completed {
+                tokio::select! {
+                    title = tokio::time::timeout(TITLE_WAIT, &mut naming) => title.ok().and_then(Result::ok).flatten(),
+                    _ = cancel.cancelled() => None,
+                }
+            } else {
+                None
+            };
+            naming.abort();
+            if let Some(title) = title {
+                match self.set_title(store, &title) {
+                    Ok(()) => emit(Event::TitleChanged { title }),
+                    Err(error) => warning = Some(format!("保存标题失败：{error}")),
+                }
+            }
+        }
         (outcome, warning)
+    }
+
+    /// 让模型按用户说过的话（加上还没进历史的 `next`）起标题。
+    pub fn suggest_title(&self, next: Option<&str>) -> impl Future<Output = Option<String>> + Send + use<> {
+        let said = self.agent.thread.turns.iter().map(|turn| turn.user_text.as_str()).chain(next);
+        let said = said.collect::<Vec<_>>().join("\n\n");
+        crate::title::suggest(self.agent.client().clone(), said)
+    }
+
+    /// 改标题；至少说过一轮话才有会话文件。
+    pub fn set_title(&mut self, store: &SessionStore, title: &str) -> Result<(), SessionError> {
+        store.append_title(self.id(), title)?;
+        self.titled = true;
+        Ok(())
     }
 
     fn persist(&mut self, store: &SessionStore, outcome: &TurnOutcome) -> Result<(), SessionError> {

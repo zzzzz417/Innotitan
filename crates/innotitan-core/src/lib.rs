@@ -22,6 +22,7 @@ pub mod runtime;
 pub mod session;
 pub mod sim;
 pub mod sse;
+pub mod title;
 pub mod tools;
 
 pub const VERSION: &str = match option_env!("INNOTITAN_VERSION") {

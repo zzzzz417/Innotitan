@@ -638,6 +638,7 @@ impl App {
             Event::TurnCompleted { usage, duration_ms, steps, .. } => {
                 self.note(&blocks::summary(steps.len(), duration_ms, &usage));
             }
+            Event::TitleChanged { title } => self.note(&format!("标题：{title}，用 /title 可以改")),
             Event::TurnFailed { message, .. } => {
                 self.streaming.clear();
                 self.error(&message);
@@ -828,6 +829,7 @@ impl App {
             _ if name.eq_ignore_ascii_case("paramsWithoutShot") => self.open_params(argument, false),
             "render" => self.start_job("渲染中", None),
             "sim" => self.simulate(),
+            "title" => self.set_title(argument),
             "shot" => match commands::camera(argument) {
                 Ok(shot) => self.start_job("截图中", Some(shot)),
                 Err(message) => self.error(&message),
@@ -847,6 +849,27 @@ impl App {
         };
         let (runtime, root, busy) = (self.runtime.clone(), self.project_root.clone(), self.busy());
         self.spawn_job("导出中", async move { commands::export(&runtime, &root, &target, format, busy).await });
+    }
+
+    /// 没带参数就让模型按整段对话重新起。
+    fn set_title(&mut self, argument: &str) {
+        let Some(thread) = self.thread.as_mut().filter(|_| self.has_turns) else {
+            return self.error("还没说过话，说完第一句才有标题");
+        };
+        if argument.is_empty() {
+            thread.titled = true;
+            let (runtime, id, title) = (self.runtime.clone(), self.thread_id.clone(), thread.suggest_title(None));
+            return self.spawn_job("起标题中", async move {
+                let title = title.await.ok_or("模型没有起出标题，可以自己写：/title 新标题")?;
+                runtime.store().append_title(&id, &title).map_err(|e| e.to_string())?;
+                Ok(format!("标题：{title}"))
+            });
+        }
+        let Some(title) = innotitan_core::title::clean(argument) else { return self.error("用法：/title 新标题") };
+        match thread.set_title(self.runtime.store(), &title) {
+            Ok(()) => self.note(&format!("标题：{title}")),
+            Err(error) => self.error(&error.to_string()),
+        }
     }
 
     fn simulate(&mut self) {

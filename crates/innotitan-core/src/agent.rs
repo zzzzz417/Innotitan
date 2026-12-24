@@ -300,6 +300,10 @@ impl Agent {
         self.client.model()
     }
 
+    pub fn client(&self) -> &ModelClient {
+        &self.client
+    }
+
     /// 本轮能不能带这些图；`supports_images` 是这一轮要用的模型能不能看图。
     pub fn check_images(supports_images: bool, images: &[ReferenceImage]) -> Result<(), String> {
         if !images.is_empty() && !supports_images {

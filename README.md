@@ -64,7 +64,8 @@ innotitan app-server                               # JSON-RPC 服务，供桌面
 滚轮被界面接管，要选中文字复制时按住 Option（iTerm2）、Fn（macOS 自带终端）或 Shift（多数其他终端）再拖动。改代码时显示增删的行，模型提问时用方向键或数字选，
 ← 回上一题修改；一次问几道题时，提交前会先列出回答供核对。
 
-- **命令**：`/model` 换模型，`/new` 新对话，`/resume` 接着以前的会话，`/image` 附参考图（也可以把图片拖进来），
+- **命令**：`/model` 换模型，`/new` 新对话，`/resume` 接着以前的会话，
+  `/title` 重新起标题（`/title 新标题` 自己改；第一轮时模型会自动起一个，起不出来就用第一句话的开头），`/image` 附参考图（也可以把图片拖进来），
   `/params` 调模型的尺寸、选项和开关（同桌面端的参数面板，`/params width=80` 直接改；
   编译通过才写进文件，写完截图并打开），`/paramsWithoutShot` 同上但不截图，
   `/render` 看诊断和尺寸，`/shot [front | 方位角 仰角]` 截图并打开，
@@ -114,7 +115,7 @@ innotitan app-server                               # JSON-RPC 服务，供桌面
 标准输入输出上的 JSON-RPC 2.0，每行一条消息。先 `initialize`，然后 `thread/start {projectRoot}` 或
 `thread/resume {threadId}`，再 `turn/start {threadId, text}`：响应里是 `turnId`，随后按顺序推送
 `turn/started`、`item/started`、`item/delta`、`item/completed`……直到 `turn/completed`、`turn/failed`
-或 `turn/interrupted`，每条通知的参数都带 `threadId`。完整方法表见
+或 `turn/interrupted`，每条通知的参数都带 `threadId`。模型给新对话起好标题时另有 `thread/titleChanged {title}`。完整方法表见
 [crates/innotitan-protocol/src/rpc.rs](crates/innotitan-protocol/src/rpc.rs)，TS 类型见 `bindings/index.ts`
 （`cargo test -p innotitan-protocol` 重新生成）。
 

@@ -530,6 +530,24 @@ impl ModelClient {
         self.direct.supports_images(&self.model)
     }
 
+    /// 发一个不用流的小请求，返回整个响应。
+    pub(crate) async fn post(&self, body: &Value) -> Result<Value, ModelError> {
+        let unreachable = |e: reqwest::Error| ModelError::new(ErrorClass::Other, None, e.without_url().to_string());
+        let builder = self
+            .http
+            .post(self.direct.url())
+            .header("anthropic-version", crate::anthropic::API_VERSION)
+            .json(body);
+        let response = self.direct.authorize(builder).send().await.map_err(unreachable)?;
+        let status = response.status().as_u16();
+        let text = response.text().await.map_err(unreachable)?;
+        if !(200..300).contains(&status) {
+            return Err(classify_http_error(status, &text));
+        }
+        serde_json::from_str(&text)
+            .map_err(|_| ModelError::new(ErrorClass::Other, None, "unreadable response from the model service"))
+    }
+
     /// 发一步请求并读完整个流。`on_delta` 收到流式增量；`cancel` 被触发时立即返回取消错误。
     pub async fn stream_step(
         &self,

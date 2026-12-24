@@ -88,6 +88,17 @@ pub async fn start_model(replies: Vec<Reply>) -> (String, Arc<Mutex<Vec<Recorded
                     let _ = socket.shutdown().await;
                     return;
                 }
+                // 起标题的请求和对话同时进行，先后不定，也不算在脚本里。
+                if body["system"].as_str().is_some_and(|system| system.starts_with("You name conversations")) {
+                    let body = r#"{"content":[{"type":"text","text":"假标题"}]}"#;
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                    let _ = socket.shutdown().await;
+                    return;
+                }
                 log.lock().unwrap().push(Recorded { path, headers, body });
 
                 let mut reply = replies.lock().unwrap().next().expect("假模型服务的脚本用完了");

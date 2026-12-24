@@ -5,6 +5,7 @@
 //! - `epoch`：用哪个模型。新对话的第一次和每次换模型各写一条。
 //! - `turn`：一轮结束时写入完整的 [`TurnRecord`]。
 //! - `renderTarget`：这段对话的渲染目标（客户端指定或工具改过时写一条，以最后一条为准）。
+//! - `title`：对话标题，模型起的或用户改的，以最后一条为准。
 //!
 //! 旧版会话文件里的路由记录不再使用，读取时跳过。
 
@@ -34,6 +35,7 @@ pub enum Record {
     /// 对话自己的渲染目标：同一个项目目录里有多个入口文件时，各对话改各自的那个。
     #[serde(rename_all = "camelCase")]
     RenderTarget { path: String },
+    Title { title: String },
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +48,8 @@ pub struct StoredThread {
     pub model: Option<String>,
     /// 最近记下的渲染目标；没记过时用项目的默认目标。
     pub render_target: Option<String>,
+    /// 起过或改过的标题；没有时用第一句话的开头。
+    pub title: Option<String>,
     pub turns: Vec<TurnRecord>,
 }
 
@@ -62,7 +66,7 @@ pub struct ThreadSummary {
     pub render_target: Option<String>,
 }
 
-/// 对话标题：第一轮用户原文的开头，同 Web 端 `getConversationTitle` 只取用户可见文字。
+/// 还没有标题时用的：第一轮用户原文的开头，同 Web 端 `getConversationTitle` 只取用户可见文字。
 pub fn title_of(turns: &[TurnRecord]) -> String {
     let text = turns.first().map(|t| t.user_text.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
     if text.chars().count() <= TITLE_CHARS {
@@ -144,6 +148,10 @@ impl SessionStore {
         self.append(thread_id, &Record::RenderTarget { path: path.into() })
     }
 
+    pub fn append_title(&self, thread_id: &str, title: &str) -> Result<(), SessionError> {
+        self.append(thread_id, &Record::Title { title: title.into() })
+    }
+
     /// 删除会话文件；本来就没有时返回 false。
     pub fn delete(&self, thread_id: &str) -> Result<bool, SessionError> {
         let path = self.path(thread_id);
@@ -170,6 +178,7 @@ impl SessionStore {
             epoch: None,
             model: None,
             render_target: None,
+            title: None,
             turns: Vec::new(),
         };
         for line in std::io::BufReader::new(file).lines() {
@@ -190,6 +199,7 @@ impl SessionStore {
                 }
                 Record::Turn(turn) => thread.turns.push(*turn),
                 Record::RenderTarget { path } => thread.render_target = Some(path),
+                Record::Title { title } => thread.title = Some(title),
             }
         }
         Ok(thread)
@@ -218,7 +228,7 @@ impl SessionStore {
                     return None;
                 }
                 Some(ThreadSummary {
-                    title: title_of(&thread.turns),
+                    title: thread.title.unwrap_or_else(|| title_of(&thread.turns)),
                     turn_count: thread.turns.len(),
                     last_status: thread.turns.last().map(|t| t.status),
                     render_target: thread.render_target,
@@ -308,6 +318,9 @@ mod tests {
         assert_eq!(mine.len(), 1);
         assert_eq!(mine[0].title, "做一个 底板");
         assert_eq!(mine[0].turn_count, 1);
+        store.append_title("aaa-111", "底板").unwrap();
+        store.append_title("aaa-111", "安装底板").unwrap();
+        assert_eq!(store.list(Some(&project))[0].title, "安装底板");
 
         assert_eq!(store.resolve("aaa", None).unwrap(), "aaa-111");
         assert_eq!(store.resolve("last", Some(&project)).unwrap(), "aaa-111");

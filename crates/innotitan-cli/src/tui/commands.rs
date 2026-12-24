@@ -15,10 +15,11 @@ use super::params::Change;
 use super::text::{Line, bold, dim, plain, text_width};
 
 /// (名字, 必填参数, 说明)
-const COMMANDS: [(&str, &str, &str); 14] = [
+const COMMANDS: [(&str, &str, &str); 15] = [
     ("model", "", "换模型；/model <ID> 可以用列表之外的"),
     ("new", "", "开一段新对话"),
     ("resume", "", "接着以前的会话"),
+    ("title", "", "按整段对话重新起标题；/title 新标题 自己改"),
     ("image", "<路径>", "附一张参考图，也可以直接把图片拖进来"),
     ("params", "", "调尺寸、选项和开关，改完截图；/params width=80 直接改"),
     ("paramsWithoutShot", "", "同 /params，改完不截图"),
