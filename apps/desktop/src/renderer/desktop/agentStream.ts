@@ -21,7 +21,7 @@ type StreamArgs = { model: unknown; abortSignal?: AbortSignal };
 type ModelFactory = typeof createModel;
 
 /** 工具结果里有图要在界面上显示的工具（同 apps/ui AiWorkProcess）。 */
-const IMAGE_TOOLS = new Set(['get_preview_screenshot', 'get_orthographic_views', 'get_section_view']);
+const IMAGE_TOOLS = new Set(['get_preview_screenshot', 'get_orthographic_views', 'get_section_view', 'simulate']);
 const MAX_IMAGES = 4;
 /** 改文件的工具：成功时内核回 `✅ …` 文本，编辑通过编译、渲染完时后面附着几何报告。 */
 const MUTATING_TOOLS = new Set(['apply_edit', 'replace_file', 'create_file']);
