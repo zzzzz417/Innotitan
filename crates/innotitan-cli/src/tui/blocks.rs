@@ -94,6 +94,8 @@ pub fn tool_label(name: &str, arguments: &str) -> String {
         "simulate" => "仿真",
         "list_materials" => "查材料",
         "update_design_state" => "记录设计",
+        "plan_parts" => "定零件计划",
+        "build_part" => "做零件",
         "set_acceptance" => "定验收数字",
         "final_check" => "收尾验收",
         "review_details" => "审查细节",
@@ -106,7 +108,7 @@ pub fn tool_label(name: &str, arguments: &str) -> String {
     };
     let value: Value = serde_json::from_str(arguments).unwrap_or_default();
     let detail =
-        ["file_path", "path", "unit", "query", "view", "axis"].iter().find_map(|key| value[*key].as_str());
+        ["file_path", "path", "name", "unit", "query", "view", "axis"].iter().find_map(|key| value[*key].as_str());
     match detail {
         Some(detail) => format!("{title} {}", truncate(detail, 80)),
         None => title.to_string(),
