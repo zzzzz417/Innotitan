@@ -96,12 +96,17 @@ innotitan app-server                               # JSON-RPC 服务，供桌面
 - `get_preview_screenshot`、`get_orthographic_views`、`get_section_view`：3D 由内置的软件渲染器出 PNG（不需要窗口和显卡），2D 由 OpenSCAD 导出，
   尺寸、视角和拼图版式同 Web 端。`auth.json` 里 `images` 设为 `false` 时不提供。
 - `update_design_state`：结构化设计状态，每轮放进 `<turn_context>`，历史被压缩后关键事实还在。
+- `plan_parts` / `build_part`：多零件的新模型一件一件做。`plan_parts` 先定共用参数，和每个零件的外形、特征、和谁怎么连、
+  打印姿态、装配位置，内核把表达式算成数字，名字拼错或有零件悬空就拒绝；`build_part` 一次写一件，内核单独渲染它，
+  查是不是一个封闭的实体、尺寸和计划对不对、和已经做好的零件有没有重叠或没挨上，并返回四个角度的近照。
+  装配和拆件两个分支由内核按计划生成。新项目不能用 `replace_file` 一次写完多零件模型；零件没做完或没过检查，收尾验收不放行。
+  步数和工具次数按零件数放宽。源码都在渲染目标一个文件里，计划存在项目的 `.innotitan/part-plans.json`，以后的对话接着用。
 - `set_acceptance`：模型动手前声明外形尺寸、件数、是否落在 Z=0。改过模型的一轮收尾时，内核渲染一遍做验收：
   能编译、封闭、件数对（没声明按 1 件）、落地、尺寸相符，多零件模型看拆件模式是否合格；这一轮写过建模规格的，
   里面没通过的需求也算。没过就退回给模型修，最多两次，还不行就要求它如实告诉用户，客户端会看到一条失败的 `final_check`。
   这一轮之前就有的问题不拦，2D 图形不检查。新做的较复杂模型没有声明也会退回。壁厚小于 1.2 mm 只在编辑结果里提醒（抽样）。
 - `review_details`：独立审稿，能看图、又没有参考图时提供。另发一个请求，只带用户的要求、设计状态、四视图和放大的局部，
-  挑出最多 6 处粗糙的地方。重写过文件的一轮、模型又比较复杂时，内核保证收尾前审过；要改的改完再审一次，一轮最多两次。
+  挑出最多 6 处粗糙的地方。重写过文件的一轮、模型又比较复杂时，内核保证收尾前审过；要改的改完再审，一轮最多三次。逐件做的模型，每个零件也单独拍给它看。
 - `ask_user`：一轮中途向用户提问。`exec` 在终端里直接问（标准输入和标准错误都是终端、
   提示词不是从标准输入读的、没加 `--json` 时）；app-server 见下文。
 - `inspect_geometry` 的 `model_mode`：多零件模型（`// @studio {"role":"model_mode"}` 下拉）临时切到
@@ -263,6 +268,7 @@ Clipper2。目标是结果和诊断文字都与 OpenSCAD 2026.10.11 一致，`te
 | `core/tools/vision.rs` | 截图、三视图拼图、剖面 | `aiService.ts`、`studioTooling.ts` |
 | `core/tools/design_state.rs` | 设计状态的校验、修补和注入 | `aiDesignState.ts` |
 | `core/tools/ask_user.rs` | 提问的校验、回答结果；宿主实现 `UserPrompter` | `aiAskUser.ts` |
+| `core/tools/part_plan.rs` | 零件计划、逐件检查、生成装配 | 无（Web 端没有） |
 | `core/tools/multipart.rs` | 多零件约定、装配/拆件模式切换、拆件检查 | `multipartModeling.ts` |
 | `core/tools/modeling.rs`、`core/modeling/` | 规格台账、模板、零件解析/隔离/量测、验收报告 | `services/modeling/` |
 | `core/tools/reference.rs` | 参考图分析和对比的独立请求、结构化输出修复 | `aiVisualReference.ts`、`structuredOutputRecovery.ts` |
