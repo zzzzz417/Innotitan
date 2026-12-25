@@ -53,12 +53,15 @@ async fn multipart_and_specification_tools_with_builtin_engine() {
 async fn multipart_and_specification_tools(engine: Arc<dyn RenderEngine>) {
     let dir = tempfile::tempdir().unwrap();
     let project = Project::open(dir.path().join("project")).unwrap();
+    // 新项目里多零件模型要逐件做，这里测的是改已有的文件。
+    project.write_file("main.scad", "cube(1);\n").unwrap();
     let renderer = Arc::new(Renderer::new(engine));
     let mut toolbox = Toolbox::new(project, renderer);
     toolbox.set_modeling_store(ModelingStore::new(dir.path().join("modeling")));
     toolbox.begin_turn("t1");
     toolbox.set_user_request("底座宽 60 mm，转子直径 30±0.05 mm");
 
+    run(&mut toolbox, "get_project_context", json!({})).await;
     run(&mut toolbox, "replace_file", json!({"new_content": MODEL})).await;
 
     let parts = run(&mut toolbox, "inspect_geometry", json!({"model_mode": "parts"})).await;

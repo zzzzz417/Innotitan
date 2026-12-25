@@ -16,7 +16,8 @@ pub use innotitan_render::{
     View, format_diagnostics, openscad,
 };
 
-const MAX_CACHE_ENTRIES: usize = 32;
+/// 逐件建模时每个零件、每对零件都要单独渲染，收尾还要再用一遍。
+const MAX_CACHE_ENTRIES: usize = 128;
 
 #[derive(Debug, Clone)]
 pub struct RenderResult {

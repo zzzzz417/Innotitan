@@ -116,6 +116,17 @@ impl Project {
         Ok(())
     }
 
+    /// 内核自己的状态文件，放在 `.innotitan/` 下。
+    pub fn read_state(&self, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.root.join(STATE_DIR).join(name)).ok()
+    }
+
+    pub fn write_state(&self, name: &str, text: &str) -> std::io::Result<()> {
+        let dir = self.root.join(STATE_DIR);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join(name), text)
+    }
+
     /// 存一张截图到 `.innotitan/screenshots/<序号>-<名称>.png`，返回相对路径。
     /// 同名称、同内容的已经有了就用原来那张：反复截没变的模型不会越积越多，路径也不变。
     pub fn save_screenshot(&self, label: &str, png: &[u8]) -> std::io::Result<String> {

@@ -11,6 +11,7 @@ pub mod ask_user;
 pub mod design_state;
 pub mod modeling;
 pub mod multipart;
+pub mod part_plan;
 pub mod reference;
 pub mod review;
 pub mod simulate;
@@ -105,6 +106,7 @@ pub fn definitions(caps: ToolCaps) -> Vec<FunctionTool> {
         }
     }
     tools.push(acceptance::definition());
+    tools.extend(part_plan::definitions());
     if caps.detail_review {
         tools.push(review::definition());
     }
@@ -172,7 +174,7 @@ fn project_definitions() -> Vec<FunctionTool> {
         ),
         FunctionTool::new(
             "apply_edit",
-            "Apply a small, localized exact string replacement to an authored OpenSCAD file. Never use this on a blank or untouched default starter project: initialize it once with replace_file containing the complete final model, and for a 3D request do not save a top-level 2D construction stage. Copy a short unique old_string from the latest read_file result; when changing one value or sign, send only that complete changed line rather than its surrounding block. CRLF/LF differences are handled automatically. For broad rewrites, use replace_file after inspecting the source. If the user has an active file (shown as \"User is currently editing: ...\" in get_project_context), use that file_path. Omit file_path to edit the user's currently active file (falls back to the render target if no file is active).",
+            "Apply a small, localized exact string replacement to an authored OpenSCAD file. Never use this on a blank or untouched default starter project: initialize it with replace_file (one part) or plan_parts and build_part (several parts), and for a 3D request do not save a top-level 2D construction stage. Copy a short unique old_string from the latest read_file result; when changing one value or sign, send only that complete changed line rather than its surrounding block. CRLF/LF differences are handled automatically. For broad rewrites, use replace_file after inspecting the source. If the user has an active file (shown as \"User is currently editing: ...\" in get_project_context), use that file_path. Omit file_path to edit the user's currently active file (falls back to the render target if no file is active).",
             json!({
                 "type": "object",
                 "properties": {
@@ -186,7 +188,7 @@ fn project_definitions() -> Vec<FunctionTool> {
         ),
         FunctionTool::new(
             "replace_file",
-            "Replace the complete contents of an existing OpenSCAD file atomically. Use this once to initialize a blank or untouched default starter with the complete final model; for a 3D request, the first saved source must already produce 3D geometry rather than a top-level 2D construction stage. Authored user content must first be inspected completely. Exact source revisions written by tools earlier in this turn can be corrected directly. The replacement is rejected if the file changed after its starter, read, or same-turn tool snapshot. If the user has an active file, use that file_path; omit it to use the active file or render target.",
+            "Replace the complete contents of an existing OpenSCAD file atomically. Use this once to initialize a blank or untouched default starter with a complete single-part model; a new model with several parts goes through plan_parts and build_part instead. For a 3D request, the first saved source must already produce 3D geometry rather than a top-level 2D construction stage. Authored user content must first be inspected completely. Exact source revisions written by tools earlier in this turn can be corrected directly. The replacement is rejected if the file changed after its starter, read, or same-turn tool snapshot. If the user has an active file, use that file_path; omit it to use the active file or render target.",
             json!({
                 "type": "object",
                 "properties": {
@@ -430,6 +432,9 @@ pub struct Toolbox {
     /// 这一轮声明的验收数字，和动手之前的模型。
     acceptance: Option<acceptance::Acceptance>,
     before: acceptance::Before,
+    /// 当前渲染目标的零件计划，和这一轮用没用它。
+    plan: Option<part_plan::Plan>,
+    plan_used: bool,
     home: Option<std::path::PathBuf>,
 }
 
@@ -447,6 +452,8 @@ impl Toolbox {
             simulation_consented: false,
             acceptance: None,
             before: acceptance::Before::default(),
+            plan: None,
+            plan_used: false,
             home: None,
         }
     }
@@ -461,6 +468,7 @@ impl Toolbox {
         self.user_request = None;
         self.simulation_consented = false;
         self.begin_acceptance();
+        self.begin_part_plan();
     }
 
     /// 渲染目标还是起始代码：这一轮多半是从零做模型。
@@ -502,6 +510,8 @@ impl Toolbox {
             },
             simulate::MATERIALS => self.list_materials(),
             acceptance::NAME => self.set_acceptance(&args),
+            part_plan::PLAN => self.plan_parts(&args).await,
+            part_plan::BUILD => self.build_part(&args).await,
             name if vision::NAMES.contains(&name) => self.execute_vision(name, &args).await,
             name if modeling::is_modeling_tool(name) && self.modeling.is_some() => self.execute_modeling(name, &args).await,
             _ => Err(format!("❌ Unknown tool: {name}.")),
@@ -796,7 +806,7 @@ impl Toolbox {
         };
         if is_untouched_starter(&current) {
             return Ok(ToolOutput::fail(
-                "Starter project kept unchanged. Call replace_file once with the complete final model source. For a 3D request, the first saved source must already produce 3D geometry; keep any 2D profiles inside the final extrusion or rotation instead of saving an intermediate 2D model.",
+                "Starter project kept unchanged. Call replace_file once with the complete source of a single-part model, or plan_parts for a model with several parts. For a 3D request, the first saved source must already produce 3D geometry; keep any 2D profiles inside the final extrusion or rotation instead of saving an intermediate 2D model.",
             ));
         }
         let Some(replacement) = resolve_exact_replacement(&current, old, new) else {
@@ -856,6 +866,9 @@ impl Toolbox {
             return Err(format!(
                 "❌ Failed to replace {target}: the file changed after it was read. Call read_file again before retrying so newer user or tool changes are not overwritten."
             ));
+        }
+        if let Some(refusal) = self.whole_file_refusal(&target, &current, new_content) {
+            return Err(refusal);
         }
         let (_, warning_suffix) = self
             .compile_check(&target, new_content, "File replacement rejected because the updated OpenSCAD does not compile.")
