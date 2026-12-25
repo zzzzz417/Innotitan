@@ -105,7 +105,7 @@ fn preset(args: &Value, key: &str) -> Result<Option<PresetView>, String> {
 }
 
 /// 截图面向切面的默认视角，同 Web 端 `defaultSectionView`。
-fn default_section_view(axis: usize, keep_below: bool) -> PresetView {
+pub(super) fn default_section_view(axis: usize, keep_below: bool) -> PresetView {
     match (axis, keep_below) {
         (0, true) => PresetView::Right,
         (0, false) => PresetView::Left,
