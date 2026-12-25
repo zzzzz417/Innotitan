@@ -243,7 +243,7 @@ impl Default for Acceptance {
 #[derive(Default)]
 pub(super) struct Before {
     target: Option<String>,
-    files: HashMap<String, String>,
+    pub(super) files: HashMap<String, String>,
 }
 
 impl Toolbox {

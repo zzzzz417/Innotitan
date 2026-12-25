@@ -14,7 +14,7 @@ pub const ANALYZE_REFERENCE_IMAGES: &str = "analyze_reference_images";
 pub const COMPARE_REFERENCE_TO_RENDER: &str = "compare_reference_to_render";
 const CONTROLLER_TOOLS: [&str; 2] = [ANALYZE_REFERENCE_IMAGES, COMPARE_REFERENCE_TO_RENDER];
 
-pub const MUTATING_TOOLS: [&str; 5] = ["apply_edit", "replace_file", "create_file", "set_render_target", part_plan::BUILD];
+pub const MUTATING_TOOLS: [&str; 6] = ["apply_edit", "replace_file", "create_file", "set_render_target", part_plan::BUILD, part_plan::INSTALL];
 const EVIDENCE_TOOLS: [&str; 5] = [
     "inspect_geometry",
     "get_preview_screenshot",
@@ -33,8 +33,8 @@ const OBSERVATION_TOOLS: [&str; 9] = [
     "get_section_view",
     "validate_step_export",
 ];
-const CORRECTION_TOOLS: [&str; 9] =
-    [part_plan::PLAN, part_plan::BUILD, "get_project_context", "list_folder_contents", "read_file", "apply_edit", "replace_file", "get_diagnostics", "inspect_geometry"];
+const CORRECTION_TOOLS: [&str; 10] =
+    [part_plan::PLAN, part_plan::BUILD, part_plan::INSTALL, "get_project_context", "list_folder_contents", "read_file", "apply_edit", "replace_file", "get_diagnostics", "inspect_geometry"];
 
 /// 一次执行完的工具调用。
 #[derive(Debug, Clone)]
@@ -79,7 +79,7 @@ fn is_clean_diagnostics(output: &str) -> bool {
 /// 同 `mutationEvidence`：编辑类工具写盘前已编译检查；渲染目标及时重新渲染时结果里带几何。
 fn mutation_evidence(event: &ToolEvent) -> (bool, bool) {
     // 逐件建模每次都编译并量过这一件。
-    if event.name == part_plan::BUILD {
+    if matches!(event.name.as_str(), part_plan::BUILD | part_plan::INSTALL) {
         return (event.success(), event.success());
     }
     if !matches!(event.name.as_str(), "apply_edit" | "replace_file") || !event.success() {
@@ -261,7 +261,10 @@ fn prepare(step: u32, events: &[ToolEvent], attempts: &[(u32, String)], options:
         return force(design_state::NAME);
     }
     // 零件还没做全时不拿半成品去和参考图比。
-    let unfinished = |e: &ToolEvent| e.name == part_plan::BUILD && e.output.contains(part_plan::REMAINING);
+    let unfinished = |e: &ToolEvent| {
+        matches!(e.name.as_str(), part_plan::BUILD | part_plan::INSTALL)
+            && (e.output.contains(part_plan::REMAINING) || e.output.contains(part_plan::NOT_INSTALLED))
+    };
     let latest_mutation = latest(events, |e| MUTATING_TOOLS.contains(&e.name.as_str()) && e.success()).filter(|e| !unfinished(e));
     let latest_review = latest(events, |e| e.name == COMPARE_REFERENCE_TO_RENDER);
     let reviews = events.iter().filter(|e| e.name == COMPARE_REFERENCE_TO_RENDER).count();

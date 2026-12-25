@@ -11,6 +11,7 @@ pub mod ask_user;
 pub mod design_state;
 pub mod modeling;
 pub mod multipart;
+pub mod hardware;
 pub mod part_plan;
 pub mod reference;
 pub mod review;
@@ -512,6 +513,7 @@ impl Toolbox {
             acceptance::NAME => self.set_acceptance(&args),
             part_plan::PLAN => self.plan_parts(&args).await,
             part_plan::BUILD => self.build_part(&args).await,
+            part_plan::INSTALL => self.install_group(&args).await,
             name if vision::NAMES.contains(&name) => self.execute_vision(name, &args).await,
             name if modeling::is_modeling_tool(name) && self.modeling.is_some() => self.execute_modeling(name, &args).await,
             _ => Err(format!("❌ Unknown tool: {name}.")),

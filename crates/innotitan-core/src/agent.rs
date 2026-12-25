@@ -31,7 +31,7 @@ use crate::tools::ask_user::{self, AskAnswer, AskOption, AskQuestion, AskRequest
 use crate::tools::reference::{self, ReferenceImage, ReferenceTurn, VisualContext};
 use crate::tools::review::{self, ReviewTurn};
 use crate::tools::step::{self, StepRequest, StepValidator};
-use crate::tools::{self, ToolCaps, ToolOutput, Toolbox, acceptance, design_state, modeling, multipart, part_plan};
+use crate::tools::{self, ToolCaps, ToolOutput, Toolbox, acceptance, design_state, hardware, modeling, multipart, part_plan};
 
 const MAX_EMPTY_NUDGES: u32 = 2;
 /// 收尾验收没过时，最多退回去修几次。
@@ -190,7 +190,7 @@ fn dynamic_context(limits: &ToolLimits, tool_names: &[String], caps: ToolCaps, m
             limits.max_tool_calls, limits.max_tool_calls_per_tool, limits.max_unchanged_tool_calls
         ),
         format!("Available tools for this turn: {}.", tool_names.join(", ")),
-        "Editing policy: a new model with several separate parts goes through plan_parts and build_part, one complete part at a time. Initialize a blank or untouched default starter for a single-part model with exactly one replace_file call containing the complete model with its planned features; never use apply_edit or save construction stages first. Refining afterwards with apply_edit is expected, not a sign of failure. For a 3D request, the first mutation must already produce 3D geometry, with any 2D profiles contained inside their final extrusion or rotation. Use apply_edit only for a short unique snippet copied from the latest read_file result; for one value or sign, send only the complete changed line. Inspect authored user content before a broad rewrite; exact revisions written by tools earlier in this turn may be corrected directly. After the first write, fix problems with apply_edit on the lines that change: old_string may be copied from source you wrote earlier in this turn if nothing has changed it since. Call replace_file again only when most of the file must change; rewriting a whole file to adjust a few values is a long, silent output step. Never retry the same stale old_string after a mismatch.".into(),
+        "Editing policy: a new model with several separate parts goes through plan_parts and build_part, one complete part at a time; so does redoing or broadly improving an existing one. Initialize a blank or untouched default starter for a single-part model with exactly one replace_file call containing the complete model with its planned features; never use apply_edit or save construction stages first. Refining afterwards with apply_edit is expected, not a sign of failure. For a 3D request, the first mutation must already produce 3D geometry, with any 2D profiles contained inside their final extrusion or rotation. Use apply_edit only for a short unique snippet copied from the latest read_file result; for one value or sign, send only the complete changed line. Inspect authored user content before a broad rewrite; exact revisions written by tools earlier in this turn may be corrected directly. After the first write, fix problems with apply_edit on the lines that change: old_string may be copied from source you wrote earlier in this turn if nothing has changed it since. Call replace_file again only when most of the file must change; rewriting a whole file to adjust a few values is a long, silent output step. Never retry the same stale old_string after a mismatch.".into(),
         if caps.images {
             "Use only evidence tools listed above.".into()
         } else {
@@ -203,6 +203,7 @@ fn dynamic_context(limits: &ToolLimits, tool_names: &[String], caps: ToolCaps, m
         },
         multipart::GUIDANCE.into(),
         part_plan::GUIDANCE.into(),
+        hardware::GUIDANCE.into(),
         acceptance::GUIDANCE.into(),
         if caps.detail_review { review::GUIDANCE.into() } else { String::new() },
         tools::simulate::GUIDANCE.into(),
@@ -275,7 +276,7 @@ fn display_id(turn_id: &str, step: u32, raw: &str, kind: &str) -> String {
 
 /// 会改动项目的工具；成功执行后重置"连续无改动"计数。
 fn mutates_project(name: &str) -> bool {
-    matches!(name, "apply_edit" | "replace_file" | "create_file" | "set_render_target" | part_plan::PLAN | part_plan::BUILD)
+    matches!(name, "apply_edit" | "replace_file" | "create_file" | "set_render_target" | part_plan::PLAN | part_plan::BUILD | part_plan::INSTALL)
 }
 
 fn changes_spec(name: &str) -> bool {
@@ -291,7 +292,7 @@ fn affects_acceptance(name: &str) -> bool {
 /// 写零件时文件是一次写完的，前后都是渲染。
 fn interruptible(name: &str) -> bool {
     tools::vision::NAMES.contains(&name)
-        || matches!(name, "inspect_geometry" | "list_model_parts" | "measure_model_parts" | tools::simulate::SIMULATE | part_plan::BUILD)
+        || matches!(name, "inspect_geometry" | "list_model_parts" | "measure_model_parts" | tools::simulate::SIMULATE | part_plan::BUILD | part_plan::INSTALL)
 }
 
 async fn sleep_or_cancel(delay: Duration, cancel: &CancellationToken) -> bool {
