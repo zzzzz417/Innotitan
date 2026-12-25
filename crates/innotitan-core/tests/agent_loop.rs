@@ -11,7 +11,7 @@ use common::{Reply, answer, blocks, call, start_model, step, system, text, texts
 use innotitan_core::agent::{Agent, AgentConfig, RetryPolicy, Thread};
 use innotitan_core::history::{ContextBudget, TurnRecord, TurnStatus};
 use innotitan_core::anthropic::AnthropicSettings;
-use innotitan_core::render::{Renderer, openscad::NativeOpenScad};
+use innotitan_core::render::{Renderer, builtin, openscad::NativeOpenScad};
 use innotitan_core::project::Project;
 use innotitan_core::protocol::{Event, Item, ToolCallStatus};
 use innotitan_core::models::ModelInfo;
@@ -854,4 +854,44 @@ async fn effort_and_review_failures_do_not_block() {
     assert_eq!(requests[0].body["output_config"]["effort"], "high");
     assert!(requests[1..].iter().all(|r| r.body.get("output_config").is_none()));
     assert!(tool_output(&requests[4].body, "r1").contains("Continue without it"));
+}
+
+/// 逐件建模：没做完就想结束会被退回，做完才算数；源码不留在历史回放里，计划放进下一轮的上下文。
+#[tokio::test]
+async fn planned_parts_must_all_be_built() {
+    let dir = tempfile::tempdir().unwrap();
+    let project_dir = dir.path().join("p");
+    let part = |name: &str, other: &str, at: &str| {
+        json!({"name": name, "role": "half", "size": {"x": "w", "y": 10, "z": 10}, "features": [],
+               "connects": [{"part": other, "how": "face to face"}], "placements": [at]})
+    };
+    let build = |id: &str, name: &str| call(id, "build_part", json!({"name": name, "source": format!("module {name}() {{ cube([w, 10, 10]); }}")}));
+    let (base, recorded) = start_model(vec![
+        step(vec![
+            tool("a1", "set_acceptance", json!({"size": {"x": 24}})),
+            tool("p1", "plan_parts", json!({"shared": "w = 12;", "parts": [part("left", "right", ""), part("right", "left", "translate([w, 0, 0])")]})),
+        ]),
+        build("b1", "left"),
+        answer("做好了。"),
+        build("b2", "right"),
+        answer("两半都做好了。"),
+        answer("宽 12。"),
+    ])
+    .await;
+    let mut agent = agent(&base, &project_dir, fake_openscad(dir.path()));
+    agent.toolbox = Toolbox::new(Project::open(&project_dir).unwrap(), Arc::new(Renderer::new(Arc::new(builtin::BuiltinEngine::default()))));
+    // 光靠平时的步数不够，计划会按零件数放宽。
+    agent.config.max_steps = 3;
+    let run = CancellationToken::new();
+    let mut events = Vec::new();
+    let outcome = agent.run_turn("做两半的盒子", &run, &mut |e| events.push(e)).await;
+    assert_eq!((outcome.error, outcome.final_text.as_str()), (None, "两半都做好了。"));
+    assert_eq!(failed_checks(&events), ["❌ Planned parts are not built: right. Build each with build_part."]);
+    agent.run_turn("多宽？", &run, &mut |_| {}).await;
+
+    let requests: Vec<Value> = recorded.lock().unwrap().iter().map(|r| r.body.clone()).collect();
+    let built = tool_output(&requests[4], "b2");
+    assert!(built.starts_with("✅ right passes.") && built.contains("All planned parts are built"), "{built}");
+    let last = serde_json::to_string(&requests[5]).unwrap();
+    assert!(last.contains("[omitted: ") && last.contains("Part plan of main.scad (all parts are built)"), "{last}");
 }

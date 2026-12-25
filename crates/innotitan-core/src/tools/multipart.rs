@@ -18,6 +18,7 @@ const BUILD_PLATE_TOLERANCE: f64 = 0.01;
 
 pub const GUIDANCE: &str = r#"Multi-part modeling policy:
 - Prefer an assembly of separate parts for a complex object: one whose real counterpart is built from several pieces, has moving, removable or replaceable parts, holds internal components, or cannot be printed well in one piece (an enclosure with a lid, a case with panels, a machine, a vehicle, furniture with drawers). Split where the real product would be split, and give every part a reason: function, access, motion or printability. Keep a simple object, or one the user wants in one piece, as a single part.
+- Build a new multi-part model with plan_parts and build_part, which write the output control and both branches for you. The next rules describe that structure; write it by hand only when converting or editing an existing file.
 - When a physical design has 2 or more detachable parts, declare exactly one output control before all modules, as these three lines. Do not add it to single-part models.
   /* [Output] */
   // @studio {"role":"model_mode","label":{"zh-CN":"输出模式","en":"Output mode"},"optionLabels":{"assembly":{"zh-CN":"装配模式","en":"Assembly"},"parts":{"zh-CN":"拆件模式","en":"Parts"}}}

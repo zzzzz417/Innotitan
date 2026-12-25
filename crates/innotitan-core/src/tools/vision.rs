@@ -118,7 +118,7 @@ fn default_section_view(axis: usize, keep_below: bool) -> PresetView {
 
 impl Toolbox {
     /// 图给模型，同时在项目里存一份给用户看。存不了（目录只读等）不影响这次截图。
-    fn image_output(&self, png: Vec<u8>, label: &str, text: &str) -> ToolOutput {
+    pub(super) fn image_output(&self, png: Vec<u8>, label: &str, text: &str) -> ToolOutput {
         let text = match self.project.save_screenshot(label, &png) {
             Ok(path) => format!("{text} {SAVED_TO}{path}"),
             Err(_) => text.to_string(),

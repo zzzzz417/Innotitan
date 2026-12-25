@@ -148,6 +148,8 @@ impl ToolCallView<'_> {
             "apply_edit" => &["old_string", "new_string"],
             "replace_file" => &["new_content"],
             "create_file" => &["content"],
+            "plan_parts" => &["shared"],
+            "build_part" => &["source"],
             _ => return None,
         };
         let mut args = match &self.args {

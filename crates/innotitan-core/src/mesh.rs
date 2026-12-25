@@ -277,6 +277,26 @@ fn surface_gap(
     best.sqrt()
 }
 
+/// 两个网格表面之间的距离。超过 `SURFACE_GAP_SEARCH` 的只给包围盒间距或这个上限，近到 `contact` 就停。
+pub fn gap(a: &Mesh, a_bounds: &Bounds, b: &Mesh, b_bounds: &Bounds, contact: f64) -> f64 {
+    let apart = bounds_gap(a_bounds, b_bounds);
+    let (count_a, count_b) = (a.triangles.len() / 3, b.triangles.len() / 3);
+    // 太大的网格不细算，按包围盒判断。
+    if apart >= SURFACE_GAP_SEARCH || count_a + count_b > SURFACE_GAP_TRIANGLE_LIMIT {
+        return apart;
+    }
+    let offset = a.positions.len() / 3;
+    let positions = [a.positions.as_slice(), &b.positions].concat();
+    let triangles: Vec<usize> = a.triangles.iter().copied().chain(b.triangles.iter().map(|v| v + offset)).collect();
+    let first: Vec<usize> = (0..count_a).collect();
+    let second: Vec<usize> = (count_a..count_a + count_b).collect();
+    let near = surface_gap(&positions, &triangles, &first, &second, SURFACE_GAP_SEARCH, contact);
+    if near <= contact {
+        return near;
+    }
+    near.min(surface_gap(&positions, &triangles, &second, &first, SURFACE_GAP_SEARCH, contact))
+}
+
 struct ShellAcc {
     triangle_count: usize,
     bounds: BoundsAcc,

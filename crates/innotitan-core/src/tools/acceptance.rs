@@ -71,7 +71,7 @@ pub fn definition() -> FunctionTool {
                     "additionalProperties": false
                 },
                 "tolerance": length("Allowed difference for size. Default 0.1 mm."),
-                "pieces": {"type": "integer", "minimum": 1, "description": "Number of separate solids, counted in parts mode for a model_mode model. A single printed part is 1."},
+                "pieces": {"type": "integer", "minimum": 1, "description": "Number of separate solids, counted in parts mode for a model_mode model. A single printed part is 1. Leave it out when you use plan_parts; the plan fixes it."},
                 "rests_on_ground": {"type": "boolean", "description": "Whether the lowest point is on Z=0. Default true."},
                 "min_wall": length("Thinnest wall this design intends. Only used for the thin-wall reminder; default 1.2 mm.")
             },
@@ -201,6 +201,11 @@ fn mesh_issues(report: &GeometryReport, pieces: Option<usize>, on_ground: bool) 
     issues
 }
 
+/// 只看表面：封闭、非流形、朝向。
+pub(super) fn surface_issues(report: &GeometryReport) -> Vec<String> {
+    mesh_issues(report, None, false).into_iter().filter(|i| i.kind != Kind::Pieces).map(|i| i.text).collect()
+}
+
 fn size_issues(report: &GeometryReport, acceptance: &Acceptance, unit: &str) -> Vec<Issue> {
     let tolerance = acceptance.tolerance.unwrap_or(if matches!(unit, "cm" | "in") { 0.01 } else { 0.1 });
     (0..3)
@@ -226,6 +231,12 @@ pub(super) fn is_complex(source: &str) -> bool {
     let lines = source.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).count();
     let modules = source.lines().filter(|l| l.trim_start().starts_with("module ")).count();
     lines >= COMPLEX_LINES || modules >= COMPLEX_MODULES
+}
+
+impl Default for Acceptance {
+    fn default() -> Self {
+        Self { size: [None; 3], tolerance: None, pieces: None, on_ground: true, min_wall: None }
+    }
 }
 
 /// 这一轮动手之前的样子，用来分辨哪些问题是原来就有的。
@@ -264,7 +275,17 @@ impl Toolbox {
     pub async fn final_check(&self, spec_changed: bool) -> Result<Vec<String>, String> {
         let Some(target) = self.project.render_target().map(str::to_string) else { return Ok(Vec::new()) };
         let source = self.project.read_file(&target).unwrap_or_default();
-        let Some(mut issues) = self.issues(&target, &HashMap::new(), self.acceptance.as_ref()).await? else {
+        // 按计划逐件做的，先看每一件；这些没过，整体的检查没有意义。
+        let planned = self.plan_issues().await?;
+        if !planned.is_empty() {
+            return Ok(planned);
+        }
+        // 件数以计划为准：拆件模式每种零件摆一件。
+        let mut acceptance = self.acceptance.clone();
+        if self.planned_pieces() > 0 {
+            acceptance.get_or_insert_with(Acceptance::default).pieces = Some(self.planned_pieces());
+        }
+        let Some(mut issues) = self.issues(&target, &HashMap::new(), acceptance.as_ref()).await? else {
             return Ok(Vec::new());
         };
         let original = self.before.target.as_ref().and_then(|target| {
@@ -475,7 +496,7 @@ mod tests {
                  else {{ base(); translate([{gap}, 0, 0]) lid(); }}\n"
             )
         };
-        let mut f = fixture(None);
+        let mut f = fixture(Some("cube(1);"));
         f.run(NAME, json!({"size": {"z": 7}, "pieces": 2})).await;
         f.write(&model(30)).await;
         assert_eq!(f.check().await, Vec::<String>::new());

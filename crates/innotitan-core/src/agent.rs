@@ -31,7 +31,7 @@ use crate::tools::ask_user::{self, AskAnswer, AskOption, AskQuestion, AskRequest
 use crate::tools::reference::{self, ReferenceImage, ReferenceTurn, VisualContext};
 use crate::tools::review::{self, ReviewTurn};
 use crate::tools::step::{self, StepRequest, StepValidator};
-use crate::tools::{self, ToolCaps, ToolOutput, Toolbox, acceptance, design_state, modeling, multipart};
+use crate::tools::{self, ToolCaps, ToolOutput, Toolbox, acceptance, design_state, modeling, multipart, part_plan};
 
 const MAX_EMPTY_NUDGES: u32 = 2;
 /// 收尾验收没过时，最多退回去修几次。
@@ -40,7 +40,7 @@ const MAX_ACCEPTANCE_FIXES: u32 = 2;
 const NEW_MODEL_EFFORT: &str = "high";
 /// 剩下的步数少于这么多就不审稿，免得挑出毛病却没机会改。
 const REVIEW_STEPS: u32 = 4;
-const ACCEPTANCE_WAIT: Duration = Duration::from_secs(90);
+const ACCEPTANCE_WAIT: Duration = Duration::from_secs(180);
 const EMPTY_NUDGE: &str = "Your previous reply was empty. Continue from the completed work: call the next necessary tool, or give the user your final answer now.";
 
 /// 同 Web 端 `DEFAULT_AGENT_RETRY_POLICY`。
@@ -186,11 +186,11 @@ fn dynamic_context(limits: &ToolLimits, tool_names: &[String], caps: ToolCaps, m
     [
         "The latest user message ends with <turn_context> (unit, design state and other values for this turn) and <project_context> (the current output of get_project_context). Treat both as authoritative and already read; call get_project_context again only if project files may have changed since.".to_string(),
         format!(
-            "Tool budgets for this turn: {} total executions, {} executions per tool, {} consecutive executions without a project source or render-target change. Finish within these budgets; never make irrelevant edits just to reset them.",
+            "Tool budgets for this turn: {} total executions, {} executions per tool, {} consecutive executions without a project source or render-target change. plan_parts raises them for every planned part. Finish within these budgets; never make irrelevant edits just to reset them.",
             limits.max_tool_calls, limits.max_tool_calls_per_tool, limits.max_unchanged_tool_calls
         ),
         format!("Available tools for this turn: {}.", tool_names.join(", ")),
-        "Editing policy: initialize a blank or untouched default starter with exactly one replace_file call containing the complete model, every part with its planned features; never use apply_edit or save construction stages first. Refining parts afterwards with apply_edit is expected, not a sign of failure. For a 3D request, the first mutation must already produce 3D geometry, with any 2D profiles contained inside their final extrusion or rotation. Use apply_edit only for a short unique snippet copied from the latest read_file result; for one value or sign, send only the complete changed line. Inspect authored user content before a broad rewrite; exact revisions written by tools earlier in this turn may be corrected directly. After the first write, fix problems with apply_edit on the lines that change: old_string may be copied from source you wrote earlier in this turn if nothing has changed it since. Call replace_file again only when most of the file must change; rewriting a whole file to adjust a few values is a long, silent output step. Never retry the same stale old_string after a mismatch.".into(),
+        "Editing policy: a new model with several separate parts goes through plan_parts and build_part, one complete part at a time. Initialize a blank or untouched default starter for a single-part model with exactly one replace_file call containing the complete model with its planned features; never use apply_edit or save construction stages first. Refining afterwards with apply_edit is expected, not a sign of failure. For a 3D request, the first mutation must already produce 3D geometry, with any 2D profiles contained inside their final extrusion or rotation. Use apply_edit only for a short unique snippet copied from the latest read_file result; for one value or sign, send only the complete changed line. Inspect authored user content before a broad rewrite; exact revisions written by tools earlier in this turn may be corrected directly. After the first write, fix problems with apply_edit on the lines that change: old_string may be copied from source you wrote earlier in this turn if nothing has changed it since. Call replace_file again only when most of the file must change; rewriting a whole file to adjust a few values is a long, silent output step. Never retry the same stale old_string after a mismatch.".into(),
         if caps.images {
             "Use only evidence tools listed above.".into()
         } else {
@@ -202,6 +202,7 @@ fn dynamic_context(limits: &ToolLimits, tool_names: &[String], caps: ToolCaps, m
             "You have no web access: do not claim to have looked anything up.".into()
         },
         multipart::GUIDANCE.into(),
+        part_plan::GUIDANCE.into(),
         acceptance::GUIDANCE.into(),
         if caps.detail_review { review::GUIDANCE.into() } else { String::new() },
         tools::simulate::GUIDANCE.into(),
@@ -274,7 +275,7 @@ fn display_id(turn_id: &str, step: u32, raw: &str, kind: &str) -> String {
 
 /// 会改动项目的工具；成功执行后重置"连续无改动"计数。
 fn mutates_project(name: &str) -> bool {
-    matches!(name, "apply_edit" | "replace_file" | "create_file" | "set_render_target")
+    matches!(name, "apply_edit" | "replace_file" | "create_file" | "set_render_target" | part_plan::PLAN | part_plan::BUILD)
 }
 
 fn changes_spec(name: &str) -> bool {
@@ -286,10 +287,11 @@ fn affects_acceptance(name: &str) -> bool {
     mutates_project(name) || changes_spec(name) || name == acceptance::NAME
 }
 
-/// 中断时可以直接丢下的工具：不写项目、不写建模规格。仿真只在一开始写一次说明，之后都是计算。
+/// 中断时可以直接丢下的工具：不写项目、不写建模规格。仿真只在一开始写一次说明，之后都是计算；
+/// 写零件时文件是一次写完的，前后都是渲染。
 fn interruptible(name: &str) -> bool {
     tools::vision::NAMES.contains(&name)
-        || matches!(name, "inspect_geometry" | "list_model_parts" | "measure_model_parts" | tools::simulate::SIMULATE)
+        || matches!(name, "inspect_geometry" | "list_model_parts" | "measure_model_parts" | tools::simulate::SIMULATE | part_plan::BUILD)
 }
 
 async fn sleep_or_cancel(delay: Duration, cancel: &CancellationToken) -> bool {
@@ -407,6 +409,7 @@ impl Agent {
         let turn_context = [
             format!("Current measurement unit: {unit} ({}) — all displayed dimensions use this unit.", unit_label(&unit)),
             design_state::prompt_text(design_state.as_ref()),
+            self.toolbox.part_plan_context(),
             if self.reference.is_some() { reference::TURN_CONTEXT_LINE.to_string() } else { String::new() },
         ]
         .into_iter()
@@ -465,13 +468,16 @@ impl Agent {
             if cancel.is_cancelled() {
                 break Err(Stop::Cancelled);
             }
-            if step >= self.config.max_steps {
+            // 逐件建模按零件数多给步数和工具次数。
+            let max_steps = self.config.max_steps + self.toolbox.extra_steps();
+            budget.limits = self.toolbox.widen(self.config.tool_limits);
+            if step >= max_steps {
                 break Err(Stop::Failed(format!(
                     "达到本轮步骤上限（{} 步），模型仍未给出回答。",
-                    self.config.max_steps
+                    max_steps
                 )));
             }
-            let last_step = step + 1 == self.config.max_steps;
+            let last_step = step + 1 == max_steps;
 
             let current_chars = count_chars(std::slice::from_ref(&user_with_context)) + count_chars(&state.items);
             let mut input = match frozen_history.take().filter(|(compacted, _)| *compacted == compact) {
@@ -663,7 +669,7 @@ impl Agent {
                     if accepted
                         && caps.detail_review
                         && !force_final
-                        && step + REVIEW_STEPS <= self.config.max_steps
+                        && step + REVIEW_STEPS <= max_steps
                         && self.toolbox.is_detailed_model()
                         && let Some((stage, request)) = review_request(&state.events)
                         && review_asked != Some(stage)
@@ -962,7 +968,7 @@ impl Agent {
             // 免得写到一半。
             _ if interruptible(name) => tokio::select! {
                 mut output = self.toolbox.execute(name, arguments) => {
-                    // 仿真不看图也有用，只是不把图发给看不了的模型。
+                    // 仿真和零件检查不看图也有用，只是不把图发给看不了的模型。
                     if !caps.images {
                         output.images.clear();
                     }
@@ -1036,7 +1042,7 @@ fn controller_message(request: &str) -> String {
 /// 新写的模型还差哪一步审稿：（审过几次、之后改没改过）和要求。不用再审时返回 None。
 fn review_request(events: &[ToolEvent]) -> Option<((usize, bool), String)> {
     // 只改几处的一轮不审。
-    if !events.iter().any(|e| e.name == "replace_file" && e.success()) {
+    if !events.iter().any(|e| matches!(e.name.as_str(), "replace_file" | part_plan::BUILD) && e.success()) {
         return None;
     }
     let reviews: Vec<usize> = (0..events.len()).filter(|&i| events[i].name == review::NAME).collect();
