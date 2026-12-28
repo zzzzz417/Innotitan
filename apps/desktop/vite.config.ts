@@ -112,11 +112,62 @@ function uiOverrides(): Plugin {
   };
 }
 
+/** 内核有、Web 端没有的工具：界面上的名字和图标。 */
+const kernelTools: Record<string, { label: string; icon: string }> = {
+  plan_parts: { label: '定零件计划', icon: 'TbClipboardList' },
+  build_part: { label: '做零件', icon: 'TbFileCode' },
+  install_group: { label: '装入部件', icon: 'TbTarget' },
+  simulate: { label: '仿真', icon: 'TbStethoscope' },
+  list_materials: { label: '查材料', icon: 'TbFileText' },
+  set_acceptance: { label: '定验收数字', icon: 'TbRuler' },
+  final_check: { label: '收尾验收', icon: 'TbFileCheck' },
+  review_details: { label: '审查细节', icon: 'TbEye' },
+};
+
+const names = (tools: string[]) => tools.map((name) => `\n  '${name}',`).join('');
+const entries = (field: 'label' | 'icon') =>
+  Object.entries(kernelTools)
+    .map(([name, tool]) => `\n  ${name}: ${field === 'label' ? `'${tool.label}'` : tool.icon},`)
+    .join('');
+
+/** apps/ui 里按工具名列的名单，补上内核的工具：文件 → [在哪句后面, 加什么]。 */
+const toolLists: Record<string, Array<[string, string]>> = {
+  '/components/AiWorkProcess.tsx': [
+    ['const IMAGE_RESULT_TOOL_NAMES = new Set([', names(['build_part', 'install_group', 'simulate'])],
+    ['const TOOL_ICONS: Record<string, IconType> = {', entries('icon')],
+  ],
+  '/utils/toolCallSummary.ts': [['const TOOL_DISPLAY_NAMES: Record<string, string> = {', entries('label')]],
+  '/utils/modelingProgress.ts': [
+    ['const MODELING_MARKER_TOOLS = new Set([', names(['plan_parts', 'build_part', 'install_group'])],
+    ['const PLAN_TOOLS = new Set([', names(['plan_parts', 'set_acceptance'])],
+    ['const BUILD_TOOLS = new Set([', names(['build_part', 'install_group'])],
+    ['const VERIFY_TOOLS = new Set([', names(['simulate', 'final_check', 'review_details'])],
+  ],
+};
+
+/** 构建时补名单，apps/ui 的源码不用改。Web 端改了写法、找不到位置时构建失败，不会悄悄漏掉。 */
+function kernelToolLists(): Plugin {
+  return {
+    name: 'desktop-kernel-tools',
+    enforce: 'pre',
+    transform(code, id) {
+      const file = id.split('?')[0]!;
+      const lists = Object.entries(toolLists).find(([suffix]) => file.endsWith(`/apps/ui/src${suffix}`))?.[1];
+      if (!lists) return null;
+      for (const [after, added] of lists) {
+        if (!code.includes(after)) this.error(`${file} 里找不到「${after}」，内核的工具名单补不上`);
+        code = code.replace(after, () => after + added);
+      }
+      return { code, map: null };
+    },
+  };
+}
+
 // 界面由主进程通过 app:// 协议加载 dist/renderer。
 export default defineConfig({
   root: here,
   base: './',
-  plugins: [uiOverrides(), react()],
+  plugins: [uiOverrides(), kernelToolLists(), react()],
   define: {
     'import.meta.env.VITE_FRONTEND_GIT_SHA': JSON.stringify('desktop'),
   },

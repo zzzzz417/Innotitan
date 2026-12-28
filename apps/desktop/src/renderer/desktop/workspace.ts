@@ -8,6 +8,7 @@
 // `disk` 记着磁盘上现在是什么，两个方向都先对它比较，读回来的内容不会再写一遍。
 
 import { getProjectState, getProjectStore } from '@ui/stores/projectStore';
+import { requestRender } from '@ui/stores/renderRequestStore';
 import type { WorkspaceMeta, WorkspaceSnapshot } from '../../shared/bridge';
 import { desktopBridge, onNotification } from './kernel';
 
@@ -145,10 +146,14 @@ export function onWorkspaceStatus(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-/** 内核改了磁盘上的文件：读回来放进 projectStore（不会再写回去）。 */
+/**
+ * 内核改了磁盘上的文件：读回来放进 projectStore（不会再写回去），并刷新预览。
+ * Web 端由它自己的编辑工具请求预览，桌面端工具在内核里跑，得在这里请求。
+ */
 export async function applyDiskChanges(changed: readonly string[], removed: readonly string[]): Promise<void> {
   const contents = changed.length ? await desktopBridge().workspace.read([...changed]) : {};
   const store = getProjectStore().getState();
+  const before = getProjectState().contentVersion;
   for (const path of changed) {
     const text = contents[path];
     if (text === null || text === undefined) continue; // 二进制或太大的文件只留在磁盘上。
@@ -168,6 +173,8 @@ export async function applyDiskChanges(changed: readonly string[], removed: read
     syncedPaths.delete(path);
     if (getProjectState().files[path]) store.removeFile(path);
   }
+  const { contentVersion, renderTargetPath } = getProjectState();
+  if (contentVersion !== before && renderTargetPath) requestRender('ai_edit', { immediate: true, renderTargetPath });
 }
 
 /** 订阅内核的文件变化。 */

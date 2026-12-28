@@ -241,13 +241,18 @@ pub fn user_content(text: &str, images: &[ReferenceImage], allow_images: bool) -
 }
 
 /// 历史里不保留的图片换成一句说明，同 Web 端 `toolResultToOutput` 的 `image_omitted`。
+/// 仿真、做零件这些工具的结论写在文字里，要留着；截图的文字只是“截好了”，不留。
 fn omit_images(output: &ToolResult) -> ToolResult {
     let mut note = json!({ "image_omitted": true });
     if let Some((width, height)) = output.images.first().and_then(|i| i.png_size()) {
         note["width"] = json!(width);
         note["height"] = json!(height);
     }
-    ToolResult::text(note.to_string())
+    let text = output.text.trim();
+    if text.is_empty() || text.ends_with("captured successfully.") || text.ends_with("captured.") {
+        return ToolResult::text(note.to_string());
+    }
+    ToolResult::text(format!("{text}\n{note}"))
 }
 
 /// 把早先的一轮转成回放条目。`allow_images` 为假时图片换成说明文字。
@@ -489,6 +494,17 @@ mod tests {
         // 存盘再读回来不丢图片。
         let back: Vec<InputItem> = serde_json::from_value(value).unwrap();
         assert_eq!(back[5], screenshot("c2", 1200, 900));
+    }
+
+    #[test]
+    fn findings_survive_when_their_images_are_dropped() {
+        let InputItem::Typed(TypedItem::FunctionCallOutput { call_id, mut output }) = screenshot("c1", 1200, 900) else { unreachable!() };
+        output.text = "Safety factor 2.4".into();
+        let items = vec![call("c1", "simulate", json!({})), InputItem::Typed(TypedItem::FunctionCallOutput { call_id, output })];
+        let shot = vec![call("c2", "get_preview_screenshot", json!({})), screenshot("c2", 1200, 900)];
+        let turns = vec![turn("a", items, TurnStatus::Completed), turn("b", shot, TurnStatus::Completed)];
+        let value = serde_json::to_value(replay_history(&turns, "", 0, ContextBudget::default(), false)).unwrap();
+        assert_eq!(value[2]["output"], "Safety factor 2.4\n{\"image_omitted\":true,\"width\":1200,\"height\":900}");
     }
 
     fn turn(user: &str, items: Vec<InputItem>, status: TurnStatus) -> TurnRecord {

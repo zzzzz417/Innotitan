@@ -20,8 +20,6 @@ type Part = TextStreamPart<ToolSet>;
 type StreamArgs = { model: unknown; abortSignal?: AbortSignal };
 type ModelFactory = typeof createModel;
 
-/** 工具结果里有图要在界面上显示的工具（同 apps/ui AiWorkProcess）。 */
-const IMAGE_TOOLS = new Set(['get_preview_screenshot', 'get_orthographic_views', 'get_section_view', 'simulate']);
 const MAX_IMAGES = 4;
 /** 改文件的工具：成功时内核回 `✅ …` 文本，编辑通过编译、渲染完时后面附着几何报告。 */
 const MUTATING_TOOLS = new Set(['apply_edit', 'replace_file', 'create_file']);
@@ -196,7 +194,7 @@ function toolOutput(item: Extract<Item, { type: 'toolCall' }>): unknown {
   if (MUTATING_TOOLS.has(item.name) && item.output !== undefined) return mutationOutput(item.output);
   const parsed = parseJson(item.output);
   const image = item.images?.[0];
-  if (!image || !IMAGE_TOOLS.has(item.name)) return parsed ?? '';
+  if (!image) return parsed ?? '';
   const imageDataUrl = `data:${image.mediaType};base64,${image.data}`;
   return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
     ? { ...(parsed as Record<string, unknown>), image_data_url: imageDataUrl }
