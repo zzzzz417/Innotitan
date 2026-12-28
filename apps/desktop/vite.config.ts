@@ -201,6 +201,7 @@ function desktopPatches(): Plugin {
       const file = id.split('?')[0]!;
       const patches = Object.entries(uiPatches).find(([suffix]) => file.endsWith(`/apps/ui/src${suffix}`))?.[1];
       if (!patches) return null;
+      code = code.replaceAll('\r\n', '\n'); // Windows 上 git 会检出成 CRLF，跨行的原文对不上。
       for (const [from, to] of patches) {
         if (!code.includes(from)) this.error(`${file} 里找不到「${from}」，桌面端的改动补不上`);
         code = code.replaceAll(from, () => to);
