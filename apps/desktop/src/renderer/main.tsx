@@ -36,11 +36,15 @@ import './web.css';
 import './desktop.css';
 import { desktopBridge, installKernelState, waitForKernel } from './desktop/kernel';
 import { loadConversationRecords } from './aiConversationService.desktop';
-import { installDiskWatcher, loadWorkspaceSnapshot, startWorkspaceSync } from './desktop/workspace';
+import { flushWorkspace, installDiskWatcher, loadWorkspaceSnapshot, startWorkspaceSync } from './desktop/workspace';
+import { DesktopWindowTitle } from './desktop/DesktopWindowTitle';
+import { installCommands } from './desktop/commands';
+import { installWindowChrome } from './desktop/windowChrome';
 import { installRenderHost } from './desktop/renderHost';
 
 document.documentElement.dataset.platform = 'web';
 document.documentElement.dataset.runtime = 'electron';
+installWindowChrome();
 initializePwaChromeSync();
 applyDocumentLanguage(getStoredLocale());
 configureLocalMonaco();
@@ -50,6 +54,7 @@ function DocumentLanguageSync() {
 
   useEffect(() => {
     applyDocumentLanguage(locale);
+    desktopBridge().window.setLocale(locale);
   }, [locale]);
 
   return null;
@@ -64,32 +69,13 @@ applyStoredTheme();
 
 window.__SHARE_ENABLED = resolveShareFeatureEnabled(import.meta.env.VITE_ENABLE_SHARE);
 
-// Prevent accidental tab close when there are unsaved changes.
-// We import the store module at the top level (it's a singleton) and read
-// state in the beforeunload handler. Registered here rather than in a React
-// effect to guarantee it's never missed due to platform bridge timing.
-import { getProjectState } from '@ui/stores/projectStore';
-
-window.addEventListener('beforeunload', (e) => {
-  try {
-    const files = getProjectState().files;
-    const anyDirty = Object.values(files).some((f) => f.content !== f.savedContent);
-    if (anyDirty) {
-      e.preventDefault();
-      e.returnValue = '';
-    }
-  } catch {
-    // Store not initialized yet — nothing to protect
-  }
-});
-
 /** 界面还没挂载时的提示；`onRetry` 有值时带一个重试按钮。 */
 function renderBootMessage(title: string, detail?: string, onRetry?: () => void): void {
   const root = document.getElementById('root');
   if (!root) return;
   root.innerHTML = `
-    <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;background:var(--bg-primary,#0d1117);color:var(--text-primary,#e6edf3);font-family:system-ui,sans-serif;padding:24px;text-align:center;">
-      <div style="max-width:36rem;">
+    <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;background:var(--bg-primary,#0d1117);color:var(--text-primary,#e6edf3);font-family:system-ui,sans-serif;padding:24px;text-align:center;-webkit-app-region:drag;">
+      <div style="max-width:36rem;-webkit-app-region:no-drag;">
         <div data-boot="title" style="font-size:1.05rem;font-weight:600;margin-bottom:8px;"></div>
         <div data-boot="detail" style="font-size:0.875rem;opacity:0.75;margin-bottom:16px;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;"></div>
         <button data-boot="retry" type="button" style="padding:8px 14px;border-radius:8px;border:1px solid var(--accent-primary,#268bd2);background:var(--accent-primary,#268bd2);color:var(--text-inverse,#fff);cursor:pointer;font:inherit;">重试</button>
@@ -125,6 +111,7 @@ if (window.__UNSUPPORTED_BROWSER) {
       <PostHogProvider client={posthog}>
         <ThemeProvider>
           <DocumentLanguageSync />
+          <DesktopWindowTitle />
           <AnalyticsRuntimeProvider>
             <ErrorBoundary>
               <MobileWebBackNavigationBoundary>
@@ -156,6 +143,8 @@ if (window.__UNSUPPORTED_BROWSER) {
       await Promise.all([loadWorkspaceSnapshot(), loadConversationRecords()]);
       installDiskWatcher();
       installRenderHost();
+      installCommands();
+      desktopBridge().window.onBeforeClose(flushWorkspace);
       renderApp();
       // App 从社区等入口启动、没走工作区恢复时，也要开始写盘。
       setTimeout(startWorkspaceSync, 5000);
