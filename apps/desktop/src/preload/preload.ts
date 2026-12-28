@@ -8,7 +8,9 @@ import {
   type IncomingRequest,
   type KernelState,
   type RespondMessage,
+  type WindowInfo,
 } from '../shared/bridge';
+import type { DesktopOs, PageCommand } from '../shared/menu';
 
 function subscribe<T>(channel: string, listener: (payload: T) => void): () => void {
   const handler = (_event: IpcRendererEvent, payload: T) => listener(payload);
@@ -18,7 +20,31 @@ function subscribe<T>(channel: string, listener: (payload: T) => void): () => vo
   };
 }
 
+const OS_ARGUMENT = '--innotitan-os=';
+const os = process.argv.find((arg) => arg.startsWith(OS_ARGUMENT))?.slice(OS_ARGUMENT.length) as DesktopOs;
+
 const bridge: DesktopBridge = {
+  window: {
+    os,
+    onInfo: (listener) => {
+      const stop = subscribe<WindowInfo>(IPC.windowInfo, listener);
+      void ipcRenderer.invoke(IPC.windowInfo).then(listener);
+      return stop;
+    },
+    setChrome: (chrome) => ipcRenderer.send(IPC.windowChrome, chrome),
+    setTitle: (title) => ipcRenderer.send(IPC.windowTitle, title),
+    setLocale: (locale) => ipcRenderer.send(IPC.windowLocale, locale),
+    run: (command) => ipcRenderer.send(IPC.windowRun, command),
+    onCommand: (listener) => subscribe<PageCommand>(IPC.windowCommand, listener),
+    onBeforeClose: (flush) => {
+      ipcRenderer.on(IPC.windowFlush, () => {
+        void flush()
+          .catch(() => undefined)
+          .then(() => ipcRenderer.send(IPC.windowFlushed));
+      });
+      ipcRenderer.send(IPC.windowCanFlush);
+    },
+  },
   kernelState: () => ipcRenderer.invoke(IPC.kernelState),
   retryKernel: () => ipcRenderer.invoke(IPC.kernelRetry),
   onKernelState: (listener) => subscribe<KernelState>(IPC.kernelState, listener),

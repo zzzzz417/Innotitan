@@ -10,13 +10,13 @@ import {
   app,
   BrowserWindow,
   ipcMain,
-  Menu,
+  nativeTheme,
   net,
   protocol,
+  screen,
   shell,
   type IpcMainEvent,
   type IpcMainInvokeEvent,
-  type MenuItemConstructorOptions,
 } from 'electron';
 import type { ModelsListResult, RenderRunParams, RpcError } from '@bindings/index';
 import {
@@ -24,8 +24,21 @@ import {
   type Envelope,
   type IncomingRequest,
   type RespondMessage,
+  type WindowInfo,
 } from '../shared/bridge.js';
+import { isMainCommand, type Command, type DesktopOs, type MainCommand, type MenuLocale } from '../shared/menu.js';
 import { Kernel, RpcFailure } from './kernel.js';
+import { installMenu } from './menu.js';
+import {
+  loadWindowState,
+  MIN_SIZE,
+  nextZoom,
+  parseColors,
+  placeWindow,
+  saveWindowState,
+  TITLE_BAR_HEIGHT,
+  type WindowState,
+} from './windowState.js';
 import {
   loadWorkspace,
   makeWorkspaceFolder,
@@ -97,17 +110,47 @@ function kernelBinary(): string {
 // 窗口
 // ---------------------------------------------------------------------------
 
+/** 开发自测：`INNOTITAN_DESKTOP_PLATFORM=win32` 等，在这台机器上看别的系统的排版（没有那边的窗口按钮）。 */
+const OS = ((!app.isPackaged && process.env.INNOTITAN_DESKTOP_PLATFORM) ||
+  (process.platform === 'darwin' || process.platform === 'win32' ? process.platform : 'linux')) as DesktopOs;
+/** 只有真的在 Windows / Linux 上才有系统画在页面上的窗口按钮。 */
+const HAS_OVERLAY = process.platform !== 'darwin';
+const FLUSH_TIMEOUT_MS = 3000;
+
+let windowState: WindowState;
+const windowStatePath = () => join(app.getPath('userData'), 'window.json');
+/** 页面能不能在关闭前写盘；启动页、出错页不能，不用等。 */
+let canFlush = false;
+/** 已经写完盘，可以真的关了。 */
+let closeAllowed = false;
+
+const titleBarHeight = () => Math.round(TITLE_BAR_HEIGHT * windowState.zoom);
+const overlay = () => ({
+  color: windowState.colors.titleBar,
+  symbolColor: windowState.colors.symbol,
+  height: titleBarHeight() - 1, // 留出标题栏下边那条线。
+});
+/** 红绿灯在标题栏里上下居中。 */
+const trafficLights = () => ({ x: 16, y: Math.round((titleBarHeight() - 14) / 2) });
+
 function createWindow(): BrowserWindow {
+  const place = placeWindow(windowState.bounds, [
+    screen.getPrimaryDisplay().workArea,
+    ...screen.getAllDisplays().map((display) => display.workArea),
+  ]);
   const window = new BrowserWindow({
-    width: 1440,
-    height: 920,
-    minWidth: 900,
-    minHeight: 600,
+    ...place,
+    minWidth: MIN_SIZE.width,
+    minHeight: MIN_SIZE.height,
     show: false,
     title: 'INNO Studio',
-    backgroundColor: '#f7f3ea',
+    backgroundColor: windowState.colors.background,
+    // 系统标题栏和界面的顶栏合成一条：窗口按钮由系统画，空白处可以拖动。
+    titleBarStyle: 'hidden',
+    ...(HAS_OVERLAY ? { titleBarOverlay: overlay() } : { trafficLightPosition: trafficLights() }),
     webPreferences: {
       preload: PRELOAD,
+      additionalArguments: [`--innotitan-os=${OS}`],
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
@@ -115,7 +158,27 @@ function createWindow(): BrowserWindow {
     },
   });
   win = window;
-  window.once('ready-to-show', () => window.show());
+  canFlush = false;
+  closeAllowed = false;
+  if (!HAS_OVERLAY && OS !== 'darwin') window.setWindowButtonVisibility(false);
+  window.once('ready-to-show', () => {
+    if (windowState.maximized) window.maximize();
+    window.show();
+  });
+  for (const event of ['enter-full-screen', 'leave-full-screen'] as const) {
+    window.on(event as 'enter-full-screen', () => send(IPC.windowInfo, windowInfo()));
+  }
+  window.on('close', (event) => {
+    windowState.maximized = window.isMaximized();
+    windowState.bounds = window.getNormalBounds();
+    saveWindowState(windowStatePath(), windowState);
+    if (closeAllowed || !canFlush) return;
+    event.preventDefault();
+    void flushPage().then(() => {
+      closeAllowed = true;
+      if (!window.isDestroyed()) window.close();
+    });
+  });
   window.on('closed', () => {
     if (win === window) win = null;
     // 窗口没回的请求作废，内核那边的这一轮不会一直等。
@@ -123,6 +186,13 @@ function createWindow(): BrowserWindow {
     pendingRequests.clear();
   });
   const contents = window.webContents;
+  contents.on('page-title-updated', (event) => event.preventDefault());
+  contents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument) canFlush = false;
+  });
+  contents.on('did-finish-load', () => applyZoom(windowState.zoom));
+  // 页面照 Web 端的习惯拦“有没保存的修改”，但 Electron 不会弹确认框，只会关不掉。文件关闭前已经写完盘，放行。
+  contents.on('will-prevent-unload', (event) => event.preventDefault());
   contents.on('will-navigate', (event, url) => {
     if (url.startsWith(`${APP_ORIGIN}/`)) return;
     event.preventDefault();
@@ -136,6 +206,86 @@ function createWindow(): BrowserWindow {
   if (SMOKE_SHOT) smokeShot(window);
   return window;
 }
+
+const windowInfo = (): WindowInfo => ({ fullscreen: win?.isFullScreen() ?? false, zoom: windowState.zoom });
+
+/** 让页面把没写完的文件写完；页面卡住了也只等几秒。 */
+async function flushPage(): Promise<void> {
+  if (!win || win.isDestroyed() || !canFlush) return;
+  await new Promise<void>((done) => {
+    const finish = () => {
+      clearTimeout(timer);
+      ipcMain.removeListener(IPC.windowFlushed, finish);
+      done();
+    };
+    const timer = setTimeout(finish, FLUSH_TIMEOUT_MS);
+    ipcMain.once(IPC.windowFlushed, finish);
+    send(IPC.windowFlush, null);
+  });
+}
+
+/** 界面缩放：标题栏高度、窗口按钮和最小尺寸一起变，界面不会被挤成手机版。 */
+function applyZoom(zoom: number): void {
+  if (!win || win.isDestroyed()) return;
+  windowState.zoom = zoom;
+  win.webContents.setZoomFactor(zoom);
+  const area = screen.getDisplayMatching(win.getBounds()).workArea;
+  const minWidth = Math.min(Math.ceil(MIN_SIZE.width * zoom), area.width);
+  const minHeight = Math.min(Math.ceil(MIN_SIZE.height * zoom), area.height);
+  win.setMinimumSize(minWidth, minHeight);
+  const [width, height] = win.getSize() as [number, number];
+  if (!win.isFullScreen() && (width < minWidth || height < minHeight)) {
+    win.setSize(Math.max(width, minWidth), Math.max(height, minHeight));
+  }
+  applyTitleBar();
+  send(IPC.windowInfo, windowInfo());
+}
+
+function applyTitleBar(): void {
+  if (!win || win.isDestroyed()) return;
+  if (HAS_OVERLAY) win.setTitleBarOverlay(overlay());
+  else win.setWindowButtonPosition(trafficLights());
+}
+
+function runMain(command: MainCommand): void {
+  const width = win ? screen.getDisplayMatching(win.getBounds()).workArea.width : 0;
+  switch (command) {
+    case 'openProjects':
+      return void shell.openPath(WORKSPACE);
+    case 'openConfig':
+      return void shell.openPath(DATA_HOME);
+    case 'openLogs':
+      return void shell.openPath(app.getPath('logs'));
+    case 'closeWindow':
+      return win?.close();
+    case 'quit':
+      return app.quit();
+    case 'zoomIn':
+      return applyZoom(nextZoom(windowState.zoom, 1, width));
+    case 'zoomOut':
+      return applyZoom(nextZoom(windowState.zoom, -1, width));
+    case 'zoomReset':
+      return applyZoom(1);
+    case 'fullscreen':
+      return win?.setFullScreen(!win.isFullScreen());
+    case 'reload':
+      return void flushPage().then(() => win?.webContents.reload());
+    case 'devtools':
+      return win?.webContents.toggleDevTools();
+    case 'cut':
+    case 'copy':
+    case 'paste':
+    case 'selectAll':
+      return win?.webContents[command]();
+  }
+}
+
+function runCommand(command: Command): void {
+  if (isMainCommand(command)) runMain(command);
+  else send(IPC.windowCommand, command);
+}
+
+const buildMenu = (locale: MenuLocale) => installMenu(OS, locale, 'Innotitan', runCommand);
 
 /** 开发自测：`INNOTITAN_DESKTOP_SMOKE=图片路径` 时，页面加载后等几秒截图并退出。 */
 const SMOKE_SHOT = app.isPackaged ? undefined : process.env.INNOTITAN_DESKTOP_SMOKE;
@@ -270,6 +420,30 @@ function registerIpc(): void {
     await shell.openExternal(url);
   });
 
+  const listen = (channel: string, listener: (...args: unknown[]) => void) =>
+    ipcMain.on(channel, (event, ...args) => {
+      trusted(event);
+      listener(...args);
+    });
+  handle(IPC.windowInfo, windowInfo);
+  listen(IPC.windowChrome, (value) => {
+    const colors = parseColors(value);
+    if (!colors || !win) return;
+    windowState.colors = colors;
+    // 原生菜单、对话框和窗口边框跟着界面主题。
+    nativeTheme.themeSource = colors.dark ? 'dark' : 'light';
+    win.setBackgroundColor(colors.background);
+    applyTitleBar();
+  });
+  listen(IPC.windowTitle, (title) => win?.setTitle(String(title)));
+  listen(IPC.windowLocale, (locale) => buildMenu(locale === 'en' ? 'en' : 'zh-CN'));
+  listen(IPC.windowRun, (command) => {
+    if (typeof command === 'string' && isMainCommand(command)) runMain(command);
+  });
+  listen(IPC.windowCanFlush, () => {
+    canFlush = true;
+  });
+
   handle(IPC.workspaceLoad, () => loadWorkspace(WORKSPACE));
   handle(IPC.workspaceRead, (paths) => readWorkspaceFiles(WORKSPACE, paths));
   handle(IPC.workspaceWrite, (path, content) => writeWorkspaceFile(WORKSPACE, path, content));
@@ -358,37 +532,6 @@ function serveRenderer(): void {
 // 应用
 // ---------------------------------------------------------------------------
 
-function buildMenu(): void {
-  const template: MenuItemConstructorOptions[] = [
-    ...(process.platform === 'darwin' ? [{ role: 'appMenu' as const }] : []),
-    {
-      label: '文件',
-      submenu: [
-        { label: '在访达中显示项目目录', click: () => void shell.openPath(WORKSPACE) },
-        { label: '打开配置目录', click: () => void shell.openPath(DATA_HOME) },
-        { type: 'separator' },
-        process.platform === 'darwin' ? { role: 'close' } : { role: 'quit' },
-      ],
-    },
-    { role: 'editMenu' },
-    {
-      label: '视图',
-      submenu: [
-        { role: 'reload' },
-        { role: 'toggleDevTools' },
-        { type: 'separator' },
-        { role: 'resetZoom' },
-        { role: 'zoomIn' },
-        { role: 'zoomOut' },
-        { type: 'separator' },
-        { role: 'togglefullscreen' },
-      ],
-    },
-    { role: 'windowMenu' },
-  ];
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
-}
-
 let quitting = false;
 
 if (!app.requestSingleInstanceLock()) {
@@ -413,17 +556,24 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('before-quit', (event) => {
     if (quitting) return;
-    // 先让内核中断在跑的轮次并落盘。
+    // 先让界面把文件写完、内核中断在跑的轮次并落盘。
     event.preventDefault();
     quitting = true;
-    void kernel.stop().finally(() => app.quit());
+    void flushPage()
+      .then(() => {
+        closeAllowed = true;
+        return kernel.stop();
+      })
+      .finally(() => app.quit());
   });
 
   void app.whenReady().then(() => {
     kernelLog = createWriteStream(join(app.getPath('logs'), 'kernel.log'), { flags: 'a' });
+    windowState = loadWindowState(windowStatePath());
+    nativeTheme.themeSource = windowState.colors.dark ? 'dark' : 'light';
     serveRenderer();
     registerIpc();
-    buildMenu();
+    buildMenu('zh-CN');
     kernel.start();
     createWindow();
   });
