@@ -42,11 +42,16 @@ pnpm desktop:dist                        # 输出到 apps/desktop/release/
 ## 结构
 
 - `src/main`：主进程。`kernel.ts` 管内核子进程（JSON-RPC、重启）；`main.ts` 管窗口、`app://` 协议（跨源隔离头、`/api` 只在本地答模型列表，其他 404）；`projectFiles.ts`、`conversations.ts` 替界面读写工作区和对话。
+  - `windowState.ts`：窗口位置大小、界面缩放、标题栏颜色，记在 Electron 用户数据目录的 `window.json`。
+  - 顶栏就是系统标题栏：macOS 留出红绿灯的位置，Windows / Linux 右边是系统画的窗口按钮，颜色跟主题。样式在 `src/renderer/desktop.css`。
+- `src/shared/menu.ts`：菜单和快捷键只定义这一份。macOS 建成系统菜单栏；Windows / Linux 由 `WebMenuBar.desktop.tsx` 画在标题栏里。命令在 `main.ts`（窗口、缩放、打开目录）和 `desktop/commands.ts`（页面里的操作）里做。
 - `src/preload`：暴露 `window.innotitan`（内核、工作区、对话，见 `src/shared/bridge.ts`）和 Web 端用来认桌面端的 `window.innocadDesktop`（永远是未登录）。
 - `src/renderer`：Web 端覆盖层（`*.web.ts(x)`，来自 CAD 仓库 `apps/web`）和桌面版替换（`*.desktop.ts(x)`）。替换规则在 `vite.config.ts`。
   - `desktop/workspace.ts`：工作区和磁盘双向同步。
   - `desktop/agentStream.ts`：把内核一轮的通知翻成 `useAiAgent` 读的 AI SDK 流。
   - `desktop/renderHost.ts`：内核的 `render/run`、`render/snapshot` 用渲染引擎和离屏 three.js 做。引擎接口在 `renderEngine.ts`，现在的实现是 `openscadEngine.ts`（Web 端的 OpenSCAD worker）。
+  - `platform.desktop.ts`：“保存”是立即写进工作区，“另存一份”只写出副本，项目里的文件不改名。
+  - `apps/ui` 里写死、又没有组件可换的小地方，在 `vite.config.ts` 的 `uiPatches` 里构建时改；原文变了会构建失败。
   - `aiConversationService.desktop.ts`、`useAiAgent.desktop.ts`、`localAutoSave.desktop.ts`、`useAutoSave.desktop.ts`：替换 Web 端对应模块，去掉云同步。
   - `LoginButton`、`AnnouncementCenter`、`communityAvailability`、`WelcomeTemplateBrowser` 的 `.desktop` 版：去掉依赖后端的入口。`ModelSelector`、`AiSettings` 的 `.desktop` 版：从模型列表里选，不是后台的档位。`apps/ui` 本身不改，方便以后同步 Web 端。
 
@@ -55,7 +60,7 @@ pnpm desktop:dist                        # 输出到 apps/desktop/release/
 ```sh
 pnpm type-check
 pnpm test       # 主进程单元测试（假内核）
-pnpm test:e2e   # 假模型服务 + 真内核 + 真 Electron：两次启动，没填密钥的提示、建模、对话保存和恢复；再起一次走提问、编译失败、停止、模型报错、内核崩溃
+pnpm test:e2e   # 假模型服务 + 真内核 + 真 Electron：两次启动，没填密钥的提示、建模、对话保存和恢复；再起一次走提问、编译失败、停止、模型报错、内核崩溃；分部件建模；窗口和菜单
 ```
 
-开发自测：`INNOTITAN_DESKTOP_SMOKE=图片路径`（可加 `_SCRIPT`、`_WAIT`）启动后截图退出；`INNOTITAN_DESKTOP_USER_DATA=目录` 把界面的浏览器存储放到别处。
+开发自测：`INNOTITAN_DESKTOP_SMOKE=图片路径`（可加 `_SCRIPT`、`_WAIT`）启动后截图退出；`INNOTITAN_DESKTOP_USER_DATA=目录` 把界面的浏览器存储放到别处；`INNOTITAN_DESKTOP_PLATFORM=win32`（或 `linux`、`darwin`）在本机看别的系统的排版（不含那边系统画的窗口按钮）。

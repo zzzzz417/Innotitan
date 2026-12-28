@@ -79,6 +79,8 @@ jobs:
           mkdir -p "$TMPDIR"
           node apps/desktop/tests/e2e.mjs
           node apps/desktop/tests/e2e-link.mjs
+          node apps/desktop/tests/e2e-parts.mjs
+          node apps/desktop/tests/e2e-window.mjs
 
       - name: 上传端到端测试的截图
         if: failure()

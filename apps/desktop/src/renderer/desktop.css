@@ -1,6 +1,179 @@
-/* 只在桌面端生效的样式：藏掉依赖后端、又没有组件可以单独替换的入口。 */
+/* 只在桌面端生效的样式。`data-os`、`data-fullscreen`、`--window-zoom` 由 desktop/windowChrome.ts 设。 */
 
 /* 设置里的“反馈”要登录后提交到后端。 */
 [data-testid='settings-nav-feedback'] {
   display: none !important;
+}
+
+/* ---- 标题栏：顶栏就是系统标题栏 ---------------------------------------- */
+
+html[data-os] {
+  /* 同主进程 windowState.ts 的 TITLE_BAR_HEIGHT。 */
+  --app-header-h: 44px;
+  --titlebar-left: 0px;
+  --titlebar-right: 0px;
+}
+
+/* 系统画的窗口按钮不跟着界面缩放，留的位置要除掉缩放。 */
+html[data-os='darwin'] {
+  --titlebar-left: calc(80px / var(--window-zoom, 1));
+}
+
+/* Windows、Linux 的按钮有多宽由系统告诉；拿不到时按 Windows 的三个按钮算。 */
+html:is([data-os='win32'], [data-os='linux']) {
+  --titlebar-left: env(titlebar-area-x, 0px);
+  --titlebar-right: calc(
+    100vw - env(titlebar-area-x, 0px) -
+      env(titlebar-area-width, calc(100vw - 138px / var(--window-zoom, 1)))
+  );
+}
+
+html[data-os][data-fullscreen='true'] {
+  --titlebar-left: 0px;
+  --titlebar-right: 0px;
+}
+
+html[data-os] .glass-header {
+  height: var(--app-header-h);
+  padding-left: var(--titlebar-left);
+  padding-right: var(--titlebar-right);
+  user-select: none;
+  -webkit-app-region: drag;
+}
+
+/* 窗口按钮的底色是一整块，顶栏也用同一个实色，接缝处看不出来。 */
+html:is([data-os='win32'], [data-os='linux']) .glass-header {
+  background-color: var(--bg-secondary);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* 能点的东西、盖在标题栏上面的弹层都不能当拖动区，不然收不到点击。 */
+html[data-os] .glass-header :is(button, a, input, select, [role='button'], [role='menu']),
+html[data-os] body > :not(#root),
+html[data-os] :is([role='dialog'], [role='alertdialog']),
+html[data-os] .fixed:not(.pointer-events-none) {
+  -webkit-app-region: no-drag;
+}
+
+/* 商标：macOS 的应用名在菜单栏里，不再重复；其他系统只留图形（占字标宽度的 21%）。 */
+html[data-os='darwin'] .workspace-header-brand {
+  display: none;
+}
+
+html[data-os] .workspace-header-brand {
+  padding-inline: 12px 4px;
+}
+
+html[data-os] .workspace-header-brand .brand-logo-web {
+  width: 25px;
+  overflow: hidden;
+}
+
+html[data-os] .workspace-header-brand .brand-logo-web img {
+  width: 116px;
+  max-width: none;
+}
+
+html[data-os] [data-testid='welcome-screen'] .glass-header {
+  padding-left: calc(var(--titlebar-left) + 12px);
+  padding-right: calc(var(--titlebar-right) + 12px);
+}
+
+html[data-os] [data-testid='welcome-screen'] .brand-logo-web {
+  width: 116px;
+}
+
+html[data-os] .workspace-panel-controls {
+  gap: 2px;
+  padding-inline: 4px 8px;
+}
+
+html[data-os='darwin'] .workspace-panel-controls {
+  border-right: 0;
+}
+
+html[data-os] .workspace-panel-controls__button {
+  height: 28px;
+  padding-inline: 8px;
+}
+
+html[data-os] .web-menubar__trigger {
+  height: 28px;
+  padding-inline: 8px;
+}
+
+html[data-os] .web-menubar__item:hover {
+  background: none;
+  color: var(--text-primary);
+}
+
+html[data-os] .web-menubar__item[data-active='true'] {
+  background: var(--accent-primary);
+  color: var(--text-inverse);
+}
+
+html[data-os] .web-menubar__item[data-active='true'] .web-menubar__item-shortcut {
+  color: inherit;
+  opacity: 0.7;
+}
+
+/* 系统标题栏没了，当前项目名任何宽度都要看得到。 */
+html[data-os] [data-testid='workspace-model-title'] {
+  display: flex;
+}
+
+@media (max-width: 1023px) {
+  html:is([data-os='win32'], [data-os='linux']) [data-testid='workspace-model-title'] {
+    display: none;
+  }
+}
+
+/* ---- 工作区 -------------------------------------------------------------- */
+
+/* 对话标题一行，高度和顶栏一致。 */
+html[data-os] .ai-panel-actions--project {
+  min-height: 44px;
+  padding: 6px 12px 6px 16px;
+}
+
+/* 预览变窄时工具条先收紧，再只留图标，不再折成错开的两行。 */
+html[data-os] [data-testid='preview-panel-actions'] {
+  container: preview-actions / inline-size;
+}
+
+@container preview-actions (max-width: 560px) {
+  html[data-os] .preview-action-groups {
+    gap: 8px;
+  }
+
+  html[data-os] .preview-action-group > button {
+    padding-inline: 7px;
+    font-size: 12px;
+  }
+}
+
+@container preview-actions (max-width: 470px) {
+  html[data-os] .preview-action-group > button > span > span,
+  html[data-os] .preview-action-group > button > span:not(:has(svg)) {
+    display: none;
+  }
+}
+
+html[data-os] .ai-transcript-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ---- 字体：用各系统自己的界面字体 --------------------------------------- */
+
+html[data-os='darwin'] body {
+  font-family: -apple-system, 'PingFang SC', sans-serif;
+}
+
+html[data-os='win32'] body {
+  font-family: 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+}
+
+html[data-os='linux'] body {
+  font-family: system-ui, 'Noto Sans CJK SC', 'Source Han Sans SC', sans-serif;
 }

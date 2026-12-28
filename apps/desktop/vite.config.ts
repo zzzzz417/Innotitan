@@ -24,10 +24,11 @@ const replacements = {
   loginButton: 'src/renderer/LoginButton.desktop.tsx',
   modelSelector: 'src/renderer/ModelSelector.desktop.tsx',
   panelComponents: 'src/renderer/PanelComponents.web.tsx',
-  platform: 'src/renderer/platform.web.ts',
+  platform: 'src/renderer/platform.desktop.ts',
   projectDeletion: 'src/renderer/projectDeletion.web.ts',
   saveToCloudButton: 'src/renderer/SaveToCloudButton.desktop.tsx',
   welcomeTemplateBrowser: 'src/renderer/WelcomeTemplateBrowser.desktop.tsx',
+  webMenuBar: 'src/renderer/WebMenuBar.desktop.tsx',
   workspaceSidebar: 'src/renderer/WorkspaceSidebar.web.tsx',
   useAiAgent: 'src/renderer/useAiAgent.desktop.ts',
   useAutoSave: 'src/renderer/useAutoSave.desktop.ts',
@@ -86,6 +87,8 @@ function uiOverrides(): Plugin {
     // 模型从模型服务的列表里选，不是后台配的档位。
     ['aiSettings', [], ['./AiSettings']],
     ['modelSelector', [], ['./ModelSelector']],
+    // 菜单和系统菜单用同一份定义。
+    ['webMenuBar', [], ['./components/WebMenuBar']],
     ['useAiAgent', [], ['./hooks/useAiAgent']],
     ['useAutoSave', [], ['./hooks/useAutoSave']],
   ];
@@ -163,11 +166,55 @@ function kernelToolLists(): Plugin {
   };
 }
 
+const keysTitle = (label: string, mac: string, other: string) =>
+  `{\`${label} (\${document.documentElement.dataset.os === 'darwin' ? '${mac}' : '${other}'})\`}`;
+
+/** apps/ui 里写死的文字和图标，换成桌面端要的：文件 → [原文, 换成]（出现几处换几处）。 */
+const uiPatches: Record<string, Array<[string, string]>> = {
+  // 快捷键按系统显示；按钮上只留“渲染”。
+  '/App.tsx': [
+    ['aria-label="渲染 (⌘↵)"', 'aria-label="渲染"'],
+    ['title="渲染 (⌘↵)"', `title=${keysTitle('渲染', '⌘↩', 'Ctrl+Enter')}`],
+    ['>渲染 (⌘↵)</span>', '>渲染</span>'],
+    [" (⌘,)`}", " (${document.documentElement.dataset.os === 'darwin' ? '⌘,' : 'Ctrl+,'})`}"],
+  ],
+  // 对话栏收起时宽度是 0，按它收位置会把小机器人挪进输入框，再展开也回不来：收起时不动。
+  '/components/workspace-pet/usePetDrag.ts': [
+    [
+      'if (!measured) return;\n      const current = offsetRef.current;',
+      'if (!measured || measured.bounds.right - measured.bounds.left < measured.pet.width) return;\n      const current = offsetRef.current;',
+    ],
+  ],
+  // 预览窄的时候工具条只剩图标，“建模工作台”不能和“生成检查”用同一个。
+  '/components/ThreeViewer.tsx': [
+    ["import { TbAlertTriangle, TbCube,", "import { TbAlertTriangle, TbCube, TbHammer,"],
+    ['<TbTool aria-hidden size={16} />\n      <span>建模工作台', '<TbHammer aria-hidden size={16} />\n      <span>建模工作台'],
+  ],
+};
+
+/** 同 `kernelToolLists`：构建时改，Web 端改了写法就构建失败。 */
+function desktopPatches(): Plugin {
+  return {
+    name: 'desktop-ui-patches',
+    enforce: 'pre',
+    transform(code, id) {
+      const file = id.split('?')[0]!;
+      const patches = Object.entries(uiPatches).find(([suffix]) => file.endsWith(`/apps/ui/src${suffix}`))?.[1];
+      if (!patches) return null;
+      for (const [from, to] of patches) {
+        if (!code.includes(from)) this.error(`${file} 里找不到「${from}」，桌面端的改动补不上`);
+        code = code.replaceAll(from, () => to);
+      }
+      return { code, map: null };
+    },
+  };
+}
+
 // 界面由主进程通过 app:// 协议加载 dist/renderer。
 export default defineConfig({
   root: here,
   base: './',
-  plugins: [uiOverrides(), kernelToolLists(), react()],
+  plugins: [uiOverrides(), kernelToolLists(), desktopPatches(), react()],
   define: {
     'import.meta.env.VITE_FRONTEND_GIT_SHA': JSON.stringify('desktop'),
   },

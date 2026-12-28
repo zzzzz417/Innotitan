@@ -8,6 +8,7 @@ import type {
   ServerNotification,
   ServerRequests,
 } from '@bindings/index';
+import type { Command, DesktopOs, MenuLocale, PageCommand } from './menu';
 
 /** 界面能调的内核方法：除了 `initialize`（主进程在内核启动时做）。 */
 export type ClientMethod = Exclude<keyof ClientRequests, 'initialize'>;
@@ -102,7 +103,36 @@ export interface ConversationImage {
   bytes: Uint8Array;
 }
 
+export interface WindowInfo {
+  fullscreen: boolean;
+  /** 界面缩放（1 = 100%）；系统的窗口按钮不跟着缩放，页面留位置时要除掉它。 */
+  zoom: number;
+}
+
+/** 页面告诉窗口的样子；颜色都是 `#rrggbb`。 */
+export interface WindowChrome {
+  background: string;
+  titleBar: string;
+  symbol: string;
+  dark: boolean;
+}
+
+export interface WindowBridge {
+  os: DesktopOs;
+  onInfo(listener: (info: WindowInfo) => void): () => void;
+  setChrome(chrome: WindowChrome): void;
+  setTitle(title: string): void;
+  setLocale(locale: MenuLocale): void;
+  /** 页面里的菜单选了主进程做的命令。 */
+  run(command: Command): void;
+  /** 系统菜单或快捷键选了页面做的命令。 */
+  onCommand(listener: (command: PageCommand) => void): () => void;
+  /** 关窗口、重新载入之前主进程会等它把没写完的东西写完。 */
+  onBeforeClose(flush: () => Promise<void>): void;
+}
+
 export interface DesktopBridge {
+  window: WindowBridge;
   kernelState(): Promise<KernelState>;
   retryKernel(): Promise<void>;
   onKernelState(listener: (state: KernelState) => void): () => void;
@@ -125,6 +155,15 @@ export const IPC = {
   kernelServerRequest: 'kernel:serverRequest',
   kernelRespond: 'kernel:respond',
   openExternal: 'app:openExternal',
+  windowInfo: 'window:info',
+  windowChrome: 'window:chrome',
+  windowTitle: 'window:title',
+  windowLocale: 'window:locale',
+  windowRun: 'window:run',
+  windowCommand: 'window:command',
+  windowCanFlush: 'window:canFlush',
+  windowFlush: 'window:flush',
+  windowFlushed: 'window:flushed',
   workspaceLoad: 'workspace:load',
   workspaceRead: 'workspace:read',
   workspaceWrite: 'workspace:write',
