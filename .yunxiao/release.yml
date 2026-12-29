@@ -1,0 +1,77 @@
+# 云效 Flow 发版流水线：推送 v 开头的 tag（如 v0.1.0）时，在 Linux 公共构建机上编译 macOS、Windows、Linux 的
+# 命令行（x64 和 ARM64）和桌面端安装包，上传到云效 Packages 的通用制品仓库，版本就是 tag 名。
+# 也可以在云效页面选 main 手动运行，制品版本是 main。
+#
+# 构建镜像存在通用制品仓库里，作为流水线源自动下载，任务里 docker load 后在镜像里编译。
+#
+# 用之前：
+#   1. 按 scripts/packaging/Dockerfile 开头的命令做出 innotitan-release.tar.xz，上传到通用制品仓库，
+#      制品名 innotitan-release.tar.xz。改了 Dockerfile 要重新做、重新上传。
+#   2. 把下面 <...> 的地方换成自己的：代码源和 Packages 的服务连接 ID、制品仓库 ID。
+#   3. 在云效新建 YAML 流水线，把这个文件的内容贴进去，并给任务打开「开启 Docker Daemon」。
+#
+# Windows 签名（可以不设）：在流水线的「变量和缓存」里加私密变量 WIN_CSC_LINK（.p12 的 base64）、WIN_CSC_KEY_PASSWORD。
+# 载入镜像在 scripts/packaging/ci.sh，编译和打包在 scripts/packaging/build.sh，本机也能跑。
+
+sources:
+  innotitan:
+    type: codeup
+    name: Innotitan-Cli
+    endpoint: https://codeup.aliyun.com/6704f4584c8542297fbbf818/Innotitan-Cli.git
+    branch: main
+    # 对分支和 tag 都生效。
+    branchesFilter: ^(v.*|main)$
+    triggerEvents:
+      - tagPush
+    certificate:
+      type: serviceConnection
+      serviceConnection: <代码源的服务连接 ID>
+  build_image:
+    type: packages
+    repoType: generic
+    repo: <通用制品仓库 ID>
+    artifact: innotitan-release.tar.xz
+    version: latest
+    certificate:
+      type: serviceConnection
+      serviceConnection: <Packages 的服务连接 ID>
+
+defaultWorkspace: innotitan
+
+stages:
+  release:
+    name: 发版
+    jobs:
+      build:
+        name: 编译全部平台
+        runsOn:
+          group: public/cn-beijing
+          # 云效的官方镜像，带 docker 命令。
+          container: build-steps-public-registry.cn-beijing.cr.aliyuncs.com/build-steps/alinux3:latest
+        instanceType: XLARGE_8C16G
+        timeoutMinutes: 240
+        steps:
+          build:
+            step: Command
+            name: 测试、编译和打包
+            with:
+              run: |
+                set -e
+                # 推送 tag 时版本号跟 tag 走（v0.2.0 → 0.2.0）。
+                case "${CI_COMMIT_REF_NAME}" in
+                  v*) export INNOTITAN_VERSION="$(echo "${CI_COMMIT_REF_NAME}" | cut -c2-)" ;;
+                esac
+                image=$(find /root/workspace -name innotitan-release.tar.xz -type f | head -n 1)
+                [ -n "$image" ] || { echo "没找到构建镜像 innotitan-release.tar.xz，检查制品源 build_image"; exit 1; }
+                bash scripts/packaging/ci.sh "$image"
+          upload:
+            step: ArtifactUpload
+            name: 上传制品
+            with:
+              uploadType: packages
+              serviceConnection: <Packages 的服务连接 ID>
+              repo: <通用制品仓库 ID>
+              artifact: innotitan
+              version: ${CI_COMMIT_REF_NAME}
+              filePath:
+                - dist/

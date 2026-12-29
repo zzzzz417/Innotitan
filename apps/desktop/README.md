@@ -27,6 +27,7 @@ pnpm desktop:dist                        # 输出到 apps/desktop/release/
 
 - **签名**：钥匙串里有开发者证书时 electron-builder 会自动用；不想签就加 `CSC_IDENTITY_AUTO_DISCOVERY=false`。未签名的 `.dmg` 在别的 Mac 上会被拦，要右键打开或 `xattr -cr /Applications/Innotitan.app`。
 - **GitHub Actions**：推送 `v*` tag 时 `release.yml` 编译 macOS（Apple 芯片、Intel）、Windows、Linux 的安装包并发布；在 Actions 页面手动运行只编译，安装包在 artifacts 里。签名证书在仓库的密钥里配，见 `release.yml` 开头。
+- **云效**：推送 `v*` tag 时 `.yunxiao/release.yml` 在一台 Linux 上编译同样这些安装包，放到制品仓库。Windows 的签名证书在流水线的私密变量里配；macOS 的包只有临时签名，没有公证。
 
 ## 数据
 
