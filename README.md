@@ -28,7 +28,9 @@ bindings/              由协议类型生成的 TypeScript 类型
 命令行没有签名。macOS 提示无法验证开发者时，运行 `xattr -d com.apple.quarantine innotitan`。
 桌面端的安装包（`Innotitan-*`）在同一个 Release 里，自带内核，不用另装命令行。
 
-发版：推送 `v` 开头的 tag（如 `v0.3.0`），版本号跟 tag 走，见 `.github/workflows/release.yml`。全部平台都在 Linux 上交叉编译，每个平台一台机器，编译脚本是 `scripts/packaging/build.sh`。macOS 包只有临时签名，没有公证。
+发版：推送 `v` 开头的 tag（如 `v0.3.0`），版本号跟 tag 走，见 `.github/workflows/release.yml`。
+
+另存了一份全用 Linux 交叉编译的发版流程 `.github/archive/release-linux.yml`（不会运行），它用 `scripts/packaging/build.sh` 编译和打包。
 
 ## 使用
 

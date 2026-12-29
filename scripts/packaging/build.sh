@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 在 x64 Linux 上编出全部平台的发布文件，放到仓库根目录的 dist/。要用的工具见 .github/workflows/release.yml 里的安装步骤。
+# 在 x64 Linux 上编出全部平台的发布文件，放到仓库根目录的 dist/。要用的工具见 .github/archive/release-linux.yml 里的安装步骤。
 #
 #   scripts/packaging/build.sh                 全部
 #   scripts/packaging/build.sh kernel          只编各平台的内核
