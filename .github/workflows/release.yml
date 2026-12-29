@@ -1,7 +1,7 @@
 # 推送 v 开头的 tag（如 v0.1.0）时，在 Linux 上交叉编译 macOS、Windows、Linux 的命令行（x64 和 ARM64）
 # 和桌面端安装包，发布到 GitHub Release。也可以在 Actions 页面手动运行：只编译，安装包在这次运行的 artifacts 里，不发布。
 #
-# 工具都在 scripts/packaging/Dockerfile 的镜像里，编译和打包在 scripts/packaging/build.sh，本机有 Docker 也能跑。
+# 编译和打包在 scripts/packaging/build.sh，它要的工具由下面的步骤装。
 #
 # Windows 签名（可以不设）：仓库密钥 WIN_CSC_LINK（.p12 的 base64）、WIN_CSC_KEY_PASSWORD。
 # macOS 的包只有临时签名，没有证书签名和公证。
@@ -15,6 +15,9 @@ on:
 
 permissions:
   contents: write
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
   test:
@@ -31,14 +34,33 @@ jobs:
 
   # 每个平台一台机器：按时长计费，分开跑和排队跑费用差不多，但快得多。
   build:
-    name: ${{ matrix.target }}
-    runs-on: ubuntu-latest
+    name: ${{ matrix.name }}
+    # 固定版本：Wine 等工具来自系统的软件源。
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        # Windows ARM64 和 Linux ARM64 只有命令行，没有桌面端。
-        target: [macos-arm64, macos-x64, windows-x64, windows-arm64, linux-x64, linux-arm64]
+        # apt 是这个平台另外要装的包。Windows ARM64 和 Linux ARM64 只有命令行，没有桌面端。
+        include:
+          - name: macos-arm64
+            target: aarch64-apple-darwin
+            apt: xorriso
+          - name: macos-x64
+            target: x86_64-apple-darwin
+            apt: xorriso
+          # 做安装包时要用 32 位的 Wine 生成卸载程序。
+          - name: windows-x64
+            target: x86_64-pc-windows-gnu
+            apt: nasm wine wine32:i386 wine64
+          - name: windows-arm64
+            target: aarch64-pc-windows-gnullvm
+          - name: linux-x64
+            target: x86_64-unknown-linux-musl
+          # 用 qemu 试运行编好的命令行。
+          - name: linux-arm64
+            target: aarch64-unknown-linux-musl
+            apt: qemu-user
     steps:
       - uses: actions/checkout@v5
 
@@ -46,22 +68,55 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         run: echo "INNOTITAN_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
 
-      - name: 准备构建镜像
-        run: docker build -t innotitan-release:local scripts/packaging
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+
+      # Zig 当交叉编译的 C 编译器和链接器。
+      - name: 安装 Zig
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install -q ziglang==0.17.1 cargo-zigbuild==0.25.1
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+
+      - name: 安装系统工具
+        if: matrix.apt
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ${{ matrix.apt }}
+
+      - name: 安装 macOS 签名工具
+        if: startsWith(matrix.name, 'macos')
+        run: |
+          curl -fsSL https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz |
+            sudo tar -xz --strip-components=1 --no-same-owner -C /usr/local/bin --wildcards '*/rcodesign'
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.18.0
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
 
       - name: 编译和打包
         env:
-          TARGETS: ${{ matrix.target }}
+          TARGETS: ${{ matrix.name }}
+          WINEDEBUG: -all
           WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
-        run: |
-          docker run --rm -v "$PWD":/src -w /src \
-            -e CARGO_TERM_COLOR=always -e TARGETS -e INNOTITAN_VERSION -e WIN_CSC_LINK -e WIN_CSC_KEY_PASSWORD \
-            innotitan-release:local scripts/packaging/build.sh
+        run: scripts/packaging/build.sh
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.target }}
+          name: ${{ matrix.name }}
           path: |
             dist/*
             !dist/SHA256SUMS
