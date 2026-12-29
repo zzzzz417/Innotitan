@@ -59,7 +59,7 @@ smoke() {
   bin=$(kernel_path "$name")
   case $name in
     linux-x64) out=$("$bin" --version) ;;
-    linux-arm64) out=$(qemu-aarch64-static "$bin" --version) ;;
+    linux-arm64) out=$(qemu-aarch64 "$bin" --version) ;;
     windows-x64) out=$(wine "$bin" --version | tr -d '\r') ;;
     *) echo "$name 不能在这里试运行"; return ;;
   esac

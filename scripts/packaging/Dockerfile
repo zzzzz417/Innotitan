@@ -1,13 +1,7 @@
 # 发版用的构建镜像：在 x64 Linux 上编出 macOS、Windows、Linux 的命令行和桌面端安装包。
-# 云效按 .yunxiao/release.yml 从通用制品仓库下载它的归档再载入，本机也能用它跑 build.sh。
+# GitHub 的 release.yml 每次现场构建它，本机也能用它跑 build.sh：
 #
-#   本机用：docker build --platform linux/amd64 -t innotitan-release:local scripts/packaging
-#   给云效：docker buildx build --platform linux/amd64 --provenance=false -t innotitan-release:local \
-#             --output type=docker,dest=-,compression=uncompressed,force-compression=true scripts/packaging \
-#             | xz -T0 > innotitan-release.tar.xz
-#
-# 云效的单个制品最大 2G，直接 docker save 会超，所以导出不压缩的层再整体用 xz 压。
-# 改了这里的版本要重新做归档、重新上传。
+#   docker build --platform linux/amd64 -t innotitan-release:local scripts/packaging
 FROM node:24-bookworm
 
 ARG RUST_VERSION=1.100.1
@@ -37,6 +31,9 @@ RUN curl -fsSL "https://github.com/indygreg/apple-platform-rs/releases/download/
   | tar -xz --strip-components=1 --no-same-owner -C /usr/local/bin --wildcards '*/rcodesign'
 
 RUN npm install -g "pnpm@$PNPM_VERSION"
+
+# 挂进来的代码属于别的用户（如 GitHub 的 runner），不加这句 git 会拒绝读。
+RUN git config --system --add safe.directory '*'
 
 # 先建好 wine 的环境，免得每次打包都等它初始化。
 # Debian 12 的 wine 8 没有 bcryptprimitives.dll，Rust 程序取随机数要用，补上才能试运行 Windows 的命令行。
