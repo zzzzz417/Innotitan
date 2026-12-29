@@ -36,3 +36,7 @@ linux:
   icon: public/icon-512.png
   category: Graphics
   target: AppImage
+
+# 默认的旧版启动程序在 ARM64 上要系统装了 libz.so（一般只有开发包有），还要 libfuse2；新版自带这些。
+toolsets:
+  appimage: 1.0.3
