@@ -91,6 +91,7 @@ jobs:
             ${{ runner.temp }}/e2e/innotitan-e2e-*/*.png
             ${{ runner.temp }}/e2e/innotitan-e2e-*/*.txt
           if-no-files-found: ignore
+          retention-days: 3
 
       - name: 上传编译结果
         uses: actions/upload-artifact@v4
@@ -98,3 +99,4 @@ jobs:
           name: desktop-dist
           path: apps/desktop/dist
           if-no-files-found: error
+          retention-days: 3
