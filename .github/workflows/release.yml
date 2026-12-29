@@ -1,11 +1,10 @@
-# 推送 v 开头的 tag（如 v0.1.0）时，编译 macOS、Windows、Linux 的命令行（x64 和 ARM64）和桌面端安装包，
-# 发布到 GitHub Release。也可以在 Actions 页面手动运行：只编译，安装包在这次运行的 artifacts 里，不发布。
+# 推送 v 开头的 tag（如 v0.1.0）时，在 Linux 上交叉编译 macOS、Windows、Linux 的命令行（x64 和 ARM64）
+# 和桌面端安装包，发布到 GitHub Release。也可以在 Actions 页面手动运行：只编译，安装包在这次运行的 artifacts 里，不发布。
 #
-# 桌面端用到的仓库设置（都可以不设）：
-#   密钥 MAC_CSC_LINK、MAC_CSC_KEY_PASSWORD    macOS 签名证书（.p12 的 base64）和密码
-#   密钥 APPLE_ID、APPLE_APP_SPECIFIC_PASSWORD、APPLE_TEAM_ID    macOS 公证
-#   密钥 WIN_CSC_LINK、WIN_CSC_KEY_PASSWORD    Windows 签名证书和密码
-# 没有证书时出未签名的安装包。
+# 工具都在 scripts/packaging/Dockerfile 的镜像里，编译和打包在 scripts/packaging/build.sh，本机有 Docker 也能跑。
+#
+# Windows 签名（可以不设）：仓库密钥 WIN_CSC_LINK（.p12 的 base64）、WIN_CSC_KEY_PASSWORD。
+# macOS 的包只有临时签名，没有证书签名和公证。
 name: Release
 
 on:
@@ -17,216 +16,62 @@ on:
 permissions:
   contents: write
 
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
-  cli:
-    name: 命令行 ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    # 标了 optional 的平台编译失败不影响发布，只是这次没有它的包。
-    continue-on-error: ${{ matrix.optional || false }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # macOS：Apple 芯片原生编译，Intel 版在同一台机器上交叉编译（不能跑测试）。
-          - name: macos-arm64
-            os: macos-latest
-            target: aarch64-apple-darwin
-            native: true
-          - name: macos-x64
-            os: macos-latest
-            target: x86_64-apple-darwin
-          # Linux：musl 静态链接，不依赖发行版的 glibc 版本。
-          - name: linux-x64
-            os: ubuntu-latest
-            target: x86_64-unknown-linux-musl
-            native: true
-          - name: linux-arm64
-            os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-musl
-            native: true
-          - name: windows-x64
-            os: windows-latest
-            target: x86_64-pc-windows-msvc
-            native: true
-          - name: windows-arm64
-            os: windows-11-arm
-            target: aarch64-pc-windows-msvc
-            native: true
-            optional: true
+  test:
+    name: 测试
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
 
-      - name: 版本号跟 tag 走
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        run: echo "INNOTITAN_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
-
       - name: 安装 Rust
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - name: 安装 musl 工具链
-        if: contains(matrix.target, 'musl')
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
 
       - name: 测试
-        if: matrix.native
-        run: cargo test --workspace --locked --target ${{ matrix.target }}
+        run: cargo test --workspace --locked
 
-      - name: 编译
-        run: cargo build --release --locked -p innotitan-cli --target ${{ matrix.target }}
-
-      - name: 试运行
-        if: matrix.native
-        shell: bash
-        run: |
-          out="$("target/${{ matrix.target }}/release/innotitan" --version)"
-          echo "$out"
-          [[ -z "$INNOTITAN_VERSION" || "$out" == *"$INNOTITAN_VERSION"* ]]
-
-      - name: 打包
-        shell: bash
-        run: |
-          # 手动运行时没有版本号，用提交号（分支名里可能有斜杠）。
-          name="innotitan-cli-${INNOTITAN_VERSION:-${GITHUB_SHA::7}}-${{ matrix.name }}"
-          bin="target/${{ matrix.target }}/release"
-          mkdir -p "dist/$name"
-          cp README.md "dist/$name/"
-          if [[ "${{ matrix.target }}" == *windows* ]]; then
-            cp "$bin/innotitan.exe" "dist/$name/"
-            (cd dist && powershell -NoProfile -Command "Compress-Archive -Path '$name' -DestinationPath '$name.zip'")
-          else
-            cp "$bin/innotitan" "dist/$name/"
-            tar -czf "dist/$name.tar.gz" -C dist "$name"
-          fi
-          rm -rf "dist/$name"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: cli-${{ matrix.name }}
-          path: dist/*
-          if-no-files-found: error
-
-  desktop:
-    name: 桌面端 ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+  # 每个平台一台机器：按时长计费，分开跑和排队跑费用差不多，但快得多。
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: macOS Apple 芯片
-            os: macos-latest
-            target: aarch64-apple-darwin
-            builder: --mac --arm64
-          # Intel 版在 Apple 芯片的机器上交叉编译。
-          - name: macOS Intel
-            os: macos-latest
-            target: x86_64-apple-darwin
-            builder: --mac --x64
-          - name: Windows
-            os: windows-latest
-            target: x86_64-pc-windows-msvc
-            builder: --win --x64
-          # 内核静态链接，AppImage 不依赖发行版的 glibc 版本。
-          - name: Linux
-            os: ubuntu-latest
-            target: x86_64-unknown-linux-musl
-            builder: --linux --x64
+        # Windows ARM64 和 Linux ARM64 只有命令行，没有桌面端。
+        target: [macos-arm64, macos-x64, windows-x64, windows-arm64, linux-x64, linux-arm64]
     steps:
       - uses: actions/checkout@v5
 
       - name: 版本号跟 tag 走
         if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
         run: echo "INNOTITAN_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
 
-      - name: 安装 Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
+      - name: 准备构建镜像
+        run: docker build -t innotitan-release:local scripts/packaging
 
-      - name: 安装 musl 工具链
-        if: contains(matrix.target, 'musl')
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 12.18.0
-
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          cache: pnpm
-
-      - name: 编译内核
-        run: cargo build --release --locked -p innotitan-cli --target ${{ matrix.target }}
-
-      - name: 安装依赖
-        run: pnpm install --frozen-lockfile
-
-      - name: 编译界面
-        run: pnpm desktop:build
-
-      - name: 打包
-        shell: bash
-        working-directory: apps/desktop
+      - name: 编译和打包
         env:
-          INNOTITAN_KERNEL: ${{ github.workspace }}/target/${{ matrix.target }}/release/innotitan${{ contains(matrix.target, 'windows') && '.exe' || '' }}
-          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
-          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          TARGETS: ${{ matrix.target }}
           WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          node scripts/stage-kernel.mjs
-          # 证书没配时把空变量去掉（空值也会被当成配了证书），不找钥匙串里的证书，出未签名的包。
-          case "${{ runner.os }}" in
-            macOS) link="$MAC_CSC_LINK"; password="$MAC_CSC_KEY_PASSWORD" ;;
-            Windows) link="$WIN_CSC_LINK"; password="$WIN_CSC_KEY_PASSWORD" ;;
-            *) link="" ;;
-          esac
-          if [ -n "$link" ]; then
-            export CSC_LINK="$link" CSC_KEY_PASSWORD="$password"
-          else
-            export CSC_IDENTITY_AUTO_DISCOVERY=false
-          fi
-          for name in APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
-            [ -n "${!name}" ] || unset "$name"
-          done
-          # tag 发版时版本号跟 tag 走（v0.2.0 → 0.2.0），手动运行用 package.json 里的。
-          version_args=()
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            version_args=("-c.extraMetadata.version=${GITHUB_REF_NAME#v}")
-          fi
-          pnpm exec electron-builder ${{ matrix.builder }} --publish never "${version_args[@]}"
+          docker run --rm -v "$PWD":/src -w /src \
+            -e CARGO_TERM_COLOR=always -e TARGETS -e INNOTITAN_VERSION -e WIN_CSC_LINK -e WIN_CSC_KEY_PASSWORD \
+            innotitan-release:local scripts/packaging/build.sh
 
       - uses: actions/upload-artifact@v4
         with:
-          name: desktop-${{ matrix.target }}
+          name: ${{ matrix.target }}
           path: |
-            apps/desktop/release/*.dmg
-            apps/desktop/release/*.zip
-            apps/desktop/release/*.exe
-            apps/desktop/release/*.AppImage
+            dist/*
+            !dist/SHA256SUMS
           if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
   release:
     name: 发布
-    needs: [cli, desktop]
+    needs: [test, build]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
@@ -236,12 +81,13 @@ jobs:
           merge-multiple: true
 
       - name: 生成校验和
-        run: cd dist && sha256sum * > SHA256SUMS
+        run: cd dist && sha256sum -- * > SHA256SUMS
 
       - name: 发布到 GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*
+          fail_on_unmatched_files: true
           generate_release_notes: true
           # v0.2.0-beta.1 这类带连字符的 tag 标成预发布。
           prerelease: ${{ contains(github.ref_name, '-') }}
