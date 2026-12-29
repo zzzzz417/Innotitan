@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 在 x64 Linux 上编出全部平台的发布文件，放到仓库根目录的 dist/。要在 scripts/packaging/Dockerfile 的镜像里跑。
+# 在 x64 Linux 上编出全部平台的发布文件，放到仓库根目录的 dist/。要用的工具见 .github/workflows/release.yml 里的安装步骤。
 #
 #   scripts/packaging/build.sh                 全部
 #   scripts/packaging/build.sh kernel          只编各平台的内核
@@ -137,8 +137,11 @@ for step in "$@"; do
     kernel) for t in $TARGETS; do build_kernel "$t"; smoke "$t"; done ;;
     cli) for t in $TARGETS; do package_cli "$t"; done ;;
     desktop)
+      # 只有命令行的平台不用编界面。
+      [[ $TARGETS =~ linux-x64|windows-x64|macos- ]] || continue
       pnpm install --frozen-lockfile
-      pnpm desktop:build
+      # 8 GB 内存的机器上 Node 默认只给约 2 GB 堆，编界面不够。
+      NODE_OPTIONS=--max-old-space-size=4096 pnpm desktop:build
       for t in $TARGETS; do package_desktop "$t"; done
       ;;
     *) echo "不认识的步骤 $step（kernel、cli、desktop）" >&2; exit 1 ;;
