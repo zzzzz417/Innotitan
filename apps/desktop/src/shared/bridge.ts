@@ -115,6 +115,8 @@ export interface WindowChrome {
   titleBar: string;
   symbol: string;
   dark: boolean;
+  /** 仅临时覆盖标题栏按钮区域颜色（如弹窗遮罩），不持久化也不改窗口底色。 */
+  transient?: boolean;
 }
 
 export interface WindowBridge {

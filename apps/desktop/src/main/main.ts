@@ -124,12 +124,18 @@ let canFlush = false;
 /** 已经写完盘，可以真的关了。 */
 let closeAllowed = false;
 
+/** 弹窗遮罩等临时覆盖的标题栏颜色；不落盘，切主题或关弹窗时清掉。 */
+let transientChrome: ReturnType<typeof parseColors> = null;
+
 const titleBarHeight = () => Math.round(TITLE_BAR_HEIGHT * windowState.zoom);
-const overlay = () => ({
-  color: windowState.colors.titleBar,
-  symbolColor: windowState.colors.symbol,
-  height: titleBarHeight() - 1, // 留出标题栏下边那条线。
-});
+const overlay = () => {
+  const colors = transientChrome ?? windowState.colors;
+  return {
+    color: colors.titleBar,
+    symbolColor: colors.symbol,
+    height: titleBarHeight() - 1, // 留出标题栏下边那条线。
+  };
+};
 /** 红绿灯在标题栏里上下居中。 */
 const trafficLights = () => ({ x: 16, y: Math.round((titleBarHeight() - 14) / 2) });
 
@@ -429,6 +435,12 @@ function registerIpc(): void {
   listen(IPC.windowChrome, (value) => {
     const colors = parseColors(value);
     if (!colors || !win) return;
+    if ((value as { transient?: unknown } | null)?.transient === true) {
+      transientChrome = colors;
+      applyTitleBar();
+      return;
+    }
+    transientChrome = null;
     windowState.colors = colors;
     // 原生菜单、对话框和窗口边框跟着界面主题。
     nativeTheme.themeSource = colors.dark ? 'dark' : 'light';
