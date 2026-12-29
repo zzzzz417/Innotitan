@@ -5,8 +5,8 @@
 # 构建镜像存在通用制品仓库里，作为流水线源自动下载，任务里 docker load 后在镜像里编译。
 #
 # 用之前：
-#   1. 按 scripts/packaging/Dockerfile 开头的命令做出 innotitan-release.tar.xz，上传到通用制品仓库，
-#      制品名 innotitan-release.tar.xz。改了 Dockerfile 要重新做、重新上传。
+#   1. 按 scripts/packaging/Dockerfile 开头的命令做出构建镜像的归档，上传到通用制品仓库，
+#      制品名 innotitan/action/innotitan-action.tar.gz（内容是 xz 或 gzip 压缩都行）。改了 Dockerfile 要重新做、重新上传。
 #   2. 把下面 <...> 的地方换成自己的：代码源和 Packages 的服务连接 ID、制品仓库 ID。
 #   3. 在云效新建 YAML 流水线，把这个文件的内容贴进去，并给任务打开「开启 Docker Daemon」。
 #
@@ -30,7 +30,7 @@ sources:
     type: packages
     repoType: generic
     repo: <通用制品仓库 ID>
-    artifact: innotitan-release.tar.xz
+    artifact: innotitan/action/innotitan-action.tar.gz
     version: latest
     certificate:
       type: serviceConnection
@@ -48,7 +48,8 @@ stages:
           group: public/cn-beijing
           # 云效的官方镜像，带 docker 命令。
           container: build-steps-public-registry.cn-beijing.cr.aliyuncs.com/build-steps/alinux3:latest
-        instanceType: XLARGE_8C16G
+          # 要写在 runsOn 里才生效；默认规格内存小，下载构建镜像时进程会被杀掉（Killed）。
+          instanceType: XLARGE_8C16G
         timeoutMinutes: 240
         steps:
           build:
@@ -61,8 +62,8 @@ stages:
                 case "${CI_COMMIT_REF_NAME}" in
                   v*) export INNOTITAN_VERSION="$(echo "${CI_COMMIT_REF_NAME}" | cut -c2-)" ;;
                 esac
-                image=$(find /root/workspace -name innotitan-release.tar.xz -type f | head -n 1)
-                [ -n "$image" ] || { echo "没找到构建镜像 innotitan-release.tar.xz，检查制品源 build_image"; exit 1; }
+                image=$(find /root/workspace -name innotitan-action.tar.gz -type f | head -n 1)
+                [ -n "$image" ] || { echo "没找到构建镜像 innotitan-action.tar.gz，检查制品源 build_image"; exit 1; }
                 bash scripts/packaging/ci.sh "$image"
           upload:
             step: ArtifactUpload
