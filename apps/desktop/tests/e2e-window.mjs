@@ -17,7 +17,7 @@ const work = mkdtempSync(join(tmpdir(), 'innotitan-e2e-window-'));
 const home = join(work, 'home');
 const projects = join(home, 'projects');
 mkdirSync(projects, { recursive: true });
-writeFileSync(join(projects, 'main.scad'), 'cube([20, 10, 5]);\n');
+writeFileSync(join(projects, 'main.scad'), 'cube([200, 10, 10]);\n');
 
 const server = createServer((_req, res) => {
   res.writeHead(200, { 'content-type': 'application/json' });
@@ -142,6 +142,33 @@ for (const [id, button] of [['toggleProjects', 'workspace-toggle-projects'], ['t
   await first.expect(`${id} 还原`, `return ${expanded(button)} === '${before}'`);
   await sleep(400);
 }
+
+// 切到正交投影：视角不变，整根长条还在画面里（以前会转到端面再放得很大）。相机没有对外的接口，从 React 里找。
+const camera = `
+  const button = document.querySelector('[data-testid="preview-toggle-orthographic"]');
+  let controls = null;
+  for (let fiber = button[Object.keys(button).find((k) => k.startsWith('__reactFiber'))]; fiber && !controls; fiber = fiber.return)
+    for (let hook = fiber.memoizedState; hook?.next !== undefined && !controls; hook = hook.next)
+      if (hook.memoizedState?.current?.fitToSphere) controls = hook.memoizedState.current;
+  const { theta, phi } = controls._spherical;
+  const { type, zoom, left, right, top, bottom } = controls.camera;
+  return { type, theta, phi, moving: controls.active, seen: Math.min(right - left, top - bottom) / zoom };`;
+const settled = (type) =>
+  first.until(type, async () => {
+    const now = await first.page.run(camera);
+    return now.type === type && !now.moving && now;
+  }, 20);
+const toggle = `document.querySelector('[data-testid="preview-toggle-orthographic"]').click()`;
+await first.expect('模型渲染完', `return document.body.innerText.includes('已完成')`);
+await sleep(500);
+const perspective = await settled('PerspectiveCamera');
+await first.page.run(toggle);
+await sleep(500);
+const flat = await settled('OrthographicCamera');
+assert.ok(Math.abs(flat.theta - perspective.theta) < 0.01 && Math.abs(flat.phi - perspective.phi) < 0.01, `视角变了：${JSON.stringify([perspective, flat])}`);
+assert.ok(flat.seen > 200 && flat.seen < 300, `画面里能看到 ${flat.seen} mm，模型长 200 mm`);
+await first.page.run(toggle);
+await settled('PerspectiveCamera');
 
 // 首页是启动页，不是空白页；从那里回到原来的项目。
 await first.page.run(`document.querySelector('a[href="/home/"]').click()`);

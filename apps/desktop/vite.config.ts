@@ -189,6 +189,12 @@ const uiPatches: Record<string, Array<[string, string]>> = {
   '/components/ThreeViewer.tsx': [
     ["import { TbAlertTriangle, TbCube,", "import { TbAlertTriangle, TbCube, TbHammer,"],
     ['<TbTool aria-hidden size={16} />\n      <span>建模工作台', '<TbHammer aria-hidden size={16} />\n      <span>建模工作台'],
+    // 正交取景原来用 fitToBox：它会把视角转到最近的正侧面再放大到占满，长条形的模型一点就只剩一个巨大的端面。
+    // 改成和透视一样按包围球取景：视角不动，大小也接得上。
+    [
+      'return cameraControls.fitToBox(\n    frame.box,\n    enableTransition,\n    getFitPaddingOptions(frame.box, sceneStyle)\n  );',
+      'return cameraControls.fitToSphere(\n    getExpandedFitBox(frame.box, sceneStyle).getBoundingSphere(new THREE.Sphere()),\n    enableTransition\n  );',
+    ],
   ],
 };
 
