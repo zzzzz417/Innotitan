@@ -37,6 +37,7 @@ import './desktop.css';
 import { desktopBridge, installKernelState, waitForKernel } from './desktop/kernel';
 import { loadConversationRecords } from './aiConversationService.desktop';
 import { flushWorkspace, installDiskWatcher, loadWorkspaceSnapshot, startWorkspaceSync } from './desktop/workspace';
+import { UpdateNotice } from './desktop/UpdateNotice';
 import { DesktopWindowTitle } from './desktop/DesktopWindowTitle';
 import { installCommands } from './desktop/commands';
 import { installWindowChrome } from './desktop/windowChrome';
@@ -112,6 +113,7 @@ if (window.__UNSUPPORTED_BROWSER) {
         <ThemeProvider>
           <DocumentLanguageSync />
           <DesktopWindowTitle />
+          <UpdateNotice />
           <AnalyticsRuntimeProvider>
             <ErrorBoundary>
               <MobileWebBackNavigationBoundary>
@@ -133,9 +135,10 @@ if (window.__UNSUPPORTED_BROWSER) {
     try {
       installKernelState();
       // 内核起不来（最常见的是还没填模型密钥）时把原因显示出来；内核会自己重试，填好后自动进入。
-      await waitForKernel((message) =>
-        renderBootMessage('还不能开始', message, () => void desktopBridge().retryKernel())
-      );
+      await waitForKernel((message) => {
+        renderBootMessage('还不能开始', message, () => void desktopBridge().retryKernel());
+        desktopBridge().updates.pageReady();
+      });
 
       // Local project recovery snapshots must be readable before the workspace restores them.
       await hydrateRecoveryStorageWithin(RECOVERY_STORAGE_HYDRATE_TIMEOUT_MS);
