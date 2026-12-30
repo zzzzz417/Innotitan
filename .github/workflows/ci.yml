@@ -81,6 +81,7 @@ jobs:
           node apps/desktop/tests/e2e-link.mjs
           node apps/desktop/tests/e2e-parts.mjs
           node apps/desktop/tests/e2e-window.mjs
+          node apps/desktop/tests/e2e-update.mjs
 
       - name: 上传端到端测试的截图
         if: failure()

@@ -8,6 +8,8 @@
 #   密钥 APPLE_ID、APPLE_APP_SPECIFIC_PASSWORD、APPLE_TEAM_ID    macOS 公证
 #   密钥 WIN_CSC_LINK、WIN_CSC_KEY_PASSWORD    Windows 签名证书和密码
 # 没有证书时出未签名的安装包。
+#   密钥 UPDATE_SIGNING_KEY    热更新清单的签名私钥（PEM 全文），用 pnpm update:keygen 生成；
+#                              公钥在 apps/desktop/update-keys.json，那里是空的时不发热更新
 name: Release
 
 on:
@@ -34,28 +36,34 @@ jobs:
             os: macos-latest
             target: aarch64-apple-darwin
             builder: --mac --arm64
+            update: darwin-arm64
           # Intel 版在 Apple 芯片的机器上交叉编译，用 Rosetta 跑测试。
           - name: macos-x64
             os: macos-latest
             target: x86_64-apple-darwin
             builder: --mac --x64
+            update: darwin-x64
           - name: windows-x64
             os: windows-latest
             target: x86_64-pc-windows-msvc
             builder: --win --x64
+            update: win32-x64
           - name: windows-arm64
             os: windows-11-arm
             target: aarch64-pc-windows-msvc
             builder: --win --arm64
+            update: win32-arm64
           # Linux：内核用 musl 静态链接，不依赖发行版的 glibc 版本。
           - name: linux-x64
             os: ubuntu-latest
             target: x86_64-unknown-linux-musl
             builder: --linux --x64
+            update: linux-x64
           - name: linux-arm64
             os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
             builder: --linux --arm64
+            update: linux-arm64
     steps:
       - uses: actions/checkout@v5
 
@@ -163,6 +171,12 @@ jobs:
           fi
           pnpm exec electron-builder ${{ matrix.builder }} --publish never "${version_args[@]}"
 
+      # 和安装包用同一份界面和内核；清单在发布时才签名，私钥不给编译的机器。
+      - name: 打热更新文件
+        shell: bash
+        working-directory: apps/desktop
+        run: node scripts/build-update.mjs --platform ${{ matrix.update }} --version "$INNOTITAN_VERSION"
+
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
@@ -172,6 +186,7 @@ jobs:
             apps/desktop/release/*.zip
             apps/desktop/release/*.exe
             apps/desktop/release/*.AppImage
+            apps/desktop/release/update/*
           if-no-files-found: error
           # 都是压缩过的文件。发布后 Release 里有一份，这里只留几天备用。
           compression-level: 0
@@ -183,6 +198,8 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v5
+
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -197,6 +214,12 @@ jobs:
           [ "$(ls dist/*.dmg | wc -l)" -eq 2 ]
           [ "$(ls dist/*.exe | wc -l)" -eq 2 ]
           [ "$(ls dist/*.AppImage | wc -l)" -eq 2 ]
+          [ "$(ls dist/update-*.unsigned.json | wc -l)" -eq 6 ]
+
+      - name: 签热更新清单
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: node apps/desktop/scripts/sign-update.mjs dist
 
       - name: 生成校验和
         run: cd dist && sha256sum * > SHA256SUMS
