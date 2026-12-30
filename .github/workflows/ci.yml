@@ -77,11 +77,23 @@ jobs:
           TMPDIR: ${{ runner.temp }}/e2e
         run: |
           mkdir -p "$TMPDIR"
-          node apps/desktop/tests/e2e.mjs
-          node apps/desktop/tests/e2e-link.mjs
-          node apps/desktop/tests/e2e-parts.mjs
-          node apps/desktop/tests/e2e-window.mjs
-          node apps/desktop/tests/e2e-update.mjs
+          # 一个没过也接着跑后面的；原因写成注解，在运行页面上直接能看到。
+          failed=0
+          for name in e2e e2e-link e2e-parts e2e-window e2e-update; do
+            echo "::group::$name"
+            code=0
+            node "apps/desktop/tests/$name.mjs" > "$TMPDIR/$name.log" 2>&1 || code=$?
+            cat "$TMPDIR/$name.log"
+            echo "::endgroup::"
+            if [ "$code" -ne 0 ]; then
+              failed=1
+              reason="$(grep -m1 -A12 -E '^[A-Za-z]*Error( \[[A-Z_]+\])?: ' "$TMPDIR/$name.log" | cut -c1-500 || true)"
+              reason="${reason:-退出码 $code}"
+              reason="${reason//'%'/%25}"
+              echo "::error title=$name 没通过::${reason//$'\n'/%0A}"
+            fi
+          done
+          exit "$failed"
 
       - name: 上传端到端测试的截图
         if: failure()
@@ -89,6 +101,7 @@ jobs:
         with:
           name: e2e
           path: |
+            ${{ runner.temp }}/e2e/*.log
             ${{ runner.temp }}/e2e/innotitan-e2e-*/*.png
             ${{ runner.temp }}/e2e/innotitan-e2e-*/*.txt
           if-no-files-found: ignore
