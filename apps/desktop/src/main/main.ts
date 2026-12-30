@@ -2,7 +2,8 @@
 // 智能体的每一轮都在内核里跑；项目文件在工作区目录（<数据目录>/projects）里，界面和内核读写同一批文件。
 // 界面在沙箱里运行，只能通过 preload 暴露的桥调内核、读写工作区。
 
-import { createWriteStream, existsSync, readFileSync, statSync, writeFileSync, type WriteStream } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { accessSync, chmodSync, constants, copyFileSync, createWriteStream, existsSync, readFileSync, renameSync, statSync, writeFileSync, type WriteStream } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -29,6 +30,8 @@ import {
 import { isMainCommand, type Command, type DesktopOs, type MainCommand, type MenuLocale } from '../shared/menu.js';
 import { Kernel, RpcFailure } from './kernel.js';
 import { installMenu } from './menu.js';
+import type { Boot } from './release.js';
+import { readUpdateSettings, Updater } from './updater.js';
 import {
   loadWindowState,
   MIN_SIZE,
@@ -69,10 +72,8 @@ const DATA_HOME = process.env.INNOTITAN_HOME || join(homedir(), '.innotitan');
 const WORKSPACE = join(DATA_HOME, 'projects');
 const CONVERSATIONS = join(DATA_HOME, 'conversations');
 
-// 开发自测：界面自己的浏览器存储（localStorage、IndexedDB）放到指定目录，不和平时用的混在一起。
-if (!app.isPackaged && process.env.INNOTITAN_DESKTOP_USER_DATA) {
-  app.setPath('userData', process.env.INNOTITAN_DESKTOP_USER_DATA);
-}
+/** 外壳（src/boot）选好的这一版：版本号、内核在哪、更新目录。 */
+const boot = (globalThis as unknown as { innotitanBoot: Boot }).innotitanBoot;
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -87,9 +88,9 @@ const pendingRequests = new Set<string>();
 
 let kernelLog: WriteStream | null = null;
 const kernel = new Kernel({
-  binary: kernelBinary(),
+  binary: process.env.INNOTITAN_BIN || boot.kernel,
   initialize: {
-    clientInfo: { name: 'innotitan-desktop', version: app.getVersion() },
+    clientInfo: { name: 'innotitan-desktop', version: boot.version },
     capabilities: { askUser: true, stepExport: false, render: true },
   },
   log: (line) => {
@@ -97,14 +98,6 @@ const kernel = new Kernel({
     if (!app.isPackaged) console.error(`[内核] ${line}`);
   },
 });
-
-function kernelBinary(): string {
-  const exe = process.platform === 'win32' ? 'innotitan.exe' : 'innotitan';
-  if (process.env.INNOTITAN_BIN) return process.env.INNOTITAN_BIN;
-  if (app.isPackaged) return join(process.resourcesPath, 'bin', exe);
-  // 开发时用仓库里编译出来的内核（先 cargo build）。
-  return resolve(app.getAppPath(), '../../target/debug', exe);
-}
 
 // ---------------------------------------------------------------------------
 // 窗口
@@ -262,6 +255,9 @@ function runMain(command: MainCommand): void {
       return void shell.openPath(DATA_HOME);
     case 'openLogs':
       return void shell.openPath(app.getPath('logs'));
+    case 'checkUpdates':
+      send(IPC.updateAsk, null);
+      return void updater.check(true);
     case 'closeWindow':
       return win?.close();
     case 'quit':
@@ -341,7 +337,9 @@ function send(channel: string, payload: unknown): void {
 // ---------------------------------------------------------------------------
 
 kernel.on('state', (state) => {
+  confirmBoot();
   if (state.status !== 'ready') {
+    activeTurns.clear();
     // 内核重启后，之前的请求都作废了。
     for (const id of pendingRequests) send(IPC.kernelNotification, { method: '$/cancelRequest', params: { id } });
     pendingRequests.clear();
@@ -350,6 +348,9 @@ kernel.on('state', (state) => {
 });
 
 kernel.on('notification', (method, params) => {
+  const turn = (params as { turnId?: string } | null)?.turnId ?? '';
+  if (method === 'turn/started') activeTurns.add(turn);
+  else if (['turn/completed', 'turn/failed', 'turn/interrupted'].includes(method)) activeTurns.delete(turn);
   if (method === '$/cancelRequest') pendingRequests.delete((params as { id?: string } | null)?.id ?? '');
   send(IPC.kernelNotification, { method, params });
 });
@@ -456,6 +457,21 @@ function registerIpc(): void {
     canFlush = true;
   });
 
+  handle(IPC.updateInfo, () => updater.info());
+  handle(IPC.updateCheck, () => updater.check(true));
+  handle(IPC.updateRestart, (force) => {
+    if (activeTurns.size > 0 && force !== true) return false;
+    if (updater.ready) {
+      installOnQuit = true;
+      app.quit();
+    }
+    return true;
+  });
+  listen(IPC.updatePageReady, () => {
+    pageReady = true;
+    confirmBoot();
+  });
+
   handle(IPC.workspaceLoad, () => loadWorkspace(WORKSPACE));
   handle(IPC.workspaceRead, (paths) => readWorkspaceFiles(WORKSPACE, paths));
   handle(IPC.workspaceWrite, (path, content) => writeWorkspaceFile(WORKSPACE, path, content));
@@ -541,6 +557,83 @@ function serveRenderer(): void {
 }
 
 // ---------------------------------------------------------------------------
+// 更新
+// ---------------------------------------------------------------------------
+
+const FIRST_CHECK_MS = 10_000;
+const CHECK_EVERY_MS = 6 * 3600_000;
+/** 打开不到这么久就退出的，还看不出这一版能不能用。 */
+const QUICK_QUIT_MS = 15_000;
+
+/** 正在跑的对话轮次。 */
+const activeTurns = new Set<string>();
+let pageReady = false;
+let confirmed = false;
+let installOnQuit = false;
+let updateLog: WriteStream | null = null;
+
+const updater = new Updater({
+  boot,
+  home: DATA_HOME,
+  electron: process.versions.electron!,
+  // Electron 的 fetch 走系统代理。
+  fetch: (url, init) => net.fetch(url, init),
+  // 没签名的 macOS 应用不能替换自己；Linux 只有 AppImage 是一个能换的文件。
+  canInstall: process.platform === 'win32' || (process.platform === 'linux' && canReplaceAppImage()),
+  onStatus: (status) => send(IPC.updateStatus, status),
+  log: (line) => {
+    updateLog?.write(`${new Date().toISOString()} ${line}\n`);
+    if (!app.isPackaged) console.error(`[更新] ${line}`);
+  },
+});
+
+function canReplaceAppImage(): boolean {
+  if (!process.env.APPIMAGE) return false;
+  try {
+    accessSync(dirname(process.env.APPIMAGE), constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 页面和内核都起来了，这一版就算能用，以后不会退回去。 */
+function confirmBoot(): void {
+  if (confirmed || !pageReady || !kernel.answered) return;
+  confirmed = true;
+  boot.confirm();
+  void updater.clean().catch(() => undefined);
+}
+
+function scheduleUpdates(): void {
+  const check = async () => {
+    const { auto } = await readUpdateSettings(DATA_HOME).catch(() => ({ auto: false }));
+    if (auto) await updater.check(false);
+  };
+  setTimeout(() => void check(), Number((!app.isPackaged && process.env.INNOTITAN_DESKTOP_UPDATE_DELAY) || FIRST_CHECK_MS));
+  setInterval(() => void check(), CHECK_EVERY_MS);
+}
+
+/** 东西都写完盘、内核停了之后：换安装包，或者直接重启（换版本由外壳做）。 */
+function installAndRestart(): void {
+  const { ready } = updater;
+  if (!ready) return;
+  const appImage = process.env.APPIMAGE;
+  if (ready.kind === 'installer' && process.platform === 'win32') {
+    // 静默安装，装完自己打开；装给所有用户的，安装程序会要管理员权限。
+    spawn(ready.path, ['/S', '--updated', '--force-run'], { detached: true, stdio: 'ignore' }).unref();
+    return;
+  }
+  if (ready.kind === 'installer' && appImage) {
+    // 先复制到旁边再改名：运行中的文件不能直接写，中途断了旧的也还在。
+    copyFileSync(ready.path, `${appImage}.new`);
+    chmodSync(`${appImage}.new`, 0o755);
+    renameSync(`${appImage}.new`, appImage);
+  }
+  app.relaunch(appImage ? { execPath: appImage } : undefined);
+}
+
+// ---------------------------------------------------------------------------
 // 应用
 // ---------------------------------------------------------------------------
 
@@ -574,13 +667,20 @@ if (!app.requestSingleInstanceLock()) {
     void flushPage()
       .then(() => {
         closeAllowed = true;
+        if (!confirmed && process.uptime() * 1000 < QUICK_QUIT_MS) boot.forgive();
         return kernel.stop();
       })
+      .then(() => {
+        if (installOnQuit) installAndRestart();
+      })
+      .catch((error: unknown) => updateLog?.write(`${new Date().toISOString()} 退出时出错：${String(error)}\n`))
       .finally(() => app.quit());
   });
 
   void app.whenReady().then(() => {
     kernelLog = createWriteStream(join(app.getPath('logs'), 'kernel.log'), { flags: 'a' });
+    updateLog = createWriteStream(join(app.getPath('logs'), 'update.log'), { flags: 'a' });
+    app.setAboutPanelOptions({ applicationVersion: boot.version });
     windowState = loadWindowState(windowStatePath());
     nativeTheme.themeSource = windowState.colors.dark ? 'dark' : 'light';
     serveRenderer();
@@ -588,5 +688,6 @@ if (!app.requestSingleInstanceLock()) {
     buildMenu('zh-CN');
     kernel.start();
     createWindow();
+    scheduleUpdates();
   });
 }

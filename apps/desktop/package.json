@@ -3,7 +3,7 @@
   "version": "0.1.2",
   "private": true,
   "type": "module",
-  "main": "dist/main/main.js",
+  "main": "dist/boot/boot.mjs",
   "description": "innotitan 桌面端：Electron 壳 + Web 端界面 + innotitan 内核。主进程和界面都打包成单文件，安装包里不带 node_modules。",
   "scripts": {
     "dev": "pnpm build && electron .",
@@ -12,7 +12,8 @@
     "build:renderer": "node scripts/sync-openscad-threaded.mjs && vite build",
     "type-check": "tsc -p tsconfig.main.json && tsc -p tsconfig.json && tsc -p tsconfig.node.json",
     "test": "node scripts/build-main.mjs && node --test \"dist/test/*.test.js\"",
-    "test:e2e": "cargo build -p innotitan-cli && pnpm build && node tests/e2e.mjs && node tests/e2e-link.mjs && node tests/e2e-parts.mjs && node tests/e2e-window.mjs",
+    "test:e2e": "cargo build -p innotitan-cli && pnpm build && node tests/e2e.mjs && node tests/e2e-link.mjs && node tests/e2e-parts.mjs && node tests/e2e-window.mjs && node tests/e2e-update.mjs",
+    "update:keygen": "node scripts/update-keygen.mjs",
     "dist": "pnpm build && node scripts/stage-kernel.mjs && electron-builder --publish never"
   },
   "devDependencies": {
