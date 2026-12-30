@@ -8,6 +8,7 @@ import {
   type IncomingRequest,
   type KernelState,
   type RespondMessage,
+  type UpdateStatus,
   type WindowInfo,
 } from '../shared/bridge';
 import type { DesktopOs, PageCommand } from '../shared/menu';
@@ -44,6 +45,14 @@ const bridge: DesktopBridge = {
       });
       ipcRenderer.send(IPC.windowCanFlush);
     },
+  },
+  updates: {
+    info: () => ipcRenderer.invoke(IPC.updateInfo),
+    check: () => ipcRenderer.invoke(IPC.updateCheck),
+    restart: (force) => ipcRenderer.invoke(IPC.updateRestart, force),
+    onStatus: (listener) => subscribe<UpdateStatus>(IPC.updateStatus, listener),
+    onAsk: (listener) => subscribe<null>(IPC.updateAsk, () => listener()),
+    pageReady: () => ipcRenderer.send(IPC.updatePageReady),
   },
   kernelState: () => ipcRenderer.invoke(IPC.kernelState),
   retryKernel: () => ipcRenderer.invoke(IPC.kernelRetry),

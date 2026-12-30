@@ -28,6 +28,29 @@ pnpm desktop:dist                        # 输出到 apps/desktop/release/
 - **签名**：钥匙串里有开发者证书时 electron-builder 会自动用；不想签就加 `CSC_IDENTITY_AUTO_DISCOVERY=false`。未签名的 `.dmg` 在别的 Mac 上会被拦，要右键打开或 `xattr -cr /Applications/Innotitan.app`。
 - **GitHub Actions**：推送 `v*` tag 时 `release.yml` 编译 macOS、Windows、Linux（各有 x64 和 ARM64）的安装包，和命令行一起发布；在 Actions 页面手动运行只编译，安装包在 artifacts 里。签名证书在仓库的密钥里配，见 `release.yml` 开头。
 
+## 更新
+
+自己做的更新流程，没用 Electron 的 `autoUpdater`。打开 10 秒后、之后每 6 小时检查一次，有新版就在后台下载，下好后提示“重启并更新”；不点的话，下次打开时自动换上。也可以自己检查：设置 → 关于，或菜单“检查更新…”（Windows / Linux 在“帮助”里，macOS 在应用菜单里）。
+
+默认从 GitHub 的最新 Release 取，在数据目录的 `settings.json` 里改（都可以不写，改完下次检查就生效）：
+
+```json
+{ "update": { "auto": true, "url": "https://github.com/zzzzz417/Innotitan/releases/latest/download" } }
+```
+
+`auto` 设为 `false` 时只在自己点的时候检查。`url` 可以换成任何放着同样文件的地址（把 Release 里的 `update-*` 和安装包原样放过去），不要登录就能下载。
+
+- **平时**只下载变了的文件（主进程、界面、内核），放进 `<数据目录>/updates/versions/<版本>/`。每次启动由外壳核对签名和每个文件的校验和，再加载。
+- **Electron 或外壳变了**才换整个安装包：Windows 静默安装，Linux 替换 AppImage，macOS 给下载链接（没签名的应用不能替换自己）。
+- **新版起不来**（连续两次没走到页面和内核都就绪，或主进程一加载就出错）会退回上一版，这个版本不再自动装。过程记在日志目录的 `update.log`。
+
+发版前要配一次签名密钥，没配时发版不带热更新，应用里显示“没有配置更新公钥”：
+
+1. `pnpm --filter innotitan-desktop update:keygen <仓库外的私钥文件>`，提交改动的 `update-keys.json`。
+2. 把私钥文件的内容存进 GitHub 仓库的密钥 `UPDATE_SIGNING_KEY`，再离线备份一份。私钥丢了或泄露了，装着旧安装包的用户都要手动重装。
+
+`src/boot`（外壳）跟着安装包走，热更新换不掉它。改了它、清单格式或它交给主进程的东西，把 `src/main/release.ts` 的 `SHELL` 加一；Electron 升级不用管，会自动认出来。带这套外壳之前的旧版要手动装一次。
+
 ## 数据
 
 都在数据目录（`INNOTITAN_HOME`，默认 `~/.innotitan`），和命令行共用：
@@ -41,7 +64,8 @@ pnpm desktop:dist                        # 输出到 apps/desktop/release/
 
 ## 结构
 
-- `src/main`：主进程。`kernel.ts` 管内核子进程（JSON-RPC、重启）；`main.ts` 管窗口、`app://` 协议（跨源隔离头、`/api` 只在本地答模型列表，其他 404）；`projectFiles.ts`、`conversations.ts` 替界面读写工作区和对话。
+- `src/boot`：外壳，应用的入口。选一版载荷（下载的或安装包自带的）加载。
+- `src/main`：主进程。`release.ts` 是清单验签和版本目录，`updater.ts` 是检查和下载。`kernel.ts` 管内核子进程（JSON-RPC、重启）；`main.ts` 管窗口、`app://` 协议（跨源隔离头、`/api` 只在本地答模型列表，其他 404）；`projectFiles.ts`、`conversations.ts` 替界面读写工作区和对话。
   - `windowState.ts`：窗口位置大小、界面缩放、标题栏颜色，记在 Electron 用户数据目录的 `window.json`。
   - 顶栏就是系统标题栏：macOS 留出红绿灯的位置，Windows / Linux 右边是系统画的窗口按钮，颜色跟主题。样式在 `src/renderer/desktop.css`。
 - `src/shared/menu.ts`：菜单和快捷键只定义这一份。macOS 建成系统菜单栏；Windows / Linux 由 `WebMenuBar.desktop.tsx` 画在标题栏里。命令在 `main.ts`（窗口、缩放、打开目录）和 `desktop/commands.ts`（页面里的操作）里做。
@@ -60,7 +84,7 @@ pnpm desktop:dist                        # 输出到 apps/desktop/release/
 ```sh
 pnpm type-check
 pnpm test       # 主进程单元测试（假内核）
-pnpm test:e2e   # 假模型服务 + 真内核 + 真 Electron：两次启动，没填密钥的提示、建模、对话保存和恢复；再起一次走提问、编译失败、停止、模型报错、内核崩溃；分部件建模；窗口和菜单
+pnpm test:e2e   # 假模型服务 + 真内核 + 真 Electron：两次启动，没填密钥的提示、建模、对话保存和恢复；再起一次走提问、编译失败、停止、模型报错、内核崩溃；分部件建模；窗口和菜单；热更新
 ```
 
 开发自测：`INNOTITAN_DESKTOP_SMOKE=图片路径`（可加 `_SCRIPT`、`_WAIT`）启动后截图退出；`INNOTITAN_DESKTOP_USER_DATA=目录` 把界面的浏览器存储放到别处；`INNOTITAN_DESKTOP_PLATFORM=win32`（或 `linux`、`darwin`）在本机看别的系统的排版（不含那边系统画的窗口按钮）。

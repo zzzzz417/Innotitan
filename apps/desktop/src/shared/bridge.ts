@@ -133,8 +133,40 @@ export interface WindowBridge {
   onBeforeClose(flush: () => Promise<void>): void;
 }
 
+export type UpdateStatus =
+  | { phase: 'idle' | 'checking' | 'latest' }
+  | { phase: 'downloading'; version: string; percent: number; bytes: number }
+  /** 下好了，重启后换上。 */
+  | { phase: 'ready'; version: string }
+  /** 这一版要用户自己下载安装包。 */
+  | { phase: 'manual'; version: string; url: string }
+  | { phase: 'error' | 'disabled'; message: string };
+
+export interface UpdateInfo {
+  /** 正在跑的版本。 */
+  version: string;
+  auto: boolean;
+  /** 从哪里取更新；配置写错时为空。 */
+  url: string;
+  status: UpdateStatus;
+}
+
+export interface UpdateBridge {
+  info(): Promise<UpdateInfo>;
+  /** 用户点了检查；有新版会接着下载，进展从 `onStatus` 来。 */
+  check(): Promise<void>;
+  /** 重启并换上新版。有对话在跑时返回 false，`force` 时照样重启。 */
+  restart(force: boolean): Promise<boolean>;
+  onStatus(listener: (status: UpdateStatus) => void): () => void;
+  /** 从菜单点了“检查更新”。 */
+  onAsk(listener: () => void): () => void;
+  /** 页面起来了，这一版的界面能用。 */
+  pageReady(): void;
+}
+
 export interface DesktopBridge {
   window: WindowBridge;
+  updates: UpdateBridge;
   kernelState(): Promise<KernelState>;
   retryKernel(): Promise<void>;
   onKernelState(listener: (state: KernelState) => void): () => void;
@@ -166,6 +198,12 @@ export const IPC = {
   windowCanFlush: 'window:canFlush',
   windowFlush: 'window:flush',
   windowFlushed: 'window:flushed',
+  updateInfo: 'update:info',
+  updateCheck: 'update:check',
+  updateRestart: 'update:restart',
+  updateStatus: 'update:status',
+  updateAsk: 'update:ask',
+  updatePageReady: 'update:pageReady',
   workspaceLoad: 'workspace:load',
   workspaceRead: 'workspace:read',
   workspaceWrite: 'workspace:write',

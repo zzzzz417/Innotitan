@@ -10,6 +10,7 @@ export const MAIN_COMMANDS = [
   'openProjects',
   'openConfig',
   'openLogs',
+  'checkUpdates',
   'closeWindow',
   'quit',
   'zoomIn',
@@ -146,6 +147,8 @@ export function menuGroups(os: DesktopOs, locale: MenuLocale): MenuGroup[] {
       id: 'help',
       label: t('帮助', 'Help'),
       entries: [
+        // macOS 的“检查更新”在应用菜单里。
+        ...(mac ? [] : [{ id: 'checkUpdates' as const, label: t('检查更新…', 'Check for Updates…') }, 'separator' as const]),
         { id: 'openLogs', label: t('打开日志目录', 'Open Logs Folder') },
         'separator',
         { id: 'reload', label: t('重新载入界面', 'Reload Window'), keys: 'Mod+Shift+R' },

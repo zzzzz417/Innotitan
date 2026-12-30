@@ -209,6 +209,8 @@ printf '%s\n' \
 ```
 
 `engine`：`auto`（默认，有 OpenSCAD 就用，没有用内置的）、`openscad`、`builtin`（总是用内置的）。
+桌面端的更新来源和自动检查也在这里设（`update`，见 [apps/desktop/README.md](apps/desktop/README.md#更新)）。
+
 指定了 `openscadPath` 或 `OPENSCAD_BIN` 却找不到文件时会报错，不会悄悄换成内置引擎。
 
 项目目录没有 `.scad` 文件时会创建带起始代码的 `main.scad`。渲染目标记在 `<项目>/.innotitan/project.json`。

@@ -12,6 +12,7 @@ const sidebarCloud = path.resolve(here, 'src/renderer/sidebarCloudProjects.deskt
 
 /** 桌面端替换掉的 Web 界面模块：`apps/ui/src` 下的模块 → 替换文件。 */
 const replacements = {
+  aboutSettings: 'src/renderer/AboutSettings.desktop.tsx',
   aiConversationService: 'src/renderer/aiConversationService.desktop.ts',
   aiService: 'src/renderer/aiService.web.ts',
   aiSettings: 'src/renderer/AiSettings.desktop.tsx',
@@ -85,6 +86,8 @@ function uiOverrides(): Plugin {
     ['loginButton', ['/components/LoginButton'], ['./LoginButton']],
     ['welcomeTemplateBrowser', [], ['./WelcomeTemplateBrowser']],
     // 模型从模型服务的列表里选，不是后台配的档位。
+    // “关于”里是桌面端的版本和更新，不是前后端的提交号。
+    ['aboutSettings', [], ['./AboutSettings']],
     ['aiSettings', [], ['./AiSettings']],
     ['modelSelector', [], ['./ModelSelector']],
     // 菜单和系统菜单用同一份定义。

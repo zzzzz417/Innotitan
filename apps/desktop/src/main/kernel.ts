@@ -62,6 +62,8 @@ export class Kernel extends EventEmitter {
   private nextId = 0;
   private state: KernelState = { status: 'starting' };
   private stopped = false;
+  /** 内核起得来、协议对得上（没填密钥之类的配置问题不算起不来）。 */
+  answered = false;
   private attempt = 0;
   private startedAt = 0;
   private timer: NodeJS.Timeout | null = null;
@@ -206,6 +208,7 @@ export class Kernel extends EventEmitter {
     try {
       const init = (await this.request('initialize', params)) as InitializeResult;
       this.attempt = 0;
+      this.answered = true;
       this.setState({ status: 'ready', init });
     } catch (error) {
       const failure = error instanceof RpcFailure ? error : new RpcFailure(KERNEL_GONE, String(error));
@@ -215,6 +218,7 @@ export class Kernel extends EventEmitter {
         this.setState({ status: 'failed', message: `内核和桌面端版本不匹配：${failure.message}` });
         return;
       }
+      if (failure.code !== KERNEL_GONE) this.answered = true;
       const retryInMs = this.delay();
       this.setState({ status: 'failed', message: failure.message, retryInMs });
       this.timer = setTimeout(() => void this.initialize(), retryInMs);

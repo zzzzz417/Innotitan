@@ -34,6 +34,7 @@ export function installMenu(os: DesktopOs, locale: MenuLocale, name: string, run
       label: name,
       submenu: [
         { role: 'about', label: t(`关于 ${name}`, `About ${name}`) },
+        { id: 'checkUpdates', label: t('检查更新…', 'Check for Updates…'), click: () => run('checkUpdates') },
         { type: 'separator' },
         { id: 'settings', label: t('设置…', 'Settings…'), accelerator: 'Cmd+,', click: () => run('settings') },
         { type: 'separator' },
