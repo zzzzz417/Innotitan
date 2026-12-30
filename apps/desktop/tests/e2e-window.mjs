@@ -88,7 +88,7 @@ async function launch(platform) {
     return list.find((item) => item.type === 'page' && item.url.startsWith('app://'));
   });
   const page = await attach(target.webSocketDebuggerUrl);
-  const electron = `const { app, BrowserWindow, Menu } = process.getBuiltinModule('module').createRequire(process.cwd() + '/')('electron'); const win = BrowserWindow.getAllWindows()[0];`;
+  const electron = `const { app, BrowserWindow, Menu, screen } = process.getBuiltinModule('module').createRequire(process.cwd() + '/')('electron'); const win = BrowserWindow.getAllWindows()[0];`;
   const inMain = (body) => main.run(`${electron} ${body}`);
   await until('工作区', () => page.run(`return !!document.querySelector('[data-testid="workspace-toggle-chat"]')`));
   await sleep(800);
@@ -189,13 +189,20 @@ await first.expect('导出对话框', `return !!document.querySelector('[role="d
 await first.page.run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
 
 // 放大后标题栏留的位置不变（系统按钮不跟着缩放），窗口不会小到变成手机版。
+// 小屏幕放不到 125%（GitHub 的 macOS 机器只有 1024 宽），按这块屏幕能放到的算。
 await first.inMain('win.setSize(1000, 700)');
+const area = await first.inMain('return screen.getDisplayMatching(win.getBounds()).workArea');
+const zoom = [1.25, 1.1].find((step) => 900 * step <= area.width);
+assert.ok(zoom, `屏幕太小，测不了放大：${area.width}`);
 await first.menu('zoomIn');
 await first.menu('zoomIn');
-await first.expect('放大', `return getComputedStyle(document.documentElement).getPropertyValue('--window-zoom') === '1.25'`);
+await first.expect('放大', `return getComputedStyle(document.documentElement).getPropertyValue('--window-zoom') === '${zoom}'`);
 const zoomed = await first.inMain('return { size: win.getSize(), min: win.getMinimumSize() }');
 assert.ok(zoomed.size[0] >= zoomed.min[0] && zoomed.min[0] > 900, JSON.stringify(zoomed));
-if (mac) assert.equal(await first.page.run(`return parseFloat(getComputedStyle(document.querySelector('.glass-header')).paddingLeft)`), 64);
+if (mac) {
+  const left = await first.page.run(`return parseFloat(getComputedStyle(document.querySelector('.glass-header')).paddingLeft)`);
+  assert.ok(Math.abs(left - 80 / zoom) < 0.1, `标题栏左边留了 ${left}`);
+}
 
 // 新建完马上退出：页面拦着不让关也得能退，文件要写进磁盘。
 await first.page.run(`window.addEventListener('beforeunload', (event) => event.preventDefault())`);
@@ -204,16 +211,17 @@ await sleep(120);
 await first.quit();
 assert.equal(scadFiles().length, 2, `新项目没有写盘：${scadFiles()}`);
 const saved = JSON.parse(readFileSync(join(work, 'user-data', 'window.json'), 'utf8'));
-assert.equal(saved.zoom, 1.25);
+assert.equal(saved.zoom, zoom);
 
 // ---- 第二次：Windows 的排版，用标题栏里的菜单 ----
 const second = await launch('win32');
 const reopened = await second.inMain('return { bounds: win.getNormalBounds(), zoom: win.webContents.getZoomFactor() }');
-assert.equal(reopened.zoom, 1.25);
-assert.deepEqual([reopened.bounds.width, reopened.bounds.height], [saved.bounds.width, saved.bounds.height]);
+assert.ok(Math.abs(reopened.zoom - zoom) < 0.001, `缩放没有恢复：${reopened.zoom}`);
+// 比屏幕大的收进屏幕。
+assert.deepEqual([reopened.bounds.width, reopened.bounds.height], [Math.min(saved.bounds.width, area.width), Math.min(saved.bounds.height, area.height)]);
 const bar = await second.page.run(`
   const right = [...document.querySelectorAll('.glass-header button, .glass-header a')].map((x) => x.getBoundingClientRect().right);
-  return { menus: [...document.querySelectorAll('.web-menubar__trigger')].map((x) => x.innerText), room: (innerWidth - Math.max(...right)) * 1.25 }`);
+  return { menus: [...document.querySelectorAll('.web-menubar__trigger')].map((x) => x.innerText), room: (innerWidth - Math.max(...right)) * ${zoom} }`);
 assert.deepEqual(bar.menus, ['文件', '编辑', '视图', '模型', '帮助']);
 assert.ok(bar.room >= 100, `没有给窗口按钮留位置：${bar.room}`);
 
@@ -226,9 +234,14 @@ await second.page.send('Page.captureScreenshot', { format: 'png' }).then(({ resu
 await second.page.run(`[...document.querySelectorAll('[role="menu"] button')].find((x) => x.innerText.includes('对话')).click()`);
 await second.expect('菜单收起并生效', `return !document.querySelector('[role="menu"]') && ${expanded('workspace-toggle-chat')} !== '${before}'`);
 // 键盘：F10 打开，→ 换到“编辑”，Esc 关。
-const key = (name) => `window.dispatchEvent(new KeyboardEvent('keydown', { key: '${name}' })); await new Promise((r) => setTimeout(r, 100));`;
-assert.equal(await second.page.run(`${key('F10')} ${key('ArrowRight')} return document.querySelector('[role="menu"]').getAttribute('aria-label')`), '编辑');
-assert.equal(await second.page.run(`${key('Escape')} return !!document.querySelector('[role="menu"]')`), false);
+const key = (name) => second.page.run(`window.dispatchEvent(new KeyboardEvent('keydown', { key: '${name}' }))`);
+const opened = (label) => `return document.querySelector('[role="menu"]')?.getAttribute('aria-label') === '${label}'`;
+await key('F10');
+await second.expect('F10 打开“文件”', opened('文件'));
+await key('ArrowRight');
+await second.expect('→ 换到“编辑”', opened('编辑'));
+await key('Escape');
+await second.expect('Esc 关掉菜单', `return !document.querySelector('[role="menu"]')`);
 await second.quit();
 
 server.close();

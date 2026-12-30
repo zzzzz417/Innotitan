@@ -25,7 +25,7 @@ pnpm desktop:dist                        # 输出到 apps/desktop/release/
 
 用 electron-builder 打包（配置在 `electron-builder.yml`），本机平台的安装包：macOS 出 `.dmg` 和 `.zip`，Windows 出 NSIS 安装程序，Linux 出 AppImage。release 内核放在安装包的 `resources/bin`；交叉编译的内核用 `INNOTITAN_KERNEL=路径` 指定。
 
-- **签名**：钥匙串里有开发者证书时 electron-builder 会自动用；不想签就加 `CSC_IDENTITY_AUTO_DISCOVERY=false`。未签名的 `.dmg` 在别的 Mac 上会被拦，要右键打开或 `xattr -cr /Applications/Innotitan.app`。
+- **签名**：钥匙串里有开发者证书时 electron-builder 会自动用；没有证书要发给别人时，在 electron-builder 后面加 `-c.mac.identity=-` 做临时签名（release.yml 就是这样），不签的话别的 Mac 会报“已损坏”。临时签名的应用第一次打开仍会被拦：到“系统设置 → 隐私与安全性”点“仍要打开”，或运行 `xattr -dr com.apple.quarantine /Applications/Innotitan.app`。要让用户直接双击打开，得有 Apple 开发者证书并公证。
 - **GitHub Actions**：推送 `v*` tag 时 `release.yml` 编译 macOS、Windows、Linux（各有 x64 和 ARM64）的安装包，和命令行一起发布；在 Actions 页面手动运行只编译，安装包在 artifacts 里。签名证书在仓库的密钥里配，见 `release.yml` 开头。
 
 ## 更新
