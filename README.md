@@ -213,7 +213,7 @@ printf '%s\n' \
 
 指定了 `openscadPath` 或 `OPENSCAD_BIN` 却找不到文件时会报错，不会悄悄换成内置引擎。
 
-项目目录没有 `.scad` 文件时会创建带起始代码的 `main.scad`。渲染目标记在 `<项目>/.innotitan/project.json`。
+项目目录没有 `.scad` 文件时会创建带起始代码的 `main.scad`。项目名和渲染目标记在 `<项目>/.innotitan/project.json`，桌面端用的是同一份；对话里可以直接让 AI 改项目名。
 截图存在 `<项目>/.innotitan/screenshots/`，如 `0003-front.png`：AI 自己截的（单张、三视图、剖面）和 `/shot` 截的都在这里，
 内容一样的不重复存，不进 git，也不会自动清理。
 

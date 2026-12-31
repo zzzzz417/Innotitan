@@ -56,25 +56,38 @@ pnpm desktop:dist                        # 输出到 apps/desktop/release/
 都在数据目录（`INNOTITAN_HOME`，默认 `~/.innotitan`），和命令行共用：
 
 - `auth.json`：模型服务的地址和密钥，内核读。
-- `projects/`：工作区。Web 端的项目文件树原样存在这里，一个入口 `.scad` 就是一个项目；`projects/.innotitan/desktop.json` 记文件 ID 和渲染目标。
+- `projects/`：新建的项目，一个目录一个项目，目录名是 `<日期>-<随机串>`，改名不改目录。
+- `projects.json`：用“打开文件夹”打开的项目在哪里，以及上次看的是哪个。
+- `backups/`：旧版所有项目平铺在 `projects/` 里，第一次启动新版时拆成一个目录一个项目，原来的整个留在这里。确认没问题后可以删。
 - `conversations/`：对话记录，一段对话一个文件（Web 端的消息格式），记着对应的内核会话。
 - `sessions/`：内核会话。
 
 界面自己的设置、草稿等还在 Electron 的浏览器存储里。
 
+### 项目
+
+项目信息在 `<项目>/.innotitan/project.json`，跟着目录走，内核也写这个文件：
+
+- `id`：对话、缩略图按它记。复制出来的目录 ID 重复，后一个会换新的。
+- `name`、`nameSource`：`default` 是默认名，第一轮聊完用模型起的名字换掉（`auto`）；用户改的、在对话里让模型改的是 `user`，不再自动改。
+- `renderTarget`：入口文件。项目里其他 `.scad` 是零件，不单独算项目。
+
+“文件 → 打开文件夹”把别处的目录当项目打开，用文件夹的名字。里面有好几个 `.scad` 又没有 `main.scad` 时让用户选入口，没有 `.scad` 时先问要不要新建；用户主目录、磁盘根目录、数据目录不能打开，超过 5000 个文件的也不能。从列表移除只去掉登记，不动文件；默认位置的项目删除时整个目录进系统回收站。
+
 ## 结构
 
 - `src/boot`：外壳，应用的入口。选一版载荷（下载的或安装包自带的）加载。
-- `src/main`：主进程。`release.ts` 是清单验签和版本目录，`updater.ts` 是检查和下载。`kernel.ts` 管内核子进程（JSON-RPC、重启）；`main.ts` 管窗口、`app://` 协议（跨源隔离头、`/api` 只在本地答模型列表，其他 404）；`projectFiles.ts`、`conversations.ts` 替界面读写工作区和对话。
+- `src/main`：主进程。`release.ts` 是清单验签和版本目录，`updater.ts` 是检查和下载。`kernel.ts` 管内核子进程（JSON-RPC、重启）；`main.ts` 管窗口、`app://` 协议（跨源隔离头、`/api` 只在本地答模型列表，其他 404）；`projects.ts` 管项目（目录、登记、打开文件夹），`migrateProjects.ts` 把旧版平铺的项目拆开，`projectFiles.ts`、`conversations.ts` 替界面读写文件和对话。
   - `windowState.ts`：窗口位置大小、界面缩放、标题栏颜色，记在 Electron 用户数据目录的 `window.json`。
   - 顶栏就是系统标题栏：macOS 留出红绿灯的位置，Windows / Linux 右边是系统画的窗口按钮，颜色跟主题。样式在 `src/renderer/desktop.css`。
 - `src/shared/menu.ts`：菜单和快捷键只定义这一份。macOS 建成系统菜单栏；Windows / Linux 由 `WebMenuBar.desktop.tsx` 画在标题栏里。命令在 `main.ts`（窗口、缩放、打开目录）和 `desktop/commands.ts`（页面里的操作）里做。
 - `src/preload`：暴露 `window.innotitan`（内核、工作区、对话，见 `src/shared/bridge.ts`）和 Web 端用来认桌面端的 `window.innocadDesktop`（永远是未登录）。
 - `src/renderer`：Web 端覆盖层（`*.web.ts(x)`，来自 CAD 仓库 `apps/web`）和桌面版替换（`*.desktop.ts(x)`）。替换规则在 `vite.config.ts`。
-  - `desktop/workspace.ts`：工作区和磁盘双向同步。
+  - `desktop/workspace.ts`：项目文件和磁盘双向同步。所有项目的文件在界面的一棵树上，路径是 `<项目键>/<相对路径>`；`desktop/projectPaths.ts` 管入口，`desktop/projectNames.ts` 管名字。
+  - `projectEntries`、`newScadEntryPath`、`projectDeletion`、`emptyProjectCleanup` 的 `.desktop` 版：一个目录一个项目的列表、新建和删除。
   - `desktop/agentStream.ts`：把内核一轮的通知翻成 `useAiAgent` 读的 AI SDK 流。
   - `desktop/renderHost.ts`：内核的 `render/run`、`render/snapshot` 用渲染引擎和离屏 three.js 做。引擎接口在 `renderEngine.ts`，现在的实现是 `openscadEngine.ts`（Web 端的 OpenSCAD worker）。
-  - `platform.desktop.ts`：“保存”是立即写进工作区，“另存一份”只写出副本，项目里的文件不改名。
+  - `platform.desktop.ts`：“保存”是立即写盘，“另存一份”只写出副本，项目里的文件不改名。
   - `apps/ui` 里写死、又没有组件可换的小地方，在 `vite.config.ts` 的 `uiPatches` 里构建时改；原文变了会构建失败。
   - `aiConversationService.desktop.ts`、`useAiAgent.desktop.ts`、`localAutoSave.desktop.ts`、`useAutoSave.desktop.ts`：替换 Web 端对应模块，去掉云同步。
   - `LoginButton`、`AnnouncementCenter`、`communityAvailability`、`WelcomeTemplateBrowser` 的 `.desktop` 版：去掉依赖后端的入口。`ModelSelector`、`AiSettings` 的 `.desktop` 版：从模型列表里选，不是后台的档位。`apps/ui` 本身不改，方便以后同步 Web 端。
