@@ -14,6 +14,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { onlyProject } from './project-files.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const app = join(here, '..');
@@ -51,7 +52,7 @@ const server = createServer((req, res) => {
     // 起标题的请求和对话同时进行，不算在脚本里。
     if (String(JSON.parse(body || '{}').system).startsWith('You name conversations')) {
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ content: [{ type: 'text', text: '假标题' }] }));
+      res.end(JSON.stringify({ content: [{ type: 'text', text: '假标题\n立方体' }] }));
       return;
     }
     if (url.pathname === '/v1/messages' && req.headers['x-api-key'] === 'key-e2e') {
@@ -108,7 +109,9 @@ const text = await launch('first', false);
 assert.match(text, /E2E-BOOT: .*auth\.json/, '没填密钥时没有提示');
 assert.doesNotMatch(text, /登录|公告|社区/, '界面上还有依赖后端的入口');
 assert.match(text, /做好了/, '这一轮没有完成');
-assert.equal(readFileSync(join(home, 'projects', 'main.scad'), 'utf8'), 'cube([20, 20, 20]);\n');
+const project = onlyProject(home);
+assert.equal(readFileSync(join(project.dir, 'main.scad'), 'utf8'), 'cube([20, 20, 20]);\n');
+assert.deepEqual([project.info.name, project.info.nameSource, project.info.renderTarget], ['立方体', 'auto', 'main.scad'], '第一轮聊完没有起项目名');
 
 // 不选时是默认模型（列表第一个），这一轮用的是在界面上换的那个。
 assert.match(text, /E2E-MODEL: 模型甲 → 模型乙/, '没有选到模型');
@@ -155,6 +158,7 @@ assert.doesNotMatch(reopened, /本地图片未上传/);
 const after = JSON.parse(readFileSync(join(home, 'conversations', conversations[0]), 'utf8'));
 assert.equal(readdirSync(join(home, 'conversations')).filter((n) => n.endsWith('.json')).length, 1);
 assert.equal(after.threadId, record.threadId, '重开后换了内核会话');
+assert.deepEqual(onlyProject(home).info, project.info, '重开后项目信息变了');
 assert.match(after.messagesJson, /再高一点/);
 // 内核把上一轮带给了模型。
 assert.ok(requests.length > before, '重开后没有请求模型');

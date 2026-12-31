@@ -76,6 +76,10 @@
 
   await turn('编译失败后改好', '场景编译', '编译完成');
 
+  await turn('让模型改项目名', '场景改名', '改名完成');
+  const renamed = () => document.querySelector('[data-testid="project-rail-item"]')?.title === '我的盒子';
+  check('项目列表换成新名字', await until(renamed, 5000));
+
   await say('场景停止');
   await until(() => page().includes('说到一半'), 10000);
   (button('停止') || button('取消'))?.click();
