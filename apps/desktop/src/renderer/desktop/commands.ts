@@ -4,6 +4,7 @@ import { eventBus } from '@ui/platform';
 import { getWorkspaceState, workspaceStore } from '@ui/stores/workspaceStore';
 import { isMainCommand, type Command, type PageCommand } from '../../shared/menu';
 import { toast } from 'sonner';
+import { toggleFilesPanel } from './filesPanel';
 import { desktopBridge } from './kernel';
 import { openFolder } from './workspace';
 
@@ -76,6 +77,9 @@ const page: Record<PageCommand, () => void> = {
   home: showHome,
   toggleProjects: () => press(testId('workspace-toggle-projects')),
   toggleChat: () => press(testId('workspace-toggle-chat')),
+  toggleFiles: () => {
+    if (!getWorkspaceState().showWelcome) toggleFilesPanel();
+  },
   focusPrompt: () =>
     void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, cancelable: true })),
   render: () => eventBus.emit('render-requested', {}),

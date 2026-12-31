@@ -9,6 +9,7 @@ import { formatConversationTimestamp } from '@ui/utils/conversationPresentation'
 import { useProjectStore } from '@ui/stores/projectStore';
 import { useWorkspaceStore } from '@ui/stores/workspaceStore';
 import { useProjectCloudBinding } from '@ui/stores/cloudWorkspaceStore';
+import { mainOf } from './desktop/projectPaths';
 import { getWebFileConversationId } from './webConversationScope';
 import { getProjectConversationIdPrefix } from './projectConversationScope.web';
 import { useMobileWebBackLayer } from '@ui/hooks/useMobileWebBackNavigation';
@@ -37,9 +38,10 @@ export function ConversationHistory({
       ? (workspace.tabs.find((tab) => tab.id === workspace.activeTabId) ?? null)
       : null
   );
-  const activeFileId = useProjectStore((project) =>
-    activeTab?.projectPath ? (project.files[activeTab.projectPath]?.id ?? null) : null
-  );
+  const activeFileId = useProjectStore((project) => {
+    const main = mainOf(activeTab?.projectPath ?? null, project.files);
+    return main ? (project.files[main]?.id ?? null) : null;
+  });
   const cloudBinding = useProjectCloudBinding(activeFileId);
   const currentConversationId = useMemo(
     () => getWebFileConversationId(activeFileId),

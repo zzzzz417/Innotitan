@@ -22,7 +22,7 @@ function pickEntry(key: string, paths: string[], files: Files): string | null {
   const known = projects.get(key);
   if (known) {
     const recorded = `${key}/${known.entry}`;
-    if (files[recorded]) return recorded;
+    if (recorded in files) return recorded;
     const renamed = paths.find((path) => files[path]!.id === known.id);
     if (renamed) return renamed;
   } else if (current && paths.includes(current)) return current;
@@ -46,4 +46,10 @@ export function listEntries(files: Files): string[] {
 export function entryOf(key: string, files: Files): string | null {
   const paths = Object.keys(files).filter((path) => path.startsWith(`${key}/`) && isScad(path));
   return pickEntry(key, paths, files);
+}
+
+/** 这个文件所在项目的主文件；没归进项目的就是它自己。 */
+export function mainOf(path: string | null, files: Files): string | null {
+  const key = path && splitPath(path)?.key;
+  return (key && entryOf(key, files)) || path;
 }

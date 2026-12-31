@@ -7,6 +7,8 @@ import {
   ProjectConversationNavigation,
   type ProjectContextTab,
 } from './ProjectConversationNavigation.web';
+import { mainOf } from './desktop/projectPaths';
+import { revealLabel } from './desktop/viewedFile';
 import { isExternalProject, revealProject } from './desktop/workspace';
 import { cleanupEmptyProjects } from './emptyProjectCleanup.web';
 import { isProjectDeleted } from '@ui/services/projectLifecycle';
@@ -263,12 +265,6 @@ async function copyProjectName(name: string): Promise<void> {
   textarea.select();
   document.execCommand('copy');
   textarea.remove();
-}
-
-function revealLabel(): string {
-  const { os } = document.documentElement.dataset;
-  if (os === 'darwin') return '在访达中显示';
-  return os === 'win32' ? '在文件资源管理器中显示' : '在文件管理器中显示';
 }
 
 interface ProjectRailItemProps {
@@ -763,7 +759,7 @@ function SortableConversationItem({
 }
 
 export function WorkspaceSidebar({
-  activeFilePath,
+  activeFilePath: viewedPath,
   onCreateProject,
   onProjectClick,
   onNewConversation,
@@ -836,7 +832,9 @@ export function WorkspaceSidebar({
   const [settings] = useSettings();
   const versionPreviewSceneStyle = useMemo(() => getPreviewSceneStyle(theme), [theme]);
   const files = useProjectStore((project) => project.files);
-  const renderTargetPath = useProjectStore((project) => project.renderTargetPath);
+  // 列表里只有项目：看着零件文件时，选中的还是它的项目。
+  const activeFilePath = mainOf(viewedPath, files);
+  const renderTargetPath = useProjectStore((project) => mainOf(project.renderTargetPath, project.files));
   const authSession = useAuthSession();
   const activeFile = activeFilePath ? files[activeFilePath] : null;
   const activeFileId = activeFile?.id ?? null;

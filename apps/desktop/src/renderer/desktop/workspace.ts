@@ -19,9 +19,10 @@ import { workspaceStore } from '@ui/stores/workspaceStore';
 import { createRandomId } from '@ui/utils/randomId';
 import type { OpenedProject, ProjectInfo, ProjectPatch, WorkspaceSnapshot } from '../../shared/bridge';
 import { newProjectKey, splitPath } from '../../shared/projectKey';
+import { clearChanged, filesChanged } from './filesPanel';
 import { desktopBridge, onNotification } from './kernel';
 import { showProjectName, storedName, uniqueName } from './projectNames';
-import { currentKey, entryOf, listEntries, projects, setCurrentPath } from './projectPaths';
+import { currentKey, entryOf, listEntries, mainOf, projects, setCurrentPath } from './projectPaths';
 
 const FLUSH_DELAY_MS = 300;
 
@@ -173,7 +174,15 @@ async function writeOnce(): Promise<void> {
       disk.set(path, file.content);
     });
   }
-  for (const [key, path] of entries) if (key && !removing.has(key)) await attempt(() => saveInfo(key, path, state.files[path]!.id));
+  for (const key of entries.keys()) {
+    if (!key || removing.has(key)) continue;
+    await attempt(async () => {
+      // 上面写文件时主文件可能换过，用现在的。
+      const { files } = getProjectState();
+      const path = entryOf(key, files);
+      if (path) await saveInfo(key, path, files[path]!.id);
+    });
+  }
   const kept = new Set<string>();
   for (const path of syncedPaths) {
     if (state.files[path] || !disk.has(path)) continue;
@@ -255,6 +264,7 @@ export async function applyDiskChanges(
   const store = getProjectStore().getState();
   const target = getProjectState().renderTargetPath;
   const touched = new Set<string>();
+  const edited: string[] = [];
   const present = (path: string) => projects.has(keyOf(path)) && !removing.has(keyOf(path));
   for (const path of changed) {
     const text = contents[path];
@@ -268,6 +278,7 @@ export async function applyDiskChanges(
     else store.addFile(path, text);
     store.markFileSaved(path, text);
     touched.add(keyOf(path));
+    edited.push(path);
   }
   for (const path of removed) {
     // 入口文件不见了先留在界面上，不然整个项目会从列表里消失。
@@ -275,10 +286,50 @@ export async function applyDiskChanges(
     disk.delete(path);
     syncedPaths.delete(path);
     if (!getProjectState().files[path]) continue;
+    leaveFile(path);
     store.removeFile(path);
     touched.add(keyOf(path));
   }
-  if (target && touched.has(keyOf(target))) requestRender('ai_edit', { immediate: true, renderTargetPath: target });
+  if (changed.length || removed.length) filesChanged(edited, getProjectState().renderTargetPath);
+  // 只重画正在看的文件，改了别的不跳过去。
+  if (target && touched.has(keyOf(target)) && getProjectState().renderTargetPath === target) {
+    requestRender('ai_edit', { immediate: true, renderTargetPath: target });
+  }
+}
+
+/** 文件要没了：正在看它就回到主文件，关掉它的标签页。 */
+function leaveFile(path: string): void {
+  const { files, renderTargetPath } = getProjectState();
+  const main = mainOf(path, files);
+  if (main === path) return;
+  if (main && renderTargetPath === path) activateProjectPreviewTarget(main);
+  const workspace = workspaceStore.getState();
+  for (const tab of workspace.tabs) if (tab.projectPath === path && workspace.tabs.length > 1) workspace.closeTabLocal(tab.id);
+  clearChanged((changed) => changed === path);
+}
+
+/**
+ * 换项目的主文件：项目 ID 跟着换过去（对话、名字都按它记），预览也换过去。
+ * 用户在列表里选的，或者模型调了 `set_render_target`。
+ */
+export async function setMainFile(path: string): Promise<void> {
+  const { key, inner } = splitPath(path)!;
+  if (!getProjectState().files[path]) await applyDiskChanges([path], []); // 模型刚建的，还没读进来。
+  await flushWorkspace();
+  const before = projects.get(key);
+  if (!before || !getProjectState().files[path]) throw new Error(`项目里没有 ${inner}`);
+  // 先存好再换界面上的，中间没有别的写入会看到换了一半的样子。
+  const saved = await desktopBridge().workspace.saveProject(key, { entry: inner });
+  const { files, contentVersion } = getProjectState();
+  const old = entryOf(key, files);
+  projects.set(key, saved);
+  if (old && old !== path) {
+    getProjectStore().setState({
+      files: { ...files, [old]: { ...files[old]!, id: files[path]!.id }, [path]: { ...files[path]!, id: files[old]!.id } },
+      contentVersion: contentVersion + 1,
+    });
+  }
+  if (currentKey() === key) activateProjectPreviewTarget(path);
 }
 
 let refreshing = false;
@@ -362,6 +413,8 @@ export const isExternalProject = (path: string): boolean => projects.get(keyOf(p
 
 export const revealProject = (path: string): void => void desktopBridge().workspace.reveal(keyOf(path));
 
+export const revealFile = (path: string): Promise<void> => desktopBridge().workspace.reveal(keyOf(path), splitPath(path)!.inner);
+
 /** 先把入口以外的文件从界面上拿掉，入口由界面自己删；从这时起不再往这个目录里写。 */
 export function beginProjectRemoval(fileId: string): void {
   const { files } = getProjectState();
@@ -370,7 +423,11 @@ export function beginProjectRemoval(fileId: string): void {
   if (!key) return;
   removing.add(key);
   const store = getProjectStore().getState();
-  for (const path of Object.keys(files)) if (path !== entry && path.startsWith(`${key}/`)) store.removeFile(path);
+  for (const path of Object.keys(files)) {
+    if (path === entry || !path.startsWith(`${key}/`)) continue;
+    leaveFile(path);
+    store.removeFile(path);
+  }
 }
 
 /** 入口也从界面上去掉之后：默认位置的移到回收站，打开的文件夹只从列表里去掉。 */
