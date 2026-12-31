@@ -14,7 +14,9 @@ import type { AttachmentStore, Message } from '@ui/types/aiChat';
 import type { IncomingRequest } from '../../shared/bridge';
 import { getConversationThreadId, setConversationThread } from '../aiConversationService.desktop';
 import { call, ErrorCode, KernelError, onAnyNotification, onServerRequest, desktopBridge } from './kernel';
-import { flushWorkspace, workspaceRoot } from './workspace';
+import { setProjectDisplayName } from '@ui/stores/projectMetadataStore';
+import { getProjectState } from '@ui/stores/projectStore';
+import { flushWorkspace, locateProject } from './workspace';
 
 type Part = TextStreamPart<ToolSet>;
 type StreamArgs = { model: unknown; abortSignal?: AbortSignal };
@@ -28,6 +30,8 @@ const GEOMETRY_MARKER = '\n\nRendered geometry after this edit:\n';
 interface TurnInfo {
   sessionId: string;
   projectPath: string | null;
+  /** 项目 ID（入口文件的 file.id）；路径可能变，ID 不变。 */
+  projectId: string | null;
   streamed: boolean;
 }
 
@@ -41,7 +45,8 @@ const inputs = new Map<string, { text: string; images: UserImage[] }>();
 const loadedThreads = new Set<string>();
 
 export function registerKernelTurn(turnId: string, sessionId: string, projectPath: string | null): void {
-  turns.set(turnId, { sessionId, projectPath, streamed: false });
+  const projectId = projectPath ? (getProjectState().files[projectPath]?.id ?? null) : null;
+  turns.set(turnId, { sessionId, projectPath, projectId, streamed: false });
   // 只留最近的几轮。
   if (turns.size > 32) turns.delete(turns.keys().next().value!);
 }
@@ -113,7 +118,7 @@ function channel<T>() {
 }
 
 async function ensureThread(info: TurnInfo): Promise<string> {
-  const root = workspaceRoot();
+  const { root, inner } = locateProject(info.projectPath);
   let threadId = getConversationThreadId(info.sessionId);
   if (threadId) {
     try {
@@ -131,7 +136,7 @@ async function ensureThread(info: TurnInfo): Promise<string> {
   if (!threadId) {
     const started = await call('thread/start', {
       projectRoot: root,
-      ...(info.projectPath ? { renderTarget: info.projectPath } : {}),
+      renderTarget: inner,
     });
     threadId = started.thread.threadId;
     loadedThreads.add(threadId);
@@ -140,7 +145,7 @@ async function ensureThread(info: TurnInfo): Promise<string> {
   return threadId;
 }
 
-async function startTurn(threadId: string, text: string, images: UserImage[], modelId: string | null): Promise<string> {
+async function startTurn(threadId: string, projectRoot: string, text: string, images: UserImage[], modelId: string | null): Promise<string> {
   const params = { threadId, text, ...(modelId ? { model: modelId } : {}), ...(images.length ? { images } : {}) };
   try {
     return (await call('turn/start', params)).turnId;
@@ -148,7 +153,7 @@ async function startTurn(threadId: string, text: string, images: UserImage[], mo
     // 内核重启过，会话还没加载。
     if (!(error instanceof KernelError && error.code === ErrorCode.threadNotFound)) throw error;
     loadedThreads.delete(threadId);
-    await call('thread/resume', { threadId, projectRoot: workspaceRoot() });
+    await call('thread/resume', { threadId, projectRoot });
     return (await call('turn/start', params)).turnId;
   }
 }
@@ -161,6 +166,12 @@ function describeStartError(error: unknown): string {
     return error.message;
   }
   return error instanceof Error ? error.message : String(error);
+}
+
+/** 用户在对话里让模型改项目名：内核已经写进 project.json，界面跟着换，算用户自己起的。 */
+function renamedByAgent(projectId: string | null, output: string | undefined): void {
+  const name = /^✅ Project renamed to (.+)\.$/.exec(output?.trim() ?? '')?.[1];
+  if (projectId && name) setProjectDisplayName(projectId, name, { source: 'user' });
 }
 
 function parseJson(text: string | undefined): unknown {
@@ -278,8 +289,10 @@ export async function startKernelStream(args: StreamArgs): Promise<{ fullStream:
 
   const signal = args.abortSignal ?? new AbortController().signal;
   let threadId: string;
+  let projectRoot: string;
   try {
     await flushWorkspace();
+    projectRoot = locateProject(info.projectPath).root;
     threadId = await ensureThread(info);
   } catch (error) {
     return fail(describeStartError(error));
@@ -369,6 +382,7 @@ export async function startKernelStream(args: StreamArgs): Promise<{ fullStream:
           callTool(item);
           const id = partId(item.id);
           toolsSinceStep = true;
+          if (item.name === 'rename_project' && item.status !== 'failed') renamedByAgent(info.projectId, item.output);
           out.push(
             item.status === 'failed'
               ? ({ type: 'tool-error', toolCallId: id, toolName: item.name, input: toolInput(item), error: item.output ?? '工具执行失败' } as Part)
@@ -448,7 +462,7 @@ export async function startKernelStream(args: StreamArgs): Promise<{ fullStream:
   }
   out.push({ type: 'start' } as Part);
   try {
-    turnId = await startTurn(threadId, input.text, input.images, model.modelId);
+    turnId = await startTurn(threadId, projectRoot, input.text, input.images, model.modelId);
   } catch (error) {
     end([{ type: 'error', error: turnError(describeStartError(error)) } as Part]);
     return { fullStream };

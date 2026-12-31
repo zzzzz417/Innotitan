@@ -1,4 +1,4 @@
-// 桌面端的自动保存：项目文件写进工作区目录（desktop/workspace.ts 负责），没有云同步。
+// 桌面端的自动保存：项目文件写进各自的目录（desktop/workspace.ts 负责），没有云同步。
 
 import { useCallback, useEffect, useState } from 'react';
 import type { AutoSaveController, AutoSaveState } from '@ui/hooks/useAutoSave';

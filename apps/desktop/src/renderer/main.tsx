@@ -36,7 +36,8 @@ import './web.css';
 import './desktop.css';
 import { desktopBridge, installKernelState, waitForKernel } from './desktop/kernel';
 import { loadConversationRecords } from './aiConversationService.desktop';
-import { flushWorkspace, installDiskWatcher, loadWorkspaceSnapshot, startWorkspaceSync } from './desktop/workspace';
+import { flushBeforeClose, installDiskWatcher, loadWorkspaceSnapshot, startWorkspaceSync } from './desktop/workspace';
+import { ProjectSync } from './desktop/ProjectSync';
 import { UpdateNotice } from './desktop/UpdateNotice';
 import { DesktopWindowTitle } from './desktop/DesktopWindowTitle';
 import { installCommands } from './desktop/commands';
@@ -113,6 +114,7 @@ if (window.__UNSUPPORTED_BROWSER) {
         <ThemeProvider>
           <DocumentLanguageSync />
           <DesktopWindowTitle />
+          <ProjectSync />
           <UpdateNotice />
           <AnalyticsRuntimeProvider>
             <ErrorBoundary>
@@ -142,12 +144,12 @@ if (window.__UNSUPPORTED_BROWSER) {
 
       // Local project recovery snapshots must be readable before the workspace restores them.
       await hydrateRecoveryStorageWithin(RECOVERY_STORAGE_HYDRATE_TIMEOUT_MS);
-      // 桌面端：项目文件在工作区目录里，界面恢复前读进来；内核改的文件读回来；内核的渲染请求在这里做。
+      // 桌面端：项目都在磁盘上，界面恢复前读进来；内核改的文件读回来；内核的渲染请求在这里做。
       await Promise.all([loadWorkspaceSnapshot(), loadConversationRecords()]);
       installDiskWatcher();
       installRenderHost();
       installCommands();
-      desktopBridge().window.onBeforeClose(flushWorkspace);
+      desktopBridge().window.onBeforeClose(flushBeforeClose);
       renderApp();
       // App 从社区等入口启动、没走工作区恢复时，也要开始写盘。
       setTimeout(startWorkspaceSync, 5000);

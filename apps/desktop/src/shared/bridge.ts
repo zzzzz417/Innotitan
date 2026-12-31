@@ -36,35 +36,76 @@ export type IncomingRequest = {
 /** `invoke` 跨进程时错误的属性会丢，结果统一包一层。 */
 export type Envelope<T> = { ok: true; result: T } | { ok: false; error: RpcError };
 
-/** 工作区（`<数据目录>/projects`）里界面自己的记录，存在 `.innotitan/desktop.json`。 */
-export interface WorkspaceMeta {
-  version: 1;
-  /** 文件的稳定 ID（同 Web 端 projectStore 的 file.id），对话、缩略图、项目名都按它记。 */
-  fileIds: Record<string, string>;
-  renderTarget: string | null;
-  savedAt: number;
+/** 名字是默认的、模型起的，还是用户自己起的；用户起的不会自动改。 */
+export type ProjectNameOrigin = 'default' | 'auto' | 'user';
+
+/** 一个项目 = 一个目录。信息存在 `<目录>/.innotitan/project.json`，跟着目录走。 */
+export interface ProjectInfo {
+  /** 界面里路径的第一段。默认位置的就是目录名，打开的文件夹是 `ext-…`。 */
+  key: string;
+  /** 目录的绝对路径，也是内核对话的 `projectRoot`。 */
+  root: string;
+  /** 稳定 ID（界面里入口文件的 file.id），对话、缩略图、项目名都按它记。 */
+  id: string;
+  name: string;
+  nameSource: ProjectNameOrigin;
+  /** 入口文件，相对项目目录。 */
+  entry: string;
+  /** 从别处打开的文件夹：移除时只从列表里去掉。 */
+  external: boolean;
+}
+
+/** 列表里有、但打不开的项目。 */
+export interface ProjectProblem {
+  key: string;
+  path: string;
+  name: string;
+  external: boolean;
+  /** `missing`：文件夹不在了；`unreadable`：入口文件读不了。 */
+  reason: 'missing' | 'unreadable';
 }
 
 export interface WorkspaceSnapshot {
-  /** 工作区目录的绝对路径，也是内核对话的 `projectRoot`。 */
-  root: string;
-  /** 文本文件：相对路径 → 内容。 */
+  projects: ProjectInfo[];
+  problems: ProjectProblem[];
+  /** 上次打开的项目。 */
+  active: string | null;
+  /** 文本文件：`<项目键>/<相对路径>` → 内容。 */
   files: Record<string, string>;
   /** 没有文件的空目录。 */
   folders: string[];
-  meta: WorkspaceMeta | null;
 }
 
+/** 新打开的一个项目。 */
+export interface OpenedProject {
+  project: ProjectInfo;
+  files: Record<string, string>;
+  folders: string[];
+}
+
+export type ProjectPatch = Partial<Pick<ProjectInfo, 'id' | 'name' | 'nameSource' | 'entry'>>;
+
+/** 路径都是 `<项目键>/<相对路径>`。 */
 export interface WorkspaceBridge {
   load(): Promise<WorkspaceSnapshot>;
   /** 读几个文件；不存在或不是文本的为 null。 */
   read(paths: string[]): Promise<Record<string, string | null>>;
   write(path: string, content: string): Promise<void>;
   remove(path: string): Promise<void>;
-  rename(from: string, to: string): Promise<void>;
   mkdir(path: string): Promise<void>;
+  /** 只删空目录。 */
   rmdir(path: string): Promise<void>;
-  saveMeta(meta: WorkspaceMeta): Promise<void>;
+  /** 上次读写之后，在应用外面改过、加过、删掉的文件。 */
+  changes(): Promise<{ changed: string[]; removed: string[] }>;
+  /** 改项目信息；返回完整的信息。 */
+  saveProject(key: string, patch: ProjectPatch): Promise<ProjectInfo>;
+  setActive(key: string): Promise<void>;
+  /** 让用户选一个文件夹打开；已经打开着的只返回键，取消返回 null。`relocate` 是找不到的项目换到新位置。 */
+  openFolder(relocate?: string): Promise<{ key: string; opened: OpenedProject | null } | null>;
+  /** 默认位置的移到回收站；打开的文件夹只从列表里去掉。 */
+  removeProject(key: string): Promise<void>;
+  /** 在系统的文件管理器里显示。 */
+  reveal(key: string): Promise<void>;
 }
 
 /**
@@ -208,10 +249,14 @@ export const IPC = {
   workspaceRead: 'workspace:read',
   workspaceWrite: 'workspace:write',
   workspaceRemove: 'workspace:remove',
-  workspaceRename: 'workspace:rename',
   workspaceMkdir: 'workspace:mkdir',
   workspaceRmdir: 'workspace:rmdir',
-  workspaceSaveMeta: 'workspace:saveMeta',
+  workspaceChanges: 'workspace:changes',
+  workspaceSaveProject: 'workspace:saveProject',
+  workspaceSetActive: 'workspace:setActive',
+  workspaceOpenFolder: 'workspace:openFolder',
+  workspaceRemoveProject: 'workspace:removeProject',
+  workspaceReveal: 'workspace:reveal',
   conversationsLoad: 'conversations:load',
   conversationsSave: 'conversations:save',
   conversationsRemove: 'conversations:remove',

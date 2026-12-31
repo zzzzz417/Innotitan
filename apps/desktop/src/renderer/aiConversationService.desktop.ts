@@ -14,9 +14,11 @@ import type { AttachmentStore } from '@ui/types/aiChat';
 import { clearConversationModel } from '@ui/stores/conversationModelStore';
 import { conversationLastMessageTime } from '@ui/utils/conversationPresentation';
 import type { ConversationRecord } from '../shared/bridge';
+import { conversationProject } from '../shared/projectKey';
 import { getProjectConversationIdPrefix } from './projectConversationScope.web';
 import { getWebFileConversationId } from './webConversationScope';
 import { call, desktopBridge, KernelError, onNotification } from './desktop/kernel';
+import { nameProjectOnce } from './desktop/projectNames';
 import {
   flushConversationImages,
   forgetConversationImages,
@@ -63,12 +65,14 @@ export async function loadConversationRecords(): Promise<void> {
   }
   loaded = true;
   stopTitles?.();
-  stopTitles = onNotification('thread/titleChanged', ({ threadId, title }) => {
+  stopTitles = onNotification('thread/titleChanged', ({ threadId, title, projectName }) => {
     const record = [...records.values()].find((item) => item.threadId === threadId);
     if (!record) return;
     records.set(record.conversationId, { ...record, title, kernelTitle: title });
     scheduleWrite(record.conversationId);
     notifyChanged();
+    const projectId = conversationProject(record);
+    if (projectId) nameProjectOnce(projectId, projectName ?? title);
   });
 }
 

@@ -2,10 +2,9 @@
 
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import type { WorkspaceMeta, WorkspaceSnapshot } from '../shared/bridge.js';
 
 /** 同内核 `MAX_FILES`。 */
-const MAX_FILES = 5000;
+export const MAX_FILES = 5000;
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 256 * 1024 * 1024;
 
@@ -53,6 +52,9 @@ export async function readFiles(
   return files;
 }
 
+/** 隐藏的和装依赖的目录不算项目内容。 */
+const skipped = (name: string) => name.startsWith('.') || name === 'node_modules';
+
 /** 项目里的文件（相对路径），规则同内核 `Project::list_files`：跳过隐藏文件和目录。 */
 export async function listFiles(root: string): Promise<string[]> {
   const base = resolve(root);
@@ -67,7 +69,7 @@ export async function listFiles(root: string): Promise<string[]> {
       continue;
     }
     for (const entry of entries) {
-      if (entry.name.startsWith('.')) continue;
+      if (skipped(entry.name)) continue;
       const full = join(dir, entry.name);
       if (entry.isDirectory()) stack.push(full);
       else if (entry.isFile()) files.push(relative(base, full).split(sep).join('/'));
@@ -86,36 +88,22 @@ export async function isDirectory(path: string): Promise<boolean> {
   }
 }
 
-// ---------------------------------------------------------------------------
-// 工作区：界面的项目文件存在磁盘上，内核直接读写同一批文件。
-// ---------------------------------------------------------------------------
-
 /** 界面当文本加载的文件不超过这个大小（大网格等留在磁盘上，渲染时由主进程读）。 */
 const MAX_TEXT_BYTES = 16 * 1024 * 1024;
-const META_DIR = '.innotitan';
-const META_FILE = 'desktop.json';
-
-function inWorkspace(root: string, path: unknown): string {
-  const full = typeof path === 'string' ? resolveInProject(root, path) : null;
-  if (!full) throw new Error(`路径不在工作区里：${String(path)}`);
-  return full;
-}
 
 /** 读文本文件；不是 UTF-8 或太大时返回 null。 */
-async function readText(full: string): Promise<string | null> {
+export async function readText(full: string): Promise<string | null> {
   try {
     const info = await stat(full);
     if (!info.isFile() || info.size > MAX_TEXT_BYTES) return null;
-    const bytes = await readFile(full);
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    return text;
+    return new TextDecoder('utf-8', { fatal: true }).decode(await readFile(full));
   } catch {
     return null;
   }
 }
 
 /** 空目录（不含隐藏的）：界面的文件树要显示。 */
-async function emptyFolders(root: string): Promise<string[]> {
+export async function emptyFolders(root: string): Promise<string[]> {
   const base = resolve(root);
   const result: string[] = [];
   const visit = async (dir: string): Promise<boolean> => {
@@ -123,50 +111,25 @@ async function emptyFolders(root: string): Promise<string[]> {
     try {
       entries = await readdir(dir, { withFileTypes: true });
     } catch {
-      return false;
+      return true; // 读不了的不当空目录。
     }
     let hasContent = false;
     for (const entry of entries) {
-      if (entry.name.startsWith('.')) continue;
+      if (skipped(entry.name)) continue;
       if (entry.isDirectory()) {
-        if (await visit(join(dir, entry.name))) hasContent = true;
-      } else {
-        hasContent = true;
+        await visit(join(dir, entry.name));
       }
+      hasContent = true;
     }
     if (!hasContent && dir !== base) result.push(relative(base, dir).split(sep).join('/'));
-    return true;
+    return hasContent;
   };
   await visit(base);
   return result.sort();
 }
 
-export async function loadWorkspace(root: string): Promise<WorkspaceSnapshot> {
-  await mkdir(root, { recursive: true });
-  const files: Record<string, string> = {};
-  for (const path of await listFiles(root)) {
-    const text = await readText(join(root, ...path.split('/')));
-    if (text !== null) files[path] = text;
-  }
-  let meta: WorkspaceMeta | null = null;
-  try {
-    const parsed = JSON.parse(await readFile(join(root, META_DIR, META_FILE), 'utf8')) as WorkspaceMeta;
-    if (parsed && parsed.version === 1 && typeof parsed.fileIds === 'object') meta = parsed;
-  } catch {
-    // 第一次打开，或文件坏了：按没有处理。
-  }
-  return { root, files, folders: await emptyFolders(root), meta };
-}
-
-export async function readWorkspaceFiles(root: string, paths: unknown): Promise<Record<string, string | null>> {
-  if (!Array.isArray(paths)) throw new Error('路径列表无效');
-  const result: Record<string, string | null> = {};
-  for (const path of paths) result[String(path)] = await readText(inWorkspace(root, path));
-  return result;
-}
-
 /** 先写临时文件再改名，内核和界面不会读到写了一半的文件。 */
-async function writeAtomic(full: string, content: string | Buffer): Promise<void> {
+export async function writeAtomic(full: string, content: string | Buffer): Promise<void> {
   await mkdir(dirname(full), { recursive: true });
   const temp = join(dirname(full), `.${basename(full)}.${process.pid}.${Date.now()}.tmp`);
   await writeFile(temp, content);
@@ -176,33 +139,4 @@ async function writeAtomic(full: string, content: string | Buffer): Promise<void
     await rm(temp, { force: true });
     throw error;
   }
-}
-
-export async function writeWorkspaceFile(root: string, path: unknown, content: unknown): Promise<void> {
-  if (typeof content !== 'string') throw new Error('文件内容必须是文本');
-  await writeAtomic(inWorkspace(root, path), content);
-}
-
-export async function removeWorkspaceFile(root: string, path: unknown): Promise<void> {
-  await rm(inWorkspace(root, path), { force: true });
-}
-
-export async function renameWorkspaceFile(root: string, from: unknown, to: unknown): Promise<void> {
-  const target = inWorkspace(root, to);
-  await mkdir(dirname(target), { recursive: true });
-  await rename(inWorkspace(root, from), target);
-}
-
-export async function makeWorkspaceFolder(root: string, path: unknown): Promise<void> {
-  await mkdir(inWorkspace(root, path), { recursive: true });
-}
-
-export async function removeWorkspaceFolder(root: string, path: unknown): Promise<void> {
-  await rm(inWorkspace(root, path), { recursive: true, force: true });
-}
-
-export async function saveWorkspaceMeta(root: string, meta: unknown): Promise<void> {
-  const value = meta as WorkspaceMeta | null;
-  if (!value || value.version !== 1 || typeof value.fileIds !== 'object') throw new Error('工作区记录无效');
-  await writeAtomic(join(root, META_DIR, META_FILE), JSON.stringify(value, null, 2) + '\n');
 }

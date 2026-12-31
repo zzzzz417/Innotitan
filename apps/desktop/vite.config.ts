@@ -26,7 +26,9 @@ const replacements = {
   modelSelector: 'src/renderer/ModelSelector.desktop.tsx',
   panelComponents: 'src/renderer/PanelComponents.web.tsx',
   platform: 'src/renderer/platform.desktop.ts',
-  projectDeletion: 'src/renderer/projectDeletion.web.ts',
+  newScadEntryPath: 'src/renderer/newScadEntryPath.desktop.ts',
+  projectDeletion: 'src/renderer/projectDeletion.desktop.ts',
+  projectEntries: 'src/renderer/projectEntries.desktop.ts',
   saveToCloudButton: 'src/renderer/SaveToCloudButton.desktop.tsx',
   welcomeTemplateBrowser: 'src/renderer/WelcomeTemplateBrowser.desktop.tsx',
   webMenuBar: 'src/renderer/WebMenuBar.desktop.tsx',
@@ -41,7 +43,9 @@ const replacements = {
  */
 const webReplacements: Record<string, string> = {
   './aiConversationService.web': 'src/renderer/aiConversationService.desktop.ts',
+  './emptyProjectCleanup.web': 'src/renderer/emptyProjectCleanup.desktop.ts',
   './localAutoSave.web': 'src/renderer/localAutoSave.desktop.ts',
+  './projectDeletion.web': 'src/renderer/projectDeletion.desktop.ts',
   './useAiAgent.web': 'src/renderer/useAiAgent.desktop.ts',
   './useAutoSave.web': 'src/renderer/useAutoSave.desktop.ts',
 };
@@ -74,6 +78,9 @@ function uiOverrides(): Plugin {
     ['aiStream', ['/services/aiStream'], []],
     ['localAutoSave', ['/services/localAutoSave'], []],
     ['projectDeletion', ['/services/projectDeletion'], []],
+    // 一个目录一个项目：列表里只有入口文件，新建就是新目录。
+    ['projectEntries', ['/services/projectEntries'], ['./projectEntries']],
+    ['newScadEntryPath', ['/utils/newScadEntryPath'], []],
     ['layoutStore', ['/stores/layoutStore'], []],
     ['platform', ['/platform', '/platform/index'], ['./platform', '../platform']],
     ['panelComponents', ['/components/panels/PanelComponents'], ['./components/panels/PanelComponents']],
@@ -127,6 +134,7 @@ const kernelTools: Record<string, { label: string; icon: string }> = {
   list_materials: { label: '查材料', icon: 'TbFileText' },
   set_acceptance: { label: '定验收数字', icon: 'TbRuler' },
   final_check: { label: '收尾验收', icon: 'TbFileCheck' },
+  rename_project: { label: '改项目名', icon: 'TbPencil' },
   review_details: { label: '审查细节', icon: 'TbEye' },
 };
 
@@ -180,6 +188,39 @@ const uiPatches: Record<string, Array<[string, string]>> = {
     ['title="渲染 (⌘↵)"', `title=${keysTitle('渲染', '⌘↩', 'Ctrl+Enter')}`],
     ['>渲染 (⌘↵)</span>', '>渲染</span>'],
     [" (⌘,)`}", " (${document.documentElement.dataset.os === 'darwin' ? '⌘,' : 'Ctrl+,'})`}"],
+  ],
+  // 所有项目的文件在一棵树上，渲染只带同一个项目的。
+  '/stores/projectStore.ts': [
+    [
+      'if (path !== renderTargetPath) {\n      result[path] = file.content;',
+      "if (path !== renderTargetPath && path.split('/')[0] === renderTargetPath?.split('/')[0]) {\n      result[path] = file.content;",
+    ],
+  ],
+  // 项目包只装正在看的这个项目，里面的路径从项目目录算起。
+  '/services/projectPackage.ts': [
+    [
+      'export async function captureProjectPackage(',
+      `function onlyThisProject(data: ProjectExportData): ProjectExportData {
+  const prefix = data.renderTargetPath.slice(0, data.renderTargetPath.indexOf('/') + 1);
+  const pick = <T,>(record: Record<string, T>) =>
+    Object.fromEntries(
+      Object.entries(record).flatMap(([path, value]) => (path.startsWith(prefix) ? [[path.slice(prefix.length), value] as const] : []))
+    );
+  return {
+    ...data,
+    renderTargetPath: data.renderTargetPath.slice(prefix.length),
+    files: pick(data.files),
+    ...(data.modeling ? { modeling: pick(data.modeling) } : {}),
+    ...(data.references ? { references: pick(data.references) } : {}),
+  };
+}
+
+export async function captureProjectPackage(...args: Parameters<typeof captureAllProjects>) {
+  return onlyThisProject(await captureAllProjects(...args));
+}
+
+async function captureAllProjects(`,
+    ],
   ],
   // 对话栏收起时宽度是 0，按它收位置会把小机器人挪进输入框，再展开也回不来：收起时不动。
   '/components/workspace-pet/usePetDrag.ts': [

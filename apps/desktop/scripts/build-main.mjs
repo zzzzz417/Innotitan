@@ -31,7 +31,7 @@ await Promise.all([
   }),
   build({
     ...common,
-    entryPoints: ['kernel', 'projectFiles', 'conversations', 'windowState', 'updater'].map((name) => `src/main/${name}.test.ts`),
+    entryPoints: ['kernel', 'projectFiles', 'projects', 'migrateProjects', 'conversations', 'windowState', 'updater'].map((name) => `src/main/${name}.test.ts`),
     format: 'esm',
     outdir: 'dist/test',
   }),

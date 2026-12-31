@@ -8,7 +8,7 @@ import { computeAutoSaveContentHash } from '@ui/services/projectContentHash';
  * deliberately not part of this function so opening a project cannot reorder
  * the project rail.
  */
-export { listProjectEntryPaths as listProjectPaths } from '@ui/services/projectEntries';
+export { listProjectEntryPaths as listProjectPaths } from './projectEntries.desktop';
 
 /** Only unused application templates qualify; authored geometry is always retained. */
 export function isEmptyStarterProject(name: string, source: string): boolean {

@@ -1,5 +1,5 @@
 // Electron 主进程：单实例、单窗口，窗口里是 Web 端的界面（apps/ui + 桌面替换层）。启一个内核进程，
-// 智能体的每一轮都在内核里跑；项目文件在工作区目录（<数据目录>/projects）里，界面和内核读写同一批文件。
+// 智能体的每一轮都在内核里跑；一个目录一个项目（见 projects.ts），界面和内核读写同一批文件。
 // 界面在沙箱里运行，只能通过 preload 暴露的桥调内核、读写工作区。
 
 import { spawn } from 'node:child_process';
@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   app,
   BrowserWindow,
+  dialog,
   ipcMain,
   nativeTheme,
   net,
@@ -42,17 +43,9 @@ import {
   TITLE_BAR_HEIGHT,
   type WindowState,
 } from './windowState.js';
-import {
-  loadWorkspace,
-  makeWorkspaceFolder,
-  readFiles,
-  readWorkspaceFiles,
-  removeWorkspaceFile,
-  removeWorkspaceFolder,
-  renameWorkspaceFile,
-  saveWorkspaceMeta,
-  writeWorkspaceFile,
-} from './projectFiles.js';
+import { migrateProjects } from './migrateProjects.js';
+import { readFiles } from './projectFiles.js';
+import { Projects } from './projects.js';
 import {
   loadConversationImage,
   loadConversations,
@@ -67,9 +60,8 @@ const PRELOAD = resolve(here, '../preload/preload.cjs');
 const APP_ORIGIN = 'app://bundle';
 const SERVER_ERROR = -32000;
 
-/** 数据目录同内核（`INNOTITAN_HOME`，默认 `~/.innotitan`）；工作区在它下面。 */
+/** 数据目录同内核（`INNOTITAN_HOME`，默认 `~/.innotitan`）；新建的项目在它下面。 */
 const DATA_HOME = process.env.INNOTITAN_HOME || join(homedir(), '.innotitan');
-const WORKSPACE = join(DATA_HOME, 'projects');
 const CONVERSATIONS = join(DATA_HOME, 'conversations');
 
 /** 外壳（src/boot）选好的这一版：版本号、内核在哪、更新目录。 */
@@ -250,7 +242,7 @@ function runMain(command: MainCommand): void {
   const width = win ? screen.getDisplayMatching(win.getBounds()).workArea.width : 0;
   switch (command) {
     case 'openProjects':
-      return void shell.openPath(WORKSPACE);
+      return void shell.openPath(projects.dir);
     case 'openConfig':
       return void shell.openPath(DATA_HOME);
     case 'openLogs':
@@ -394,6 +386,46 @@ function failure(error: unknown): Envelope<never> {
 }
 
 // ---------------------------------------------------------------------------
+// 项目
+// ---------------------------------------------------------------------------
+
+const projects = new Projects(DATA_HOME, homedir(), {
+  async confirmCreate(folder) {
+    const { response } = await dialog.showMessageBox(win!, {
+      type: 'question',
+      message: '这个文件夹里没有模型',
+      detail: `要在里面新建一个 main.scad，把它当成新项目吗？\n${folder}`,
+      buttons: ['新建', '取消'],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+    });
+    return response === 0;
+  },
+  async pickEntry(folder, candidates) {
+    const { response } = await dialog.showMessageBox(win!, {
+      type: 'question',
+      message: '这个文件夹里有好几个模型文件',
+      detail: `有 ${candidates.length} 个 .scad，没有 main.scad。请选一个作为项目的入口，其他的照样能被它引用。`,
+      buttons: ['选择入口文件…', '取消'],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (response !== 0) return null;
+    const { canceled, filePaths } = await dialog.showOpenDialog(win!, {
+      title: '选择入口文件',
+      buttonLabel: '选择',
+      defaultPath: join(folder, ...candidates[0]!.split('/')),
+      filters: [{ name: 'OpenSCAD', extensions: ['scad'] }],
+      properties: ['openFile'],
+    });
+    return canceled ? null : (filePaths[0] ?? null);
+  },
+  trash: (path) => shell.trashItem(path),
+});
+
+// ---------------------------------------------------------------------------
 // IPC
 // ---------------------------------------------------------------------------
 
@@ -472,14 +504,28 @@ function registerIpc(): void {
     confirmBoot();
   });
 
-  handle(IPC.workspaceLoad, () => loadWorkspace(WORKSPACE));
-  handle(IPC.workspaceRead, (paths) => readWorkspaceFiles(WORKSPACE, paths));
-  handle(IPC.workspaceWrite, (path, content) => writeWorkspaceFile(WORKSPACE, path, content));
-  handle(IPC.workspaceRemove, (path) => removeWorkspaceFile(WORKSPACE, path));
-  handle(IPC.workspaceRename, (from, to) => renameWorkspaceFile(WORKSPACE, from, to));
-  handle(IPC.workspaceMkdir, (path) => makeWorkspaceFolder(WORKSPACE, path));
-  handle(IPC.workspaceRmdir, (path) => removeWorkspaceFolder(WORKSPACE, path));
-  handle(IPC.workspaceSaveMeta, (meta) => saveWorkspaceMeta(WORKSPACE, meta));
+  handle(IPC.workspaceLoad, async () => {
+    await migrateProjects(DATA_HOME, await loadConversations(CONVERSATIONS));
+    return projects.load();
+  });
+  handle(IPC.workspaceRead, (paths) => projects.readFiles(paths));
+  handle(IPC.workspaceWrite, (path, content) => projects.write(path, content));
+  handle(IPC.workspaceRemove, (path) => projects.remove(path));
+  handle(IPC.workspaceMkdir, (path) => projects.makeFolder(path));
+  handle(IPC.workspaceRmdir, (path) => projects.removeFolder(path));
+  handle(IPC.workspaceChanges, () => projects.changes());
+  handle(IPC.workspaceSaveProject, (key, patch) => projects.saveProject(key, patch));
+  handle(IPC.workspaceSetActive, (key) => projects.setActive(key));
+  handle(IPC.workspaceOpenFolder, async (relocate) => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(win!, {
+      title: relocate ? '选择项目现在的位置' : '打开文件夹',
+      buttonLabel: '打开',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    return canceled || !filePaths[0] ? null : projects.openFolder(filePaths[0], relocate);
+  });
+  handle(IPC.workspaceRemoveProject, (key) => projects.removeProject(key));
+  handle(IPC.workspaceReveal, (key) => shell.showItemInFolder(projects.entryPath(key)));
 
   handle(IPC.conversationsLoad, () => loadConversations(CONVERSATIONS));
   handle(IPC.conversationsSave, (record) => saveConversation(CONVERSATIONS, record));
