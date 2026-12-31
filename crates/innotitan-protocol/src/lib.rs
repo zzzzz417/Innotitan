@@ -205,8 +205,14 @@ pub enum Event {
         turn_id: String,
     },
     /// 对话有了标题。在 `turn/completed` 前后都可能到。
-    #[serde(rename = "thread/titleChanged")]
-    TitleChanged { title: String },
+    #[serde(rename = "thread/titleChanged", rename_all = "camelCase")]
+    TitleChanged {
+        title: String,
+        /// 模型顺便给项目起的名，只说做的是什么东西。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        project_name: Option<String>,
+    },
 }
 
 impl Event {

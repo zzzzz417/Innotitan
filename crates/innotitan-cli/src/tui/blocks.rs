@@ -86,6 +86,7 @@ pub fn tool_label(name: &str, arguments: &str) -> String {
         "apply_edit" => "修改",
         "replace_file" => "重写",
         "set_render_target" => "切换渲染目标",
+        "rename_project" => "改项目名",
         "get_diagnostics" => "检查编译",
         "inspect_geometry" => "检查几何",
         "get_preview_screenshot" => "截图",

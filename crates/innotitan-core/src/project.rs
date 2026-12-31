@@ -1,6 +1,7 @@
 //! 本地项目目录：文件读写、渲染目标。
 //!
-//! 渲染目标存在 `<项目>/.innotitan/project.json`，截图存在 `<项目>/.innotitan/screenshots/`。以 `.` 开头的文件和目录不算项目文件。
+//! 项目信息（名字、渲染目标等）存在 `<项目>/.innotitan/project.json`，截图存在 `<项目>/.innotitan/screenshots/`。
+//! 以 `.` 开头的文件和目录不算项目文件。
 
 use std::path::{Component, Path, PathBuf};
 
@@ -37,6 +38,8 @@ pub enum ProjectError {
     AlreadyExists(String),
     #[error("文件不存在：{0}")]
     NotFound(String),
+    #[error("项目名无效：{0}")]
+    InvalidName(String),
     #[error("{0}")]
     Io(#[from] std::io::Error),
 }
@@ -46,6 +49,18 @@ pub enum ProjectError {
 struct ProjectState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     render_target: Option<String>,
+    /// 桌面端也写这个文件（项目 ID、名字怎么来的等），不认识的字段原样留着。
+    #[serde(flatten)]
+    rest: serde_json::Map<String, serde_json::Value>,
+}
+
+const MAX_NAME_CHARS: usize = 60;
+
+/// 项目名：一行，去掉控制字符，不能太长。
+pub fn clean_name(name: &str) -> Option<String> {
+    let name: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_NAME_CHARS).collect();
+    (!name.is_empty()).then_some(name)
 }
 
 #[derive(Debug)]
@@ -61,10 +76,7 @@ impl Project {
         let root = root.into();
         std::fs::create_dir_all(&root)?;
         let root = root.canonicalize()?;
-        let state: ProjectState = std::fs::read_to_string(root.join(STATE_DIR).join(STATE_FILE))
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
+        let state = read_project_state(&root);
         let mut project = Self { root, render_target: None };
 
         let files = project.list_files();
@@ -108,11 +120,29 @@ impl Project {
     }
 
     fn save_state(&self) -> Result<(), ProjectError> {
+        self.update_state(|state| state.render_target = self.render_target.clone())
+    }
+
+    /// 改项目名，算用户自己起的（桌面端不会再自动改）。返回整理后的名字。
+    pub fn rename(&self, name: &str) -> Result<String, ProjectError> {
+        let name = clean_name(name).ok_or_else(|| ProjectError::InvalidName(name.to_string()))?;
+        self.update_state(|state| {
+            state.rest.insert("name".into(), name.clone().into());
+            state.rest.insert("nameSource".into(), "user".into());
+        })?;
+        Ok(name)
+    }
+
+    /// 从磁盘读最新的再改：桌面端可能刚写过别的字段。先写临时文件再改名，不会读到一半。
+    fn update_state(&self, change: impl FnOnce(&mut ProjectState)) -> Result<(), ProjectError> {
         let dir = self.root.join(STATE_DIR);
         std::fs::create_dir_all(&dir)?;
-        let state = ProjectState { render_target: self.render_target.clone() };
+        let mut state = read_project_state(&self.root);
+        change(&mut state);
         let text = serde_json::to_string_pretty(&state).map_err(std::io::Error::other)?;
-        std::fs::write(dir.join(STATE_FILE), text + "\n")?;
+        let tmp = dir.join(format!(".{STATE_FILE}.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, text + "\n")?;
+        std::fs::rename(&tmp, dir.join(STATE_FILE))?;
         Ok(())
     }
 
@@ -194,6 +224,13 @@ impl Project {
     }
 }
 
+fn read_project_state(root: &Path) -> ProjectState {
+    std::fs::read_to_string(root.join(STATE_DIR).join(STATE_FILE))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
 /// 项目里一个文件的大小和修改时间，用来发现变化。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileMeta {
@@ -251,7 +288,7 @@ fn walk(root: &Path) -> Vec<(String, PathBuf)> {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
-            if name.starts_with('.') {
+            if name.starts_with('.') || name == "node_modules" {
                 continue;
             }
             let Ok(kind) = entry.file_type() else { continue };
@@ -342,6 +379,24 @@ mod tests {
         for bad in ["../x.scad", "/etc/passwd", "a/../../b", ".innotitan/project.json", ""] {
             assert!(normalize_path(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn project_json_keeps_fields_of_the_desktop_app() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".innotitan")).unwrap();
+        let file = dir.path().join(".innotitan/project.json");
+        std::fs::write(&file, r#"{"version":1,"id":"p1","name":"new_project","nameSource":"default","renderTarget":"main.scad"}"#).unwrap();
+        let mut project = Project::open(dir.path()).unwrap();
+        project.write_file("lid.scad", "cube(1);").unwrap();
+        project.set_render_target("lid.scad").unwrap();
+        assert_eq!(project.rename("  电脑\n机箱 ").unwrap(), "电脑 机箱");
+        assert!(project.rename(" \n").is_err());
+        let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(
+            saved,
+            serde_json::json!({"version": 1, "id": "p1", "name": "电脑 机箱", "nameSource": "user", "renderTarget": "lid.scad"})
+        );
     }
 
     #[test]

@@ -211,9 +211,9 @@ impl ManagedThread {
                 None
             };
             naming.abort();
-            if let Some(title) = title {
+            if let Some(crate::title::Suggestion { title, project_name }) = title {
                 match self.set_title(store, &title) {
-                    Ok(()) => emit(Event::TitleChanged { title }),
+                    Ok(()) => emit(Event::TitleChanged { title, project_name }),
                     Err(error) => warning = Some(format!("保存标题失败：{error}")),
                 }
             }
@@ -222,7 +222,7 @@ impl ManagedThread {
     }
 
     /// 让模型按用户说过的话（加上还没进历史的 `next`）起标题。
-    pub fn suggest_title(&self, next: Option<&str>) -> impl Future<Output = Option<String>> + Send + use<> {
+    pub fn suggest_title(&self, next: Option<&str>) -> impl Future<Output = Option<crate::title::Suggestion>> + Send + use<> {
         let said = self.agent.thread.turns.iter().map(|turn| turn.user_text.as_str()).chain(next);
         let said = said.collect::<Vec<_>>().join("\n\n");
         crate::title::suggest(self.agent.client().clone(), said)

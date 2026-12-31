@@ -637,7 +637,7 @@ impl App {
             Event::TurnCompleted { usage, duration_ms, steps, .. } => {
                 self.note(&blocks::summary(steps.len(), duration_ms, &usage));
             }
-            Event::TitleChanged { title } => self.note(&format!("标题：{title}，用 /title 可以改")),
+            Event::TitleChanged { title, .. } => self.note(&format!("标题：{title}，用 /title 可以改")),
             Event::TurnFailed { message, .. } => {
                 self.streaming.clear();
                 self.error(&message);
@@ -869,7 +869,7 @@ impl App {
             thread.titled = true;
             let (runtime, id, title) = (self.runtime.clone(), self.thread_id.clone(), thread.suggest_title(None));
             return self.spawn_job("起标题中", async move {
-                let title = title.await.ok_or("模型没有起出标题，可以自己写：/title 新标题")?;
+                let title = title.await.ok_or("模型没有起出标题，可以自己写：/title 新标题")?.title;
                 runtime.store().append_title(&id, &title).map_err(|e| e.to_string())?;
                 Ok(format!("标题：{title}"))
             });
