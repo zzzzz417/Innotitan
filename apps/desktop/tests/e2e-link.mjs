@@ -11,6 +11,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { onlyProject } from './project-files.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const work = mkdtempSync(join(tmpdir(), 'innotitan-e2e-link-'));
@@ -59,6 +60,7 @@ const scripts = {
     call('replace_file', { new_content: 'cube([12, 12, 12]);\n' }),
     answer('编译完成'),
   ],
+  场景改名: [call('rename_project', { name: '我的盒子' }), answer('改名完成')],
   场景停止: [HANG],
   场景停后: [answer('停后完成')],
   场景报错: [400],
@@ -165,7 +167,8 @@ assert.match(lastOf('场景提问'), /PETG/, '答案没有交给模型');
 assert.match(lastOf('场景仿真'), /chose not to run/, '用户不同意时没有告诉模型');
 const compile = requests.filter((r) => r.name === '场景编译');
 assert.match(compile[1].history, /[Pp]arser error|syntax error/, '编译错误没有告诉模型');
-assert.equal(readFileSync(join(home, 'projects', 'main.scad'), 'utf8'), 'cube([12, 12, 12]);\n');
+assert.equal(readFileSync(join(onlyProject(home).dir, 'main.scad'), 'utf8'), 'cube([12, 12, 12]);\n');
+assert.deepEqual([onlyProject(home).info.name, onlyProject(home).info.nameSource], ['我的盒子', 'user'], '让模型改的项目名没有存下来');
 assert.ok(closed.includes('场景停止'), '停止后模型请求没有断开');
 // 崩溃后还是同一个会话：之前聊过的都带上。
 assert.match(lastOf('场景收尾'), /场景提问/, '崩溃后会话没有接上');

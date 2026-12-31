@@ -3,7 +3,9 @@
 import { eventBus } from '@ui/platform';
 import { getWorkspaceState, workspaceStore } from '@ui/stores/workspaceStore';
 import { isMainCommand, type Command, type PageCommand } from '../../shared/menu';
+import { toast } from 'sonner';
 import { desktopBridge } from './kernel';
+import { openFolder } from './workspace';
 
 /** 要用 App 里状态的命令，工作区打开时由菜单组件登记。 */
 export type AppActions = Partial<Record<'export' | 'settings' | 'undo' | 'redo', () => void>>;
@@ -59,6 +61,8 @@ const page: Record<PageCommand, () => void> = {
     // 首页关掉、工作区画出来之后才有项目栏。
     setTimeout(() => press('button[title="新建项目"]'), 50);
   },
+  openFolder: () =>
+    void openFolder().catch((error: unknown) => toast.error(error instanceof Error ? error.message : String(error))),
   importProject: () => eventBus.emit('menu:file:open_project'),
   save: () => eventBus.emit('menu:file:save'),
   saveAs: () => eventBus.emit('menu:file:save_as'),

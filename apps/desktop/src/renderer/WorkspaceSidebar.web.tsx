@@ -7,6 +7,7 @@ import {
   ProjectConversationNavigation,
   type ProjectContextTab,
 } from './ProjectConversationNavigation.web';
+import { isExternalProject, revealProject } from './desktop/workspace';
 import { cleanupEmptyProjects } from './emptyProjectCleanup.web';
 import { isProjectDeleted } from '@ui/services/projectLifecycle';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -44,6 +45,7 @@ import {
   TbRestore,
   TbTrash,
   TbX,
+  TbFolderOpen,
 } from 'react-icons/tb';
 import { toast } from 'sonner';
 import { getProjectStore, useProjectStore } from '@ui/stores/projectStore';
@@ -261,6 +263,12 @@ async function copyProjectName(name: string): Promise<void> {
   textarea.select();
   document.execCommand('copy');
   textarea.remove();
+}
+
+function revealLabel(): string {
+  const { os } = document.documentElement.dataset;
+  if (os === 'darwin') return '在访达中显示';
+  return os === 'win32' ? '在文件资源管理器中显示' : '在文件管理器中显示';
 }
 
 interface ProjectRailItemProps {
@@ -554,6 +562,13 @@ function ProjectRailItem({
             </ContextMenu.Item>
             <ContextMenu.Item
               className="flex cursor-pointer items-center gap-2 rounded px-2.5 py-2 text-xs text-[var(--text-secondary)] outline-none data-[highlighted]:bg-[var(--bg-tertiary)] data-[highlighted]:text-[var(--text-primary)]"
+              onSelect={() => revealProject(path)}
+            >
+              <TbFolderOpen size={13} aria-hidden="true" />
+              {revealLabel()}
+            </ContextMenu.Item>
+            <ContextMenu.Item
+              className="flex cursor-pointer items-center gap-2 rounded px-2.5 py-2 text-xs text-[var(--text-secondary)] outline-none data-[highlighted]:bg-[var(--bg-tertiary)] data-[highlighted]:text-[var(--text-primary)]"
               onSelect={onEnterSelectionMode}
             >
               <TbCheckbox size={13} aria-hidden="true" />
@@ -565,7 +580,7 @@ function ProjectRailItem({
               onSelect={onDelete}
             >
               <TbTrash size={13} aria-hidden="true" />
-              删除
+              {isExternalProject(path) ? '从列表移除' : '删除'}
             </ContextMenu.Item>
           </ContextMenu.Content>
         </ContextMenu.Portal>

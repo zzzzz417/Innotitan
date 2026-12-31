@@ -11,6 +11,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { onlyProject } from './project-files.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const work = mkdtempSync(join(tmpdir(), 'innotitan-e2e-parts-'));
@@ -155,9 +156,10 @@ for (const pattern of [/Plan recorded, 5 parts/, /frame passes/, /card passes/, 
   assert.ok(find(pattern), `没有得到 ${pattern}`);
 }
 // 磁盘上是装好的总装，计划存在项目目录里。
-const source = readFileSync(join(home, 'projects', 'main.scad'), 'utf8');
+const { dir } = onlyProject(home);
+const source = readFileSync(join(dir, 'main.scad'), 'utf8');
 assert.match(source, />>> part: ?card/);
-assert.ok(existsSync(join(home, 'projects', '.innotitan', 'part-plans.json')), '计划没有存进项目');
+assert.ok(existsSync(join(dir, '.innotitan', 'part-plans.json')), '计划没有存进项目');
 // 旧轮次的图不再带上，但检查结论还在（results 取自最后一轮）。
 assert.match(find(/frame passes/).text, /image_omitted/);
 // 参考图交给了模型。

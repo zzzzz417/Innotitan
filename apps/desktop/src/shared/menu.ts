@@ -28,6 +28,7 @@ export const MAIN_COMMANDS = [
 /** 交给界面做的命令。 */
 export const PAGE_COMMANDS = [
   'newProject',
+  'openFolder',
   'importProject',
   'save',
   'saveAs',
@@ -71,16 +72,17 @@ export function menuGroups(os: DesktopOs, locale: MenuLocale): MenuGroup[] {
   const t = (zh: string, en: string) => (locale === 'en' ? en : zh);
   const mac = os === 'darwin';
   const reveal = mac
-    ? t('在访达中显示项目', 'Show Projects in Finder')
+    ? t('在访达中显示默认项目目录', 'Show Projects Folder in Finder')
     : os === 'win32'
-      ? t('在文件资源管理器中显示项目', 'Show Projects in File Explorer')
-      : t('打开项目目录', 'Open Projects Folder');
+      ? t('在文件资源管理器中显示默认项目目录', 'Show Projects Folder in File Explorer')
+      : t('打开默认项目目录', 'Open Projects Folder');
   return [
     {
       id: 'file',
       label: t('文件', 'File'),
       entries: [
         { id: 'newProject', label: t('新建项目', 'New Project'), keys: 'Mod+N' },
+        { id: 'openFolder', label: t('打开文件夹…', 'Open Folder…'), keys: 'Mod+O' },
         { id: 'importProject', label: t('导入项目包（.zip）…', 'Import Project (.zip)…') },
         'separator',
         { id: 'save', label: t('保存', 'Save'), keys: 'Mod+S' },

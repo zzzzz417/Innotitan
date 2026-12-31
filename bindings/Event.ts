@@ -4,4 +4,8 @@ import type { Item } from "./Item";
 import type { StepTiming } from "./StepTiming";
 import type { Usage } from "./Usage";
 
-export type Event = { "method": "turn/started", "params": { turnId: string, } } | { "method": "item/started", "params": { item: Item, } } | { "method": "item/delta", "params": { itemId: string, kind: DeltaKind, delta: string, } } | { "method": "item/completed", "params": { item: Item, } } | { "method": "turn/retrying", "params": { attempt: number, delayMs: number, reason: string, } } | { "method": "turn/completed", "params": { turnId: string, usage: Usage, durationMs: number, steps: Array<StepTiming>, } } | { "method": "turn/failed", "params": { turnId: string, message: string, } } | { "method": "turn/interrupted", "params": { turnId: string, } } | { "method": "thread/titleChanged", "params": { title: string, } };
+export type Event = { "method": "turn/started", "params": { turnId: string, } } | { "method": "item/started", "params": { item: Item, } } | { "method": "item/delta", "params": { itemId: string, kind: DeltaKind, delta: string, } } | { "method": "item/completed", "params": { item: Item, } } | { "method": "turn/retrying", "params": { attempt: number, delayMs: number, reason: string, } } | { "method": "turn/completed", "params": { turnId: string, usage: Usage, durationMs: number, steps: Array<StepTiming>, } } | { "method": "turn/failed", "params": { turnId: string, message: string, } } | { "method": "turn/interrupted", "params": { turnId: string, } } | { "method": "thread/titleChanged", "params": { title: string, 
+/**
+ * 模型顺便给项目起的名，只说做的是什么东西。
+ */
+projectName?: string, } };

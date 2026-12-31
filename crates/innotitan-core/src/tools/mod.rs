@@ -232,6 +232,18 @@ fn project_definitions() -> Vec<FunctionTool> {
             }),
         ),
         FunctionTool::new(
+            "rename_project",
+            "Rename the current project. Use it only when the user asks to rename the project or gives it a name. It changes the project's display name, not the names of files or folders.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "The new project name, exactly as the user worded it", "minLength": 1, "maxLength": 60}
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            }),
+        ),
+        FunctionTool::new(
             "set_measurement_unit",
             "Change the display unit for measurements shown in the viewer panels",
             json!({
@@ -504,6 +516,7 @@ impl Toolbox {
             "get_diagnostics" => Ok(self.get_diagnostics().await),
             "create_file" => self.create_file(&args).await,
             "set_render_target" => self.set_render_target(&args),
+            "rename_project" => self.rename_project(&args),
             "set_measurement_unit" => self.set_measurement_unit(&args),
             simulate::SIMULATE => {
                 let consented = std::mem::take(&mut self.simulation_consented);
@@ -937,6 +950,11 @@ impl Toolbox {
         Ok(ToolOutput::ok(format!(
             "✅ Render target changed to {path}. The preview now compiles and renders this file."
         )))
+    }
+
+    fn rename_project(&mut self, args: &Value) -> Result<ToolOutput, String> {
+        let name = self.project.rename(required_str(args, "name")?).map_err(|e| format!("❌ {e}"))?;
+        Ok(ToolOutput::ok(format!("✅ Project renamed to {name}.")))
     }
 
     fn set_measurement_unit(&mut self, args: &Value) -> Result<ToolOutput, String> {
