@@ -16,7 +16,9 @@ import { getConversationThreadId, setConversationThread } from '../aiConversatio
 import { call, ErrorCode, KernelError, onAnyNotification, onServerRequest, desktopBridge } from './kernel';
 import { setProjectDisplayName } from '@ui/stores/projectMetadataStore';
 import { getProjectState } from '@ui/stores/projectStore';
-import { flushWorkspace, locateProject } from './workspace';
+import { splitPath } from '../../shared/projectKey';
+import { clearChanged } from './filesPanel';
+import { flushWorkspace, locateProject, setMainFile } from './workspace';
 
 type Part = TextStreamPart<ToolSet>;
 type StreamArgs = { model: unknown; abortSignal?: AbortSignal };
@@ -47,6 +49,8 @@ const loadedThreads = new Set<string>();
 export function registerKernelTurn(turnId: string, sessionId: string, projectPath: string | null): void {
   const projectId = projectPath ? (getProjectState().files[projectPath]?.id ?? null) : null;
   turns.set(turnId, { sessionId, projectPath, projectId, streamed: false });
+  const key = projectPath && splitPath(projectPath)?.key;
+  if (key) clearChanged((path) => path.startsWith(`${key}/`));
   // 只留最近的几轮。
   if (turns.size > 32) turns.delete(turns.keys().next().value!);
 }
@@ -145,8 +149,24 @@ async function ensureThread(info: TurnInfo): Promise<string> {
   return threadId;
 }
 
-async function startTurn(threadId: string, projectRoot: string, text: string, images: UserImage[], modelId: string | null): Promise<string> {
-  const params = { threadId, text, ...(modelId ? { model: modelId } : {}), ...(images.length ? { images } : {}) };
+/** 这一轮的主文件，和用户正在看的文件（同一个项目里、不是主文件时）。 */
+function turnFiles(projectPath: string | null): { renderTarget: string; viewingFile?: string } {
+  const { root, inner } = locateProject(projectPath);
+  const viewed = getProjectState().renderTargetPath;
+  if (!viewed) return { renderTarget: inner };
+  const viewing = locateProject(viewed);
+  return { renderTarget: inner, ...(viewing.root === root && viewing.inner !== inner ? { viewingFile: viewing.inner } : {}) };
+}
+
+async function startTurn(
+  threadId: string,
+  projectRoot: string,
+  input: { text: string; images: UserImage[] },
+  files: ReturnType<typeof turnFiles>,
+  modelId: string | null
+): Promise<string> {
+  const { text, images } = input;
+  const params = { threadId, text, ...files, ...(modelId ? { model: modelId } : {}), ...(images.length ? { images } : {}) };
   try {
     return (await call('turn/start', params)).turnId;
   } catch (error) {
@@ -172,6 +192,15 @@ function describeStartError(error: unknown): string {
 function renamedByAgent(projectId: string | null, output: string | undefined): void {
   const name = /^✅ Project renamed to (.+)\.$/.exec(output?.trim() ?? '')?.[1];
   if (projectId && name) setProjectDisplayName(projectId, name, { source: 'user' });
+}
+
+/** 模型换了主文件：内核已经写进 project.json，界面跟着换。 */
+function mainFileSetByAgent(projectPath: string | null, item: Extract<Item, { type: 'toolCall' }>): void {
+  const key = projectPath && splitPath(projectPath)?.key;
+  const path = toolInput(item).file_path;
+  if (!key || typeof path !== 'string') return;
+  const inner = path.split(/[\\/]/).filter((part) => part && part !== '.').join('/');
+  void setMainFile(`${key}/${inner}`).catch((error: unknown) => console.warn('[agent] 主文件没有跟着换：', error));
 }
 
 function parseJson(text: string | undefined): unknown {
@@ -290,9 +319,11 @@ export async function startKernelStream(args: StreamArgs): Promise<{ fullStream:
   const signal = args.abortSignal ?? new AbortController().signal;
   let threadId: string;
   let projectRoot: string;
+  let files: ReturnType<typeof turnFiles>;
   try {
     await flushWorkspace();
     projectRoot = locateProject(info.projectPath).root;
+    files = turnFiles(info.projectPath);
     threadId = await ensureThread(info);
   } catch (error) {
     return fail(describeStartError(error));
@@ -382,6 +413,7 @@ export async function startKernelStream(args: StreamArgs): Promise<{ fullStream:
           callTool(item);
           const id = partId(item.id);
           toolsSinceStep = true;
+          if (item.name === 'set_render_target' && item.status !== 'failed') mainFileSetByAgent(info.projectPath, item);
           if (item.name === 'rename_project' && item.status !== 'failed') renamedByAgent(info.projectId, item.output);
           out.push(
             item.status === 'failed'
@@ -462,7 +494,7 @@ export async function startKernelStream(args: StreamArgs): Promise<{ fullStream:
   }
   out.push({ type: 'start' } as Part);
   try {
-    turnId = await startTurn(threadId, projectRoot, input.text, input.images, model.modelId);
+    turnId = await startTurn(threadId, projectRoot, input, files, model.modelId);
   } catch (error) {
     end([{ type: 'error', error: turnError(describeStartError(error)) } as Part]);
     return { fullStream };

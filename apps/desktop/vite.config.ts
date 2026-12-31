@@ -180,6 +180,13 @@ function kernelToolLists(): Plugin {
 const keysTitle = (label: string, mac: string, other: string) =>
   `{\`${label} (\${document.documentElement.dataset.os === 'darwin' ? '${mac}' : '${other}'})\`}`;
 
+/** 补进 apps/ui 源码里的引用：桌面端自己的文件。 */
+const desktopModule = (name: string) =>
+  JSON.stringify(path.resolve(here, 'src/renderer/desktop', name).split(path.sep).join('/'));
+
+/** 渲染成功但什么都没有时，Web 端记的错误。 */
+const NO_OUTPUT = "'Render produced no output'";
+
 /** apps/ui 里写死的文字和图标，换成桌面端要的：文件 → [原文, 换成]（出现几处换几处）。 */
 const uiPatches: Record<string, Array<[string, string]>> = {
   // 快捷键按系统显示；按钮上只留“渲染”。
@@ -188,6 +195,34 @@ const uiPatches: Record<string, Array<[string, string]>> = {
     ['title="渲染 (⌘↵)"', `title=${keysTitle('渲染', '⌘↩', 'Ctrl+Enter')}`],
     ['>渲染 (⌘↵)</span>', '>渲染</span>'],
     [" (⌘,)`}", " (${document.documentElement.dataset.os === 'darwin' ? '⌘,' : 'Ctrl+,'})`}"],
+    // 最右侧的文件列表和它的开关。
+    [
+      "import { getProjectDisplayName, setProjectDisplayName } from './stores/projectMetadataStore';",
+      `import { getProjectDisplayName, setProjectDisplayName } from './stores/projectMetadataStore';
+import { ProjectFilesPanel, ProjectFilesToggle } from ${desktopModule('ProjectFilesPanel.tsx')};`,
+    ],
+    ['<SettingsGearIcon size={16} />\n                  </IconButton>', '<SettingsGearIcon size={16} />\n                  </IconButton>\n                  <ProjectFilesToggle />'],
+    [
+      '<WorkspaceFloatingCustomizer />\n                  </div>\n                </WorkspaceProvider>\n              </div>',
+      '<WorkspaceFloatingCustomizer />\n                  </div>\n                </WorkspaceProvider>\n              </div>\n              <ProjectFilesPanel />',
+    ],
+    // 渲染出来是空的（零件文件常见）不算失败。
+    ["const activeRenderStatus = activeRender?.status ?? 'idle';", `const activeRenderStatus = activeRender?.error === ${NO_OUTPUT} ? ('empty' as never) : (activeRender?.status ?? 'idle');`],
+  ],
+  // 顶栏的名字：看着零件文件时是“项目 / 文件”。
+  '/components/WorkspaceModelStatus.tsx': [
+    ["import { useProjectDisplayName } from '../stores/projectMetadataStore';", `import { useViewedTitle } from ${desktopModule('viewedFile.ts')};`],
+    ['useProjectDisplayName(projectFileId, projectPath)', 'useViewedTitle()'],
+    ['max-w-[220px]', 'max-w-[320px]'],
+    ["? '渲染失败'\n              : '待渲染'", "? '渲染失败'\n              : (renderStatus as string) === 'empty'\n                ? '没有模型'\n                : '待渲染'"],
+  ],
+  '/components/workspace-pet/useCompanionActivity.ts': [
+    ['Boolean(input.errorMessage || workspace.renderError)', `Boolean(input.errorMessage || (workspace.renderError && workspace.renderError !== ${NO_OUTPUT}))`],
+  ],
+  // 只定义了模块的零件文件渲染出来是空的，不是错误。
+  '/i18n/index.ts': [
+    ["'zh-CN': '还没有可预览内容'", "'zh-CN': '这个文件没有可显示的模型'"],
+    ["'zh-CN': '当前文件没有生成可见几何体。'", "'zh-CN': '它可能只定义了模块，给别的文件用。'"],
   ],
   // 所有项目的文件在一棵树上，渲染只带同一个项目的。
   '/stores/projectStore.ts': [
@@ -196,11 +231,13 @@ const uiPatches: Record<string, Array<[string, string]>> = {
       "if (path !== renderTargetPath && path.split('/')[0] === renderTargetPath?.split('/')[0]) {\n      result[path] = file.content;",
     ],
   ],
-  // 项目包只装正在看的这个项目，里面的路径从项目目录算起。
+  // 项目包只装正在看的这个项目，里面的路径从项目目录算起，打开时先看主文件。
   '/services/projectPackage.ts': [
     [
       'export async function captureProjectPackage(',
-      `function onlyThisProject(data: ProjectExportData): ProjectExportData {
+      `import { mainOf } from ${desktopModule('projectPaths.ts')};
+
+function onlyThisProject(data: ProjectExportData): ProjectExportData {
   const prefix = data.renderTargetPath.slice(0, data.renderTargetPath.indexOf('/') + 1);
   const pick = <T,>(record: Record<string, T>) =>
     Object.fromEntries(
@@ -208,7 +245,7 @@ const uiPatches: Record<string, Array<[string, string]>> = {
     );
   return {
     ...data,
-    renderTargetPath: data.renderTargetPath.slice(prefix.length),
+    renderTargetPath: mainOf(data.renderTargetPath, data.files as never)!.slice(prefix.length),
     files: pick(data.files),
     ...(data.modeling ? { modeling: pick(data.modeling) } : {}),
     ...(data.references ? { references: pick(data.references) } : {}),

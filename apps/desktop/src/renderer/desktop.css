@@ -177,3 +177,138 @@ html[data-os='win32'] body {
 html[data-os='linux'] body {
   font-family: system-ui, 'Noto Sans CJK SC', 'Source Han Sans SC', sans-serif;
 }
+
+/* ---- 右侧文件列表 -------------------------------------------------------- */
+
+.project-files {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: 208px;
+  height: 100%;
+  padding-top: var(--app-header-h);
+  border-left: 1px solid var(--border-subtle);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+}
+
+/* 窗口窄时盖在预览上面，不挤模型。 */
+.project-files[data-floating='true'] {
+  position: fixed;
+  z-index: 25;
+  top: var(--app-header-h);
+  right: 0;
+  bottom: 0;
+  height: auto;
+  padding-top: 0;
+  box-shadow: -8px 0 24px rgb(0 0 0 / 18%);
+}
+
+.project-files h2 {
+  padding: 12px 12px 6px;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.project-files__list {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
+  padding: 0 6px 12px;
+}
+
+.project-files__row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 28px;
+  padding-right: 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  text-align: left;
+}
+
+.project-files__row > svg {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.project-files__row:not([aria-disabled='true']):hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.project-files__row:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -2px;
+}
+
+.project-files__row[aria-disabled='true'] {
+  color: var(--text-tertiary);
+  cursor: default;
+}
+
+.project-files__row[aria-current='true'] {
+  background: color-mix(in srgb, var(--accent-primary) 14%, transparent);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.project-files__row[aria-current='true'] > svg {
+  color: var(--accent-primary);
+}
+
+.project-files__row--folder[aria-expanded='true'] > svg {
+  transform: rotate(90deg);
+}
+
+.project-files__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-files__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-primary);
+}
+
+.project-files__main {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: 10px;
+  font-weight: 400;
+}
+
+.project-files__menu {
+  z-index: 1000;
+  min-width: 176px;
+  padding: 4px;
+  border: 1px solid var(--border-primary);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+}
+
+.project-files__menu [role='menuitem'] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 4px;
+  outline: none;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.project-files__menu [role='menuitem'][data-highlighted] {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}

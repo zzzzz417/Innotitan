@@ -163,6 +163,8 @@ OpenSCAD 的标准错误，诊断由内核解析）；`render/snapshot` 多一�
 - `initialize` 可带 `protocolVersion`（现在是 3），和服务端不一致时报 `-32005`，结果里有服务端的 `protocolVersion`。
 - `initialize` 时读配置，没填模型服务的密钥就报错，错误信息里写着该改哪个文件；填好后再发一次 `initialize` 即可，不用重启。
 - 模型：`models/list` 返回 `{models, defaultModel}`；`turn/start` 带 `model` 就从这一轮起换模型，之后不带也一直用它，重启后也是。
+- 主文件：`turn/start` 带 `renderTarget` 就从这一轮起换渲染目标（文件要已经存在，不改项目默认值）；`viewingFile` 是用户这时在看的文件，
+  和渲染目标不同时告诉模型，只对这一轮有效。
 - 项目文件：`project/files/list`、`project/files/read`（带 `revision`）、`project/files/write`（带
   `expectedRevision` 时对不上报 `-32006`）。模型或客户端改了文件后推 `project/filesChanged`。
 - `modeling/report {threadId}`：最近一次规格验收报告的 HTML。

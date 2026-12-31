@@ -79,7 +79,7 @@ jobs:
           mkdir -p "$TMPDIR"
           # 一个没过也接着跑后面的；原因写成注解，在运行页面上直接能看到。
           failed=0
-          for name in e2e e2e-link e2e-parts e2e-window e2e-update; do
+          for name in e2e e2e-link e2e-parts e2e-window e2e-projects e2e-files e2e-update; do
             echo "::group::$name"
             code=0
             node "apps/desktop/tests/$name.mjs" > "$TMPDIR/$name.log" 2>&1 || code=$?

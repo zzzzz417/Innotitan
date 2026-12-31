@@ -398,9 +398,14 @@ export class Projects {
     for (const path of [...this.seen.keys()]) if (path.startsWith(`${String(key)}/`)) this.seen.delete(path);
   }
 
-  /** 在文件管理器里要选中的文件。 */
-  entryPath(key: unknown): string {
+  list(key: unknown): Promise<string[]> {
+    return listFiles(this.root(key));
+  }
+
+  /** 在文件管理器里要选中的文件；不给 `inner` 就是主文件。 */
+  filePath(key: unknown, inner?: unknown): string {
     const root = this.root(key);
+    if (inner !== undefined) return this.resolve(`${String(key)}/${String(inner)}`).full;
     const entry = this.open.get(key as string)?.entry;
     return entry ? join(root, ...entry.split('/')) : root;
   }

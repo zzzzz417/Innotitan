@@ -401,6 +401,16 @@ pub struct TurnStartParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub model: Option<String>,
+    /// 从这一轮起换成这个渲染目标（项目内相对路径，要已经存在）：用户在界面上换了主文件时给。
+    /// 不给就接着用这段对话现在的。不改项目默认值。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub render_target: Option<String>,
+    /// 用户发消息时预览里开着的文件，和渲染目标不是同一个时给。只告诉模型用户在看什么，
+    /// 不改渲染目标，也不记进对话。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub viewing_file: Option<String>,
 }
 
 /// 用户附带的一张图（参考图重建用）。

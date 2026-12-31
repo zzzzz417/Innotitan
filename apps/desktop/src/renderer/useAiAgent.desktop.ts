@@ -8,6 +8,7 @@ import { useProjectStore } from '@ui/stores/projectStore';
 import { useWorkspaceStore } from '@ui/stores/workspaceStore';
 import { useAuthSession } from '@ui/stores/authStore';
 import { defaultModel } from './desktop/modelPreference';
+import { mainOf } from './desktop/projectPaths';
 import { messagesToModelMessages } from '@ui/utils/aiMessages';
 import { getConversationTitle, type AttachmentStore, type Message } from '@ui/types/aiChat';
 import { serializeConversationMessages } from '@ui/utils/conversationPersistence';
@@ -103,9 +104,9 @@ export function useAiAgent(options: UseAiAgentOptions = {}): UseAiAgentReturn {
     (workspace) => workspace.tabs.find((tab) => tab.id === workspaceTabId) ?? null
   );
   const authSession = useAuthSession();
-  const activeFileId = useProjectStore((project) =>
-    activeTab?.projectPath ? (project.files[activeTab.projectPath]?.id ?? null) : null
-  );
+  // 看着零件文件时，对话还是整个项目的：一律按主文件算。
+  const mainPath = useProjectStore((project) => mainOf(activeTab?.projectPath ?? null, project.files));
+  const activeFileId = useProjectStore((project) => (mainPath ? (project.files[mainPath]?.id ?? null) : null));
   const legacyFileConversationId = useMemo(() => getWebFileConversationId(activeFileId), [activeFileId]);
   // 对话按项目文件分；选中哪段对话的记录同 Web 端侧栏（WorkspaceSidebar.web）用一个键。
   const conversationScopeKey = useMemo(
@@ -175,7 +176,7 @@ export function useAiAgent(options: UseAiAgentOptions = {}): UseAiAgentReturn {
   const agent = useSharedAiAgent({
     ...options,
     activeTabId: sessionId,
-    activeProjectPath: activeTab?.projectPath ?? options.activeProjectPath ?? null,
+    activeProjectPath: mainPath ?? options.activeProjectPath ?? null,
     promptDraftScope,
     onTurnStarted: handleTurnStarted,
     maxAgentSteps: 100,

@@ -104,8 +104,10 @@ export interface WorkspaceBridge {
   openFolder(relocate?: string): Promise<{ key: string; opened: OpenedProject | null } | null>;
   /** 默认位置的移到回收站；打开的文件夹只从列表里去掉。 */
   removeProject(key: string): Promise<void>;
-  /** 在系统的文件管理器里显示。 */
-  reveal(key: string): Promise<void>;
+  /** 项目目录里的全部文件（相对路径），包括界面不加载的图片、大网格。 */
+  list(key: string): Promise<string[]>;
+  /** 在系统的文件管理器里显示；不给 `inner` 就是主文件。 */
+  reveal(key: string, inner?: string): Promise<void>;
 }
 
 /**
@@ -256,6 +258,7 @@ export const IPC = {
   workspaceSetActive: 'workspace:setActive',
   workspaceOpenFolder: 'workspace:openFolder',
   workspaceRemoveProject: 'workspace:removeProject',
+  workspaceList: 'workspace:list',
   workspaceReveal: 'workspace:reveal',
   conversationsLoad: 'conversations:load',
   conversationsSave: 'conversations:save',

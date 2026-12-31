@@ -74,7 +74,8 @@ const bridge: DesktopBridge = {
     setActive: (key) => ipcRenderer.invoke(IPC.workspaceSetActive, key),
     openFolder: (relocate) => ipcRenderer.invoke(IPC.workspaceOpenFolder, relocate),
     removeProject: (key) => ipcRenderer.invoke(IPC.workspaceRemoveProject, key),
-    reveal: (key) => ipcRenderer.invoke(IPC.workspaceReveal, key),
+    list: (key) => ipcRenderer.invoke(IPC.workspaceList, key),
+    reveal: (key, inner) => ipcRenderer.invoke(IPC.workspaceReveal, key, inner),
   },
   conversations: {
     load: () => ipcRenderer.invoke(IPC.conversationsLoad),

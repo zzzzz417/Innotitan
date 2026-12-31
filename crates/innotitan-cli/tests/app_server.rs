@@ -540,6 +540,54 @@ async fn project_files_are_read_and_written_by_thread() {
     server.shutdown().await;
 }
 
+/// 用户在界面上看着零件文件说话：模型知道在看哪个，渲染目标不变；换了主文件，旧对话从下一轮跟着换。
+#[tokio::test]
+async fn turns_follow_the_main_file_and_mention_the_viewed_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(project.join("parts")).unwrap();
+    std::fs::write(project.join("main.scad"), "cube(3);\n").unwrap();
+    std::fs::write(project.join("parts/lid.scad"), "cube(2);\n").unwrap();
+    let openscad = fake_openscad(dir.path());
+    let (base, recorded) = start_model(vec![answer("一。"), answer("二。"), answer("三。")]).await;
+
+    let mut server = Server::start(&home, &base, &openscad);
+    server.call("initialize", json!({})).await;
+    let thread = server.call("thread/start", json!({"projectRoot": project, "renderTarget": "main.scad"})).await["thread"]
+        ["threadId"]
+        .clone();
+    let target = json!({"threadId": thread});
+
+    server.call("turn/start", json!({"threadId": thread, "text": "改高点", "viewingFile": "parts/lid.scad"})).await;
+    server.until_turn_ends().await;
+    assert_eq!(server.call("project/files/list", target.clone()).await["renderTarget"], "main.scad");
+
+    server.call("turn/start", json!({"threadId": thread, "text": "再高点", "renderTarget": "parts/lid.scad"})).await;
+    server.until_turn_ends().await;
+    assert_eq!(server.call("project/files/list", target.clone()).await["renderTarget"], "parts/lid.scad");
+    // 不再给就接着用；正在看的就是渲染目标时不用提。
+    server.call("turn/start", json!({"threadId": thread, "text": "好了", "viewingFile": "parts/lid.scad"})).await;
+    server.until_turn_ends().await;
+
+    let id = server.send("turn/start", json!({"threadId": thread, "text": "x", "renderTarget": "gone.scad"})).await;
+    let missing = server.read().await;
+    assert_eq!((missing["id"].as_u64(), missing["error"]["code"].as_i64()), (Some(id), Some(-32602)), "{missing}");
+    server.shutdown().await;
+
+    let requests = recorded.lock().unwrap().clone();
+    let mentioned = |n: usize| requests[n].body["messages"].to_string().contains("currently viewing parts/lid.scad");
+    // 只在那一轮说，不留在历史里。
+    assert_eq!([mentioned(0), mentioned(1), mentioned(2)], [true, false, false]);
+
+    // 换过的记进会话，重启后还在。
+    let mut server = Server::start(&home, &base, &openscad);
+    server.call("initialize", json!({})).await;
+    server.call("thread/resume", json!({"threadId": thread, "projectRoot": project})).await;
+    assert_eq!(server.call("project/files/list", target).await["renderTarget"], "parts/lid.scad");
+    server.shutdown().await;
+}
+
 /// 声明了 capabilities.render：渲染和截图走客户端，不碰本机 OpenSCAD；中断时客户端收到 $/cancelRequest。
 #[tokio::test]
 async fn rendering_goes_through_the_client() {

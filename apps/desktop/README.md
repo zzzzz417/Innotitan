@@ -70,9 +70,18 @@ pnpm desktop:dist                        # 输出到 apps/desktop/release/
 
 - `id`：对话、缩略图按它记。复制出来的目录 ID 重复，后一个会换新的。
 - `name`、`nameSource`：`default` 是默认名，第一轮聊完用模型起的名字换掉（`auto`）；用户改的、在对话里让模型改的是 `user`，不再自动改。
-- `renderTarget`：入口文件。项目里其他 `.scad` 是零件，不单独算项目。
+- `renderTarget`：主文件（入口）。项目里其他 `.scad` 是零件，不单独算项目。
 
 “文件 → 打开文件夹”把别处的目录当项目打开，用文件夹的名字。里面有好几个 `.scad` 又没有 `main.scad` 时让用户选入口，没有 `.scad` 时先问要不要新建；用户主目录、磁盘根目录、数据目录不能打开，超过 5000 个文件的也不能。从列表移除只去掉登记，不动文件；默认位置的项目删除时整个目录进系统回收站。
+
+### 主文件和正在看的文件
+
+最右侧的文件列表（“视图 → 显示或隐藏文件列表”）选预览哪个文件，和主文件是两回事：
+
+- 点一个 `.scad` 只换预览，导出、检查、参数跟着它；对话、项目名、侧栏选中的项目不变。只定义了模块的文件提示没有可显示的模型。图片、网格只列名字。每次打开项目从主文件看起。
+- 右键“设为主文件”，或者模型调 `set_render_target`：`renderTarget` 换过去，项目 ID 也跟着挪到新的主文件上，对话不断；预览跳到新的主文件。
+- 发消息时把主文件和正在看的文件（不是主文件时）一起告诉内核；模型仍然从主文件做起，改了别的文件预览不跳，列表里标一个点，下一轮开始时清掉。
+- 有好几个 `.scad` 时自动打开，用户开关过就记住。窗口窄于 1180 时盖在预览上面，每次从收着开始。
 
 ## 结构
 
@@ -83,7 +92,8 @@ pnpm desktop:dist                        # 输出到 apps/desktop/release/
 - `src/shared/menu.ts`：菜单和快捷键只定义这一份。macOS 建成系统菜单栏；Windows / Linux 由 `WebMenuBar.desktop.tsx` 画在标题栏里。命令在 `main.ts`（窗口、缩放、打开目录）和 `desktop/commands.ts`（页面里的操作）里做。
 - `src/preload`：暴露 `window.innotitan`（内核、工作区、对话，见 `src/shared/bridge.ts`）和 Web 端用来认桌面端的 `window.innocadDesktop`（永远是未登录）。
 - `src/renderer`：Web 端覆盖层（`*.web.ts(x)`，来自 CAD 仓库 `apps/web`）和桌面版替换（`*.desktop.ts(x)`）。替换规则在 `vite.config.ts`。
-  - `desktop/workspace.ts`：项目文件和磁盘双向同步。所有项目的文件在界面的一棵树上，路径是 `<项目键>/<相对路径>`；`desktop/projectPaths.ts` 管入口，`desktop/projectNames.ts` 管名字。
+  - `desktop/workspace.ts`：项目文件和磁盘双向同步。所有项目的文件在界面的一棵树上，路径是 `<项目键>/<相对路径>`；`desktop/projectPaths.ts` 管入口，`desktop/projectNames.ts` 管名字。要按项目算的地方（对话、侧栏）用 `mainOf` 从正在看的文件找到主文件。
+  - `desktop/ProjectFilesPanel.tsx`、`filesPanel.ts`：右侧文件列表和它的状态。
   - `projectEntries`、`newScadEntryPath`、`projectDeletion`、`emptyProjectCleanup` 的 `.desktop` 版：一个目录一个项目的列表、新建和删除。
   - `desktop/agentStream.ts`：把内核一轮的通知翻成 `useAiAgent` 读的 AI SDK 流。
   - `desktop/renderHost.ts`：内核的 `render/run`、`render/snapshot` 用渲染引擎和离屏 three.js 做。引擎接口在 `renderEngine.ts`，现在的实现是 `openscadEngine.ts`（Web 端的 OpenSCAD worker）。
@@ -97,7 +107,7 @@ pnpm desktop:dist                        # 输出到 apps/desktop/release/
 ```sh
 pnpm type-check
 pnpm test       # 主进程单元测试（假内核）
-pnpm test:e2e   # 假模型服务 + 真内核 + 真 Electron：两次启动，没填密钥的提示、建模、对话保存和恢复；再起一次走提问、编译失败、停止、模型报错、内核崩溃；分部件建模；窗口和菜单；热更新
+pnpm test:e2e   # 假模型服务 + 真内核 + 真 Electron：两次启动，没填密钥的提示、建模、对话保存和恢复；再起一次走提问、编译失败、停止、模型报错、内核崩溃；分部件建模；窗口和菜单；项目管理；文件列表；热更新
 ```
 
 开发自测：`INNOTITAN_DESKTOP_SMOKE=图片路径`（可加 `_SCRIPT`、`_WAIT`）启动后截图退出；`INNOTITAN_DESKTOP_USER_DATA=目录` 把界面的浏览器存储放到别处；`INNOTITAN_DESKTOP_PLATFORM=win32`（或 `linux`、`darwin`）在本机看别的系统的排版（不含那边系统画的窗口按钮）。

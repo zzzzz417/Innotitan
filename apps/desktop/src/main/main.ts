@@ -525,7 +525,8 @@ function registerIpc(): void {
     return canceled || !filePaths[0] ? null : projects.openFolder(filePaths[0], relocate);
   });
   handle(IPC.workspaceRemoveProject, (key) => projects.removeProject(key));
-  handle(IPC.workspaceReveal, (key) => shell.showItemInFolder(projects.entryPath(key)));
+  handle(IPC.workspaceList, (key) => projects.list(key));
+  handle(IPC.workspaceReveal, (key, inner) => shell.showItemInFolder(projects.filePath(key, inner)));
 
   handle(IPC.conversationsLoad, () => loadConversations(CONVERSATIONS));
   handle(IPC.conversationsSave, (record) => saveConversation(CONVERSATIONS, record));
