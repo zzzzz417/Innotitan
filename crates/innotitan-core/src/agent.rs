@@ -125,6 +125,8 @@ pub struct Agent {
     pub toolbox: Toolbox,
     pub config: AgentConfig,
     pub thread: Thread,
+    /// 用户这时在预览里看的文件；宿主每轮开始前设，和渲染目标不同时告诉模型。
+    pub viewing: Option<String>,
     /// 宿主提供的提问方式；没有时不提供 `ask_user`。
     prompter: Option<Arc<dyn UserPrompter>>,
     /// 宿主的 STEP 校验；没有时不提供 `validate_step_export`。
@@ -304,7 +306,7 @@ async fn sleep_or_cancel(delay: Duration, cancel: &CancellationToken) -> bool {
 
 impl Agent {
     pub fn new(client: ModelClient, toolbox: Toolbox, config: AgentConfig, thread: Thread) -> Self {
-        Self { client, toolbox, config, thread, prompter: None, step_validator: None, reference: None, review: ReviewTurn { request: String::new(), done: Vec::new() } }
+        Self { client, toolbox, config, thread, viewing: None, prompter: None, step_validator: None, reference: None, review: ReviewTurn { request: String::new(), done: Vec::new() } }
     }
 
     /// 设置 STEP 校验方式（下一轮起生效）。
@@ -326,6 +328,17 @@ impl Agent {
 
     pub fn client(&self) -> &ModelClient {
         &self.client
+    }
+
+    fn viewing_context(&self) -> String {
+        let target = self.toolbox.project.render_target();
+        match self.viewing.as_deref() {
+            Some(file) if target != Some(file) && self.toolbox.project.list_files().iter().any(|f| f == file) => format!(
+                "The user is currently viewing {file} in the preview, not the render target{}. Words like \"this\" or \"here\" may refer to {file}. Do not change the render target just because of this.",
+                target.map(|t| format!(" {t}")).unwrap_or_default()
+            ),
+            _ => String::new(),
+        }
     }
 
     /// 本轮能不能带这些图；`supports_images` 是这一轮要用的模型能不能看图。
@@ -411,6 +424,7 @@ impl Agent {
             format!("Current measurement unit: {unit} ({}) — all displayed dimensions use this unit.", unit_label(&unit)),
             design_state::prompt_text(design_state.as_ref()),
             self.toolbox.part_plan_context(),
+            self.viewing_context(),
             if self.reference.is_some() { reference::TURN_CONTEXT_LINE.to_string() } else { String::new() },
         ]
         .into_iter()

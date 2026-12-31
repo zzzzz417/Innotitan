@@ -630,6 +630,16 @@ impl Server {
         if let Some(supports_images) = supports_images {
             Agent::check_images(supports_images, &images).map_err(|e| fail(error_code::INVALID_PARAMS, e))?;
         }
+        let render_target = match params.render_target.as_deref() {
+            Some(path) => {
+                let path = project::normalize_path(path).map_err(|e| fail(error_code::INVALID_PARAMS, e.to_string()))?;
+                if !project::scan(&slot.project_root).iter().any(|f| f.path == path) {
+                    return Err(fail(error_code::INVALID_PARAMS, format!("项目里没有 {path}")));
+                }
+                Some(path)
+            }
+            None => None,
+        };
         let cancel = CancellationToken::new();
         {
             let mut running = slot.running.lock().map_err(|_| fail(error_code::INTERNAL_ERROR, "状态锁损坏"))?;
@@ -637,11 +647,16 @@ impl Server {
                 return Err(fail(error_code::TURN_IN_PROGRESS, "这个对话已经有一轮在跑"));
             }
             // turn/start 在读请求的循环里按顺序处理，查完到占住之间不会有别的 turn/start 插进来。
-            if let Some(other) = self.busy_in_project(&slot) {
+            if let Some(other) = self.busy_in_project(&slot, render_target.as_deref()) {
                 return Err(fail(
                     error_code::PROJECT_BUSY,
                     format!("项目 {} 里的对话 {other} 正在跑一轮，等它结束或先中断", slot.project_root.display()),
                 ));
+            }
+            if render_target.is_some()
+                && let Ok(mut target) = slot.render_target.lock()
+            {
+                target.clone_from(&render_target);
             }
             *running = Some(cancel.clone());
         }
@@ -660,6 +675,12 @@ impl Server {
                     if let Some(model) = model {
                         thread.agent.set_model(model);
                     }
+                    if let Some(target) = &render_target
+                        && let Err(error) = thread.agent.toolbox.project.use_render_target(target)
+                    {
+                        eprintln!("app-server：换不了渲染目标：{error}");
+                    }
+                    thread.agent.viewing = params.viewing_file.clone();
                     // 从这一轮开始算：之前外部的修改不算模型改的。
                     server.scan_files(&slot.project_root, false);
                     let mut emit = |event: Event| {
@@ -707,10 +728,10 @@ impl Server {
         Ok((turn_id, job))
     }
 
-    /// 同一项目里正在跑一轮、改的是同一个入口文件的另一个对话。
-    fn busy_in_project(&self, slot: &Arc<Slot>) -> Option<String> {
-        let target = slot.render_target.lock().ok().and_then(|t| t.clone());
-        self.running_in(&slot.project_root, target.as_deref(), Some(slot))
+    /// 同一项目里正在跑一轮、改的是同一个入口文件的另一个对话。`target` 是这一轮要换成的入口文件。
+    fn busy_in_project(&self, slot: &Arc<Slot>, target: Option<&str>) -> Option<String> {
+        let current = slot.render_target.lock().ok().and_then(|t| t.clone());
+        self.running_in(&slot.project_root, target.or(current.as_deref()), Some(slot))
     }
 
     /// 这个项目里正在跑一轮、可能改到 `target` 的对话（`except` 除外）。一个目录里放着几个
