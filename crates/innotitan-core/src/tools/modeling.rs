@@ -23,6 +23,7 @@ use crate::modeling::{
     Binding, Datum, EvidenceUnit, PartEvidence, PartMetric, Requirement, Specification, Unit, evidence,
     validate_binding,
 };
+use crate::project::{params_file, references};
 use crate::render::{DiagnosticKind, RenderInput, Severity, View};
 use crate::model::FunctionTool;
 
@@ -323,10 +324,24 @@ fn canonical(binding: &Binding) -> Binding {
 /// 当前源码的零件快照。
 struct PartSnapshot {
     target: String,
+    /// 共用参数已经并进来的源码。
     code: String,
+    /// 并进来的参数从第几行开始、有几行；原来只占一行。
+    inlined: Option<(usize, usize)>,
     fingerprint: String,
     index: PartIndex,
     identities: parts::Identities,
+}
+
+impl PartSnapshot {
+    /// 换算回渲染目标里的行号。
+    fn written_line(&self, line: usize) -> usize {
+        match self.inlined {
+            Some((at, added)) if line >= at + added => line + 1 - added,
+            Some((at, _)) if line > at => at,
+            _ => line,
+        }
+    }
 }
 
 /// 隔离渲染的结果。
@@ -462,14 +477,29 @@ impl Toolbox {
     /// 渲染目标的源码和项目文件（给依赖检查用）。
     fn part_snapshot(&self) -> Result<PartSnapshot, String> {
         let target = self.project.render_target().ok_or("Model context changed")?.to_string();
-        let code = self.project.read_file(&target).ok_or("Model context changed")?;
+        let written = self.project.read_file(&target).ok_or("Model context changed")?;
+        let (code, inlined) = self.with_params_inlined(&target, &written);
         let fingerprint = self.source_fingerprint();
         let mut index = parts::index_parts(&code)?;
         let files: HashMap<String, String> =
             self.project.list_files().into_iter().filter_map(|p| self.project.read_file(&p).map(|c| (p, c))).collect();
         index.issues.extend(parts::dependency_issues(&code, &target, &files));
         let identities = parts::identify(&code, &index)?;
-        Ok(PartSnapshot { target, code, fingerprint, index, identities })
+        Ok(PartSnapshot { target, code, inlined, fingerprint, index, identities })
+    }
+
+    /// 共用参数的 `include` 换成文件内容，零件的位置才算得出来；`include` 本来就是原样插入，结果一样。
+    fn with_params_inlined(&self, target: &str, source: &str) -> (String, Option<(usize, usize)>) {
+        let params = params_file(target, source).and_then(|path| Some((self.project.read_file(&path)?, path)));
+        let Some((params, path)) = params else { return (source.to_string(), None) };
+        let mut lines: Vec<&str> = source.lines().collect();
+        let Some(at) = lines.iter().position(|line| references(target, line).first().is_some_and(|r| r.path == path)) else {
+            return (source.to_string(), None);
+        };
+        let params: Vec<&str> = params.lines().collect();
+        let added = params.len();
+        lines.splice(at..=at, params);
+        (lines.join("\n") + "\n", Some((at + 1, added)))
     }
 
     fn ensure_current(&self, snapshot: &PartSnapshot) -> Result<(), String> {
@@ -510,7 +540,7 @@ impl Toolbox {
                     "name": part.name,
                     "kind": part.kind,
                     "type": part.kind_type,
-                    "line": part.line,
+                    "line": snapshot.written_line(part.line),
                     "source": part.source.chars().take(240).collect::<String>(),
                     "selectionIssue": parts::selection_issue(part, index),
                     "expansionNote": part.unresolved,
@@ -921,6 +951,16 @@ mod tests {
         assert_eq!(listing["parts"][1]["name"], "球体 1");
         assert!(listing["sourceFingerprint"].as_str().unwrap().starts_with("sha256:"));
         assert!(tb.is_modeling_workflow_active(&[]));
+
+        // 共用参数在 params.scad 里：位置照样算得出来，行号按渲染目标报，也不当成不可信的引用。
+        tb.project.write_file("params.scad", "w = 20;\nh = 5;\n").unwrap();
+        tb.project.write_file("parts/lid.scad", "include <../params.scad>\nmodule lid() { cube([w, w, h]); }\nlid();\n").unwrap();
+        tb.project.write_file("main.scad", "include <params.scad>\nuse <parts/lid.scad>\ntranslate([w, 0, 0]) lid();\ncube([w, 5, h]);\n").unwrap();
+        let out = tb.execute("list_model_parts", "{}").await;
+        let listing: Value = serde_json::from_str(&out.text).unwrap();
+        assert_eq!(listing["issues"], json!([]), "{listing}");
+        let lines: Vec<_> = listing["parts"].as_array().unwrap().iter().map(|p| (p["line"].as_u64().unwrap(), p["selectionIssue"].clone())).collect();
+        assert_eq!(lines, [(3, Value::Null), (4, Value::Null)], "{listing}");
 
         // 指纹不符：拒绝量测。
         let request = json!({"source_fingerprint": "sha256:old", "selections": [{"label": "plate", "part_ids": ["object/0"]}]});

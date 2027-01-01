@@ -335,6 +335,48 @@ pub fn normalize_path(path: &str) -> Result<String, ProjectError> {
     Ok(parts.join("/"))
 }
 
+/// 源码里引用的一个文件，路径已经换算成项目内的相对路径。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reference {
+    pub path: String,
+    /// `include`，不是 `use`。
+    pub included: bool,
+}
+
+/// `path` 这份源码直接 `include`、`use` 的文件，按出现顺序。指到项目外面的不算。
+pub fn references(path: &str, source: &str) -> Vec<Reference> {
+    let folder: Vec<&str> = path.rsplit_once('/').map(|(folder, _)| folder.split('/').collect()).unwrap_or_default();
+    let resolve = |name: &str| {
+        let mut parts = folder.clone();
+        for step in name.split('/') {
+            match step {
+                "" | "." => {}
+                ".." => drop(parts.pop()?),
+                step => parts.push(step),
+            }
+        }
+        normalize_path(&parts.join("/")).ok()
+    };
+    let line = |line: &str| {
+        let line = line.trim_start();
+        let included = line.starts_with("include");
+        let rest = line.strip_prefix("include").or_else(|| line.strip_prefix("use"))?;
+        let (name, _) = rest.trim_start().strip_prefix('<')?.split_once('>')?;
+        Some(Reference { path: resolve(name)?, included })
+    };
+    source.lines().filter_map(line).collect()
+}
+
+/// 多文件模型的共用参数文件：`include` 进来的 `params.scad` 或 `<名称>-params.scad`。
+/// 桌面端 `paramsFile.ts` 用的是同一条规则。
+pub fn params_file(path: &str, source: &str) -> Option<String> {
+    let named = |path: &str| {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        name == "params.scad" || name.ends_with("-params.scad")
+    };
+    references(path, source).into_iter().find(|r| r.included && named(&r.path)).map(|r| r.path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -397,6 +439,16 @@ mod tests {
             saved,
             serde_json::json!({"version": 1, "id": "p1", "name": "电脑 机箱", "nameSource": "user", "renderTarget": "lid.scad"})
         );
+    }
+
+    #[test]
+    fn references_are_resolved_inside_the_project() {
+        let source = "include <../params.scad>\n  use <hardware.scad> // 螺丝\n// use <no.scad>\nuse <../../out.scad>\nused = 1;\n";
+        let found = references("parts/lid.scad", source);
+        assert_eq!(found, [Reference { path: "params.scad".into(), included: true }, Reference { path: "parts/hardware.scad".into(), included: false }]);
+        assert_eq!(params_file("parts/lid.scad", source).as_deref(), Some("params.scad"));
+        assert_eq!(params_file("a/stand.scad", "include <stand-params.scad>").as_deref(), Some("a/stand-params.scad"));
+        assert_eq!(params_file("main.scad", "use <params.scad>\ninclude <lib.scad>"), None);
     }
 
     #[test]

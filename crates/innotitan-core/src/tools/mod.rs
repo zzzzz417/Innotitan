@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 use crate::edit::resolve_exact_replacement;
 use crate::mesh;
 use crate::render::{RenderError, RenderInput, Renderer, View, format_diagnostics};
-use crate::project::{Project, ProjectError, is_untouched_starter, normalize_path};
+use crate::project::{Project, ProjectError, is_untouched_starter, normalize_path, params_file, references};
 use crate::model::{FunctionTool, ImageData};
 
 const MAX_TEXT_TOOL_OUTPUT_CHARS: usize = 40_000;
@@ -168,6 +168,7 @@ fn project_definitions() -> Vec<FunctionTool> {
             json!({
                 "type": "object",
                 "properties": {
+                    "file_path": {"type": "string", "description": vision::FILE_PATH},
                     "model_mode": {"type": "string", "enum": ["current", "assembly", "parts"], "default": "current", "description": "Inspect the current preview, or render the assembly/parts branch of a declared multi-part model without mutating source."}
                 },
                 "additionalProperties": false
@@ -387,8 +388,21 @@ pub fn list_folder_entries(files: &[String], folder: &str, render_target: Option
     lines.join("\n")
 }
 
+/// 只有模块和变量的文件没有几何，不算编译错误。
+fn is_empty_model(message: &str) -> bool {
+    let message = message.to_lowercase();
+    message.contains("no top level geometry") || message.contains("top level object is empty")
+}
+
 pub fn is_project_context_source_complete(content: &str) -> bool {
     line_count(content) <= MAX_CONTEXT_LINES
+}
+
+/// 多文件模型的参数文件：和渲染目标一起给模型，太长就让它自己读。
+fn shown_params(project: &Project, target: &str, source: &str) -> Option<(String, String)> {
+    let path = params_file(target, source)?;
+    let params = project.read_file(&path).filter(|params| is_project_context_source_complete(params))?;
+    Some((path, params))
 }
 
 /// 同 `studioTooling.ts` 的 `buildProjectContextSummary`（命令行没有"正在编辑的文件"）。
@@ -409,6 +423,9 @@ pub fn project_context_summary(project: &Project) -> String {
                     ));
                 } else {
                     parts.push(format!("\n--- {target} ---\n{content}"));
+                }
+                if let Some((path, params)) = shown_params(project, target, &content) {
+                    parts.push(format!("\n--- {path} (shared parameters) ---\n{params}"));
                 }
             }
         }
@@ -537,6 +554,17 @@ impl Toolbox {
         }
     }
 
+    /// 渲染目标和它直接引用的文件，合在一起看模型有多复杂。
+    pub(super) fn model_source(&self) -> Option<String> {
+        let target = self.project.render_target()?;
+        let mut source = self.project.read_file(target)?;
+        for file in references(target, &source) {
+            source.push('\n');
+            source.push_str(&self.project.read_file(&file.path).unwrap_or_default());
+        }
+        Some(source)
+    }
+
     fn available_files_message(&self, prefix: &str) -> String {
         let files = self.project.list_files();
         if files.is_empty() {
@@ -559,6 +587,10 @@ impl Toolbox {
             if is_project_context_source_complete(&content) && !truncated {
                 let lines = line_count(&content);
                 self.coverage.record(&target, &content, 1, lines);
+            }
+            if let Some((path, params)) = shown_params(&self.project, &target, &content).filter(|_| !truncated) {
+                self.coverage.sync(&path, &params);
+                self.coverage.record(&path, &params, 1, line_count(&params));
             }
         }
         ToolOutput::ok(text)
@@ -632,12 +664,8 @@ impl Toolbox {
         format!("❌ {error}")
     }
 
-    /// 渲染目标当前（磁盘上）的 3D 几何报告。
-    async fn render_target_geometry(&self) -> Result<String, String> {
-        let target = self
-            .project
-            .render_target()
-            .ok_or("❌ No render target set. Create a file with create_file, then select it with set_render_target.")?;
+    /// 一个文件当前（磁盘上）的 3D 几何报告。
+    async fn geometry_of(&self, target: &str) -> Result<String, String> {
         let overrides = HashMap::new();
         let input = RenderInput { project: &self.project, target, overrides: &overrides };
         let result = self.renderer.render(&input, View::ThreeD).await.map_err(Self::render_error)?;
@@ -680,10 +708,10 @@ impl Toolbox {
             Some(Value::String(mode)) if matches!(mode.as_str(), "current" | "assembly" | "parts") => mode.as_str(),
             Some(_) => return ToolOutput::fail("❌ Invalid argument model_mode: expected one of current, assembly, parts."),
         };
-        let result = if mode == "current" {
-            self.render_target_geometry().await
-        } else {
-            self.inspect_model_mode(mode).await
+        let result = match self.looked_at(args) {
+            Ok(target) if mode == "current" => self.geometry_of(&target).await,
+            Ok(target) => self.inspect_model_mode(&target, mode).await,
+            Err(message) => Err(message),
         };
         match result {
             Ok(text) => ToolOutput::ok(text),
@@ -692,11 +720,7 @@ impl Toolbox {
     }
 
     /// 把多零件模型临时切到装配或拆件分支渲染，不改文件。同 Web 端 `inspect_geometry` 的 model_mode。
-    async fn inspect_model_mode(&self, mode: &str) -> Result<String, String> {
-        let target = self
-            .project
-            .render_target()
-            .ok_or("❌ No render target set. Create a file with create_file, then select it with set_render_target.")?;
+    async fn inspect_model_mode(&self, target: &str, mode: &str) -> Result<String, String> {
         let code = self.project.read_file(target).unwrap_or_default();
         match multipart::contract(&code) {
             multipart::Contract::NotDeclared => {
@@ -765,6 +789,15 @@ impl Toolbox {
         if !errors.is_empty() {
             return Err(format!("❌ {rejected}\n\n{}", format_diagnostics(errors)));
         }
+        // 被 use 的文件写坏了，渲染目标可能只报一条警告，所以它自己也要能编译。
+        if target != path && path.ends_with(".scad") {
+            let input = RenderInput { project: &self.project, target: path, overrides: &overrides };
+            let alone = self.renderer.check(&input).await.map_err(Self::render_error)?;
+            let errors: Vec<_> = alone.errors().filter(|d| !is_empty_model(&d.message)).collect();
+            if !errors.is_empty() {
+                return Err(format!("❌ {rejected}\n\n{}", format_diagnostics(errors)));
+            }
+        }
         let warnings: Vec<_> = result.warnings().collect();
         let suffix = if warnings.is_empty() {
             String::new()
@@ -776,10 +809,8 @@ impl Toolbox {
 
     /// 编辑成功后附上渲染目标的几何结果，省掉单独的 get_diagnostics / inspect_geometry。
     async fn verification_note(&self) -> String {
-        if self.project.render_target().is_none() {
-            return String::new();
-        }
-        match tokio::time::timeout(MUTATION_GEOMETRY_WAIT, self.render_target_geometry()).await {
+        let Some(target) = self.project.render_target() else { return String::new() };
+        match tokio::time::timeout(MUTATION_GEOMETRY_WAIT, self.geometry_of(target)).await {
             Err(_) => "\n\nThe preview is still rendering, so geometry was not checked yet. Use inspect_geometry if exact dimensions matter.".into(),
             // 2D 预览没有网格；渲染失败也不在这里报。
             Ok(Err(_)) => String::new(),
@@ -825,6 +856,15 @@ impl Toolbox {
             ));
         }
         let Some(replacement) = resolve_exact_replacement(&current, old, new) else {
+            // 多文件模型里常见的错：参数在另一个文件，却没写 file_path。
+            let elsewhere: Vec<String> = references(&target, &current)
+                .into_iter()
+                .map(|r| r.path)
+                .filter(|path| self.project.read_file(path).is_some_and(|text| resolve_exact_replacement(&text, old, new).is_some()))
+                .collect();
+            if let [path] = &elsewhere[..] {
+                return Err(format!("❌ Failed to apply edit{label}: old_string is not in {target}, but it is in {path}. Retry with file_path \"{path}\". No file was modified."));
+            }
             let hint = if self.coverage.complete_snapshot(&target) == Some(current.as_str()) {
                 "A complete source snapshot is already available. If this is a broad rewrite, call replace_file now with the complete desired source."
             } else {
@@ -915,7 +955,7 @@ impl Toolbox {
             let result = self.renderer.check(&input).await.map_err(Self::render_error)?;
             let errors: Vec<_> = result
                 .errors()
-                .filter(|d| !d.message.to_lowercase().contains("no top level geometry"))
+                .filter(|d| !is_empty_model(&d.message))
                 .collect();
             if !errors.is_empty() {
                 return Err(format!(

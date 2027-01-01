@@ -259,6 +259,17 @@ export async function captureProjectPackage(...args: Parameters<typeof captureAl
 async function captureAllProjects(`,
     ],
   ],
+  // 参数面板：多文件模型的尺寸在 params.scad 里，和正在看的文件一起显示，改了写回各自的文件。
+  '/components/CustomizerPanel.tsx': [
+    ["import { parseCustomizerParams } from '../utils/customizer/parser';", `import { emitJoined, parseJoinedParams as parseCustomizerParams } from ${desktopModule('paramsFile.ts')};`],
+    ["eventBus.emit('code-updated', { code: newCode, source: 'customizer' })", 'emitJoined(newCode)'],
+  ],
+  '/components/panels/PanelComponents.tsx': [
+    ["import { CustomizerPanel } from '../CustomizerPanel';", `import { CustomizerPanel } from '../CustomizerPanel';
+import { useCustomizerSource } from ${desktopModule('paramsFile.ts')};`],
+    ['  const analytics = useAnalytics();\n  const [isDownloadingSvg', '  const customizer = useCustomizerSource();\n  const analytics = useAnalytics();\n  const [isDownloadingSvg'],
+    ['code={source}\n          baselineCode={renderTargetBaselineCode}', 'code={customizer.code}\n          baselineCode={customizer.baseline}'],
+  ],
   // 对话栏收起时宽度是 0，按它收位置会把小机器人挪进输入框，再展开也回不来：收起时不动。
   '/components/workspace-pet/usePetDrag.ts': [
     [

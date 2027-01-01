@@ -157,8 +157,12 @@ for (const pattern of [/Plan recorded, 5 parts/, /frame passes/, /card passes/, 
 }
 // 磁盘上是装好的总装，计划存在项目目录里。
 const { dir } = onlyProject(home);
-const source = readFileSync(join(dir, 'main.scad'), 'utf8');
-assert.match(source, />>> part: ?card/);
+const read = (path) => readFileSync(join(dir, path), 'utf8');
+assert.match(read('main.scad'), /include <params\.scad>[\s\S]*use <parts\/card\.scad>/);
+assert.deepEqual(readdirSync(join(dir, 'parts')).sort(), ['bracket.scad', 'card.scad', 'frame.scad', 'hardware.scad', 'slot.scad']);
+assert.match(read('parts/card.scad'), /^include <\.\.\/params\.scad>[\s\S]*module card\(\)/);
+// 参数面板改的是 params.scad，零件文件和主文件不动。
+assert.match(read('params.scad'), /^deep = 5;/);
 assert.ok(existsSync(join(dir, '.innotitan', 'part-plans.json')), '计划没有存进项目');
 // 旧轮次的图不再带上，但检查结论还在（results 取自最后一轮）。
 assert.match(find(/frame passes/).text, /image_omitted/);

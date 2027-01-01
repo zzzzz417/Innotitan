@@ -5,8 +5,18 @@
 //! 零件多的模型再分部件（显卡、电源、机箱）：一次只做一个部件，做完整体查一遍；全部做好后用
 //! `install_group` 按顺序一个一个装进总装，每装一个就查干涉、接触和该空出来的地方。
 //!
-//! 所有零件写在同一个文件里，用标记行分段；文件是源码的唯一依据，计划只记规格，存在
-//! `.innotitan/part-plans.json`。零件没做完、检查没过时，收尾验收不放行。
+//! 一个零件一个文件：
+//! ```text
+//! main.scad            装配和拆件，内核生成
+//! params.scad          共用参数和辅助模块
+//! parts/lid.scad       一个零件，末尾调用一次，单独打开也能看
+//! parts/hardware.scad  标准件
+//! ```
+//! 主文件 `use` 零件，末尾的调用不会漏进装配。入口不叫 `main.scad` 时，参数文件和目录加上它的名字。
+//! 以前做的单文件模型用标记行分段，照原样接着改，用户要求时才拆开。
+//!
+//! 文件是源码的唯一依据，计划只记规格，存在 `.innotitan/part-plans.json`。零件没做完、检查没过时，
+//! 收尾验收不放行。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
@@ -20,11 +30,11 @@ use serde_json::{Value, json};
 
 use super::hardware::{self, Hardware};
 use super::vision::{contact_sheet, default_section_view};
-use super::{Toolbox, ToolOutput, acceptance, multipart};
+use super::{ToolOutput, Toolbox, acceptance, is_empty_model, multipart};
 use crate::limits::ToolLimits;
 use crate::mesh::{self, Bounds, Mesh, format_number};
 use crate::model::FunctionTool;
-use crate::project::is_untouched_starter;
+use crate::project::{is_untouched_starter, references};
 use crate::render::{Camera, ClipBox, RenderInput, Severity, View};
 
 pub const PLAN: &str = "plan_parts";
@@ -54,6 +64,7 @@ const STEPS_PER_GROUP: u32 = 3;
 /// 审稿时单独拍的部件和零件最多这么多。
 const MAX_SHEET_CELLS: usize = 24;
 const STATE: &str = "part-plans.json";
+const HARDWARE_FILE: &str = "hardware";
 const FIT_WAIT: Duration = Duration::from_secs(60);
 /// 拆件摆放的间距，比检查要求的 5 宽一些。
 const LAYOUT_GAP: f64 = 10.0;
@@ -69,8 +80,8 @@ pub const GUIDANCE: &str = r#"Part-by-part workflow. Use it for every new model 
    Before planning, work out how the real object is put together, and do not wait for the user to ask. For every group answer: what locates it, what secures it, what carries power, signal or load, from which direction it goes in, and whether a hand and a screwdriver can reach. Write the answers as `mounts` and `insert` of the group, and give both sides the matching geometry. In a desktop computer, for example: the graphics card's gold fingers plug into the PCIe slot of the motherboard, and its bracket sits in the expansion slot of the case and is held there by a screw; memory plugs into its slots and is held by the latches; the cooler seats on the CPU and is screwed to the board; the motherboard rests on standoffs, is screwed down, and shows its ports through the rear opening; the power supply sits on the case floor with its outlet at the rear opening and four screws; fans are screwed to their grilles; a side panel hooks in and is fixed with thumb screws; every cable ends in a connector at both ends. Model sockets and slots (PCIe, memory, CPU) as parts of their own, so that the application can measure how deep the mating part goes in.
 4. When every group is built, call install_group for each group after the base, in the planned order. It tests the group against everything already installed, checks every mount (plugged in deep enough, screws gripping both sides, no obstacle in the insertion direction), and shows the assembly and a cut close-up of each mount. Fix a problem in the part, the placement or the shared value that causes it, then install the group again.
 5. State what must stay open in `clear`: airflow, plugs, screwdriver access, travel of a moving part. Those volumes prove that openings line up, which overlap checks cannot. For a grille, use one gap or the screw holes, not the whole opening.
-6. The application writes the assembly and parts branches and the model_mode control from the plan. Never write them yourself, and do not edit the generated section.
-7. Finally look at the whole assembly and adjust. Change one part with build_part, or with apply_edit for a few lines followed by build_part without source to check it again. To change shared values, use apply_edit on the top of the file. To add or drop parts or change connections, call plan_parts again with the complete plan; parts that keep their name keep their source.
+6. The application writes the files from the plan: params.scad holds `shared`, parts/<name>.scad holds one part with a preview call at its end, parts/hardware.scad holds the standard hardware, and the render target only includes and uses them and holds the generated assembly and parts branches with the model_mode control. Never create these files, their include and use lines or the generated sections yourself. A part file sees params.scad and the hardware, not the other parts: two parts agree through shared values only.
+7. Finally look at the whole assembly and adjust. A change belongs in one place. One part: its own file, with build_part, or with apply_edit and file_path for a few lines followed by build_part without source to check it again. A dimension that parts share: only params.scad, with apply_edit, followed by build_part without source for the parts it affects. Never override a shared value in the render target: the parts would not see it. To add or drop parts or change connections, call plan_parts again with the complete plan; parts that keep their name keep their source.
 Do not use this for a single part, or for a specific small edit to an existing model. A simple model with a few parts needs no groups."#;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -163,9 +174,54 @@ pub(super) struct Plan {
     #[serde(default)]
     groups: Vec<Group>,
     parts: Vec<Part>,
+    /// 还没写进项目的文件，检查时盖在磁盘上的内容前面。
+    #[serde(skip)]
+    drafts: BTreeMap<String, Draft>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Draft {
+    /// 动手时磁盘上的内容，写之前要核对。
+    before: Option<String>,
+    after: String,
 }
 
 impl Plan {
+    /// 入口所在的目录（带 `/`），和文件名前缀：`main.scad` 没有前缀，别的入口用自己的名字。
+    fn place(&self) -> (&str, String) {
+        let (folder, name) = self.target.split_at(self.target.rfind('/').map_or(0, |at| at + 1));
+        let stem = name.strip_suffix(".scad").unwrap_or(name);
+        (folder, if stem == "main" { String::new() } else { format!("{stem}-") })
+    }
+
+    fn params_path(&self) -> String {
+        let (folder, prefix) = self.place();
+        format!("{folder}{prefix}params.scad")
+    }
+
+    /// 主文件里 `use` 的写法。
+    fn used_as(&self, part: &Part) -> String {
+        format!("{}parts/{}.scad", self.place().1, part.file_stem())
+    }
+
+    fn part_path(&self, part: &Part) -> String {
+        format!("{}{}", self.place().0, self.used_as(part))
+    }
+
+    fn include_line(&self) -> String {
+        format!("include <{}params.scad>", self.place().1)
+    }
+
+    /// 主文件是不是一个零件一个文件的写法。
+    fn is_split(&self, source: &str) -> bool {
+        let line = self.include_line();
+        source.lines().any(|l| l.trim() == line)
+    }
+
+    fn has_hardware(&self) -> bool {
+        self.parts.iter().any(|p| p.hardware.is_some())
+    }
+
     fn part(&self, name: &str) -> Option<usize> {
         self.parts.iter().position(|p| p.name == name)
     }
@@ -231,6 +287,13 @@ impl Plan {
     }
 }
 
+impl Part {
+    /// 标准件都在一个文件里。
+    fn file_stem(&self) -> &str {
+        if self.hardware.is_some() { HARDWARE_FILE } else { &self.name }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 工具定义
 // ---------------------------------------------------------------------------
@@ -275,11 +338,12 @@ pub fn definitions() -> Vec<FunctionTool> {
     vec![
         FunctionTool::new(
             PLAN,
-            "Fix the plan of a model made of 2 or more separate parts before writing any geometry: shared parameters, and for every part its size, features, connections, print pose and placement. The application evaluates the expressions and reports the resulting numbers. Then build each part with build_part. Calling it again replaces the whole plan and keeps the source of parts whose name is unchanged.",
+            "Fix the plan of a model made of 2 or more separate parts before writing any geometry: shared parameters, and for every part its size, features, connections, print pose and placement. The application evaluates the expressions and reports the resulting numbers. Then build each part with build_part. Calling it again replaces the whole plan and keeps the source of parts whose name is unchanged. The model is written as one file per part: params.scad with the shared values, parts/<name>.scad, and the render target with the generated assembly.",
             json!({
                 "type": "object",
                 "properties": {
-                    "shared": {"type": "string", "description": "OpenSCAD source for the top of the file: user-facing parameters with their control comments, then /* [Hidden] */ with derived and interface values, then small helper modules or functions used by several parts. No geometry and no model_mode."},
+                    "shared": {"type": "string", "description": "OpenSCAD source for params.scad, which every part includes: user-facing parameters with their control comments, then /* [Hidden] */ with derived and interface values, then small helper modules or functions used by several parts. No geometry and no model_mode."},
+                    "split_files": {"type": "boolean", "description": "Only for a planned model that is still in one file: true moves every part into its own file. Set it only when the user asks for that. New models are always split."},
                     "groups": {"type": "array", "minItems": 2, "maxItems": MAX_GROUPS, "description": "Subassemblies in installation order, the base first. Leave it out for a model with a few parts. When given, every part names its group.", "items": {
                         "type": "object",
                         "properties": {
@@ -341,12 +405,12 @@ pub fn definitions() -> Vec<FunctionTool> {
         ),
         FunctionTool::new(
             BUILD,
-            "Write or rewrite one planned part. The application saves it in the render target, regenerates the assembly, renders the part alone and reports whether it is one watertight solid of the planned size, whether it collides with or misses the parts already built in its group, and shows close-ups. After the last part of a group it checks the whole group. Omit source to check the part again after an apply_edit. Pass size, print, placements or clear only to correct the plan for this part.",
+            "Write or rewrite one planned part. The application saves it in its own file, regenerates the assembly, renders the part alone and reports whether it is one watertight solid of the planned size, whether it collides with or misses the parts already built in its group, and shows close-ups. After the last part of a group it checks the whole group. Omit source to check the part again after an apply_edit. Pass size, print, placements or clear only to correct the plan for this part.",
             json!({
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "description": "Part name from the plan."},
-                    "source": {"type": "string", "description": "Complete source of the part: module <name>() with its final geometry in its local frame, plus private helper modules if needed (prefix their names with the part name). No top-level geometry."},
+                    "source": {"type": "string", "description": "Complete source of the part: module <name>() with its final geometry in its local frame, plus private helper modules if needed (prefix their names with the part name). No top-level geometry, no include of params.scad, and no calls to other planned parts except the standard hardware; the application adds the includes and a preview call."},
                     "size": size_schema(),
                     "print": print_schema(),
                     "placements": placements_schema(),
@@ -533,8 +597,12 @@ fn parse_plan(args: &Value, target: &str, scale: f64) -> Result<Plan, String> {
         if !IDENTIFIER.is_match(&name) {
             return Err(invalid(&at, "the name must be an OpenSCAD identifier in snake_case."));
         }
-        if parts.iter().any(|p| p.name == name) || defined(&shared).contains(&name.as_str()) {
+        // 有的系统文件名不分大小写。
+        if parts.iter().any(|p| p.name.eq_ignore_ascii_case(&name)) || defined(&shared).contains(&name.as_str()) {
             return Err(invalid(&at, "the name is already used."));
+        }
+        if name.eq_ignore_ascii_case(HARDWARE_FILE) {
+            return Err(invalid(&at, "this name is reserved for the file with the standard hardware."));
         }
         let mut connects = Vec::new();
         for c in value["connects"].as_array().into_iter().flatten() {
@@ -592,7 +660,7 @@ fn parse_plan(args: &Value, target: &str, scale: f64) -> Result<Plan, String> {
             }
         }
     }
-    let plan = Plan { target: target.to_string(), shared, groups, parts };
+    let plan = Plan { target: target.to_string(), shared, groups, parts, drafts: BTreeMap::new() };
     for part in &plan.parts {
         for c in &part.connects {
             if c.part == part.name || plan.part(&c.part).is_none() {
@@ -627,6 +695,12 @@ const ASSEMBLY_OPEN: &str = "// >>> assembly";
 const ASSEMBLY_CLOSE: &str = "// <<< assembly";
 const PART_OPEN: &str = "// >>> part: ";
 const PART_CLOSE: &str = "// <<< part: ";
+const PREVIEW_OPEN: &str = "// >>> preview";
+const PREVIEW_CLOSE: &str = "// <<< preview";
+const OUTPUT_MODE: &str = r#"/* [Output] */
+// @studio {"role":"model_mode","label":{"zh-CN":"输出模式","en":"Output mode"},"optionLabels":{"assembly":{"zh-CN":"装配模式","en":"Assembly"},"parts":{"zh-CN":"拆件模式","en":"Parts"}}}
+model_mode = "assembly"; // [assembly:Assembly, parts:Parts]
+"#;
 
 fn has_marker(source: &str) -> bool {
     source.lines().any(|l| l.trim_start().starts_with("// >>>") || l.trim_start().starts_with("// <<<"))
@@ -648,9 +722,10 @@ fn region(source: &str, open: impl Fn(&str) -> bool, close: impl Fn(&str) -> boo
     None
 }
 
-/// 新文件的开头：参数，加内核生成的标准件。
+/// 单文件写法的开头：参数，加内核生成的标准件。
 fn skeleton(plan: &Plan, scale: f64) -> Result<String, String> {
-    let mut out = head(&plan.shared);
+    let hidden = if plan.shared.contains("[Hidden]") { "" } else { "\n/* [Hidden] */\n" };
+    let mut out = format!("{OUTPUT_MODE}\n{}\n{hidden}\n", plan.shared);
     for part in &plan.parts {
         if let Some(spec) = &part.hardware {
             out = put_part(&out, &part.name, &hardware::generate(&part.name, spec, scale)?.source);
@@ -659,8 +734,68 @@ fn skeleton(plan: &Plan, scale: f64) -> Result<String, String> {
     Ok(out)
 }
 
+/// 标准件的文件：所有标准件的模块，末尾排成一行，单独打开能看到。
+fn hardware_file(plan: &Plan, scale: f64) -> Result<String, String> {
+    let (mut modules, mut row) = (Vec::new(), Vec::new());
+    let mut x = 0.0;
+    for part in &plan.parts {
+        let Some(spec) = &part.hardware else { continue };
+        let made = hardware::generate(&part.name, spec, scale)?;
+        modules.push(made.source.trim().to_string());
+        row.push(format!("translate([{}, 0, 0]) {}", format_number(x), prefixed(&made.print, &part.name)));
+        x += made.size[0].parse::<f64>().unwrap_or(10.0 * scale) + 5.0 * scale;
+    }
+    Ok(format!("// Standard hardware, generated from the part plan.\n\n{}\n\n{}", modules.join("\n\n"), preview(&row.join("\n"))))
+}
+
+/// 末尾的调用：单独打开零件文件时看得到它，主文件用 `use`，不受影响。
+fn preview(calls: &str) -> String {
+    format!("{PREVIEW_OPEN} (generated from the part plan, do not edit)\n{calls}\n{PREVIEW_CLOSE}\n")
+}
+
+fn preview_region(source: &str) -> Option<(usize, usize)> {
+    region(source, |l| l.starts_with(PREVIEW_OPEN), |l| l.starts_with(PREVIEW_CLOSE))
+}
+
+fn without_preview(file: &str) -> String {
+    match preview_region(file) {
+        Some((start, end)) => format!("{}{}", &file[..start], &file[end..]),
+        None => file.to_string(),
+    }
+}
+
+/// 一个零件的文件。
+fn part_file(plan: &Plan, part: &Part, code: &str) -> String {
+    let hardware = if plan.has_hardware() { format!("use <{HARDWARE_FILE}.scad>\n") } else { String::new() };
+    format!("include <../{}params.scad>\n{hardware}\n{}\n\n{}", plan.place().1, code.trim(), preview(&prefixed(&part.print, &part.name)))
+}
+
+/// 零件文件里模型写的部分：去掉内核加的引用和末尾的调用。
+fn part_code(plan: &Plan, file: &str) -> String {
+    let added = [format!("include <../{}params.scad>", plan.place().1), format!("use <{HARDWARE_FILE}.scad>")];
+    let code = without_preview(file);
+    let lines: Vec<&str> = code.lines().filter(|l| !added.iter().any(|a| a == l.trim())).collect();
+    lines.join("\n").trim().to_string()
+}
+
+/// 主文件加一行 `use`，已经有了就不动。`source` 是去掉装配段的主文件。
+fn use_part(plan: &Plan, source: &str, part: &Part) -> String {
+    let line = format!("use <{}>", plan.used_as(part));
+    if source.lines().any(|l| l.trim() == line) { source.to_string() } else { format!("{}\n{line}\n", source.trim_end()) }
+}
+
+/// 两种写法都认：文件里有它的一段，或者 `use` 了它的文件。
 fn is_built(source: &str, part: &Part) -> bool {
-    part_region(source, &part.name).is_some()
+    let file = format!("parts/{}.scad>", part.file_stem());
+    let used = |line: &str| line.trim().strip_prefix("use <").and_then(|l| l.strip_suffix(&file)).is_some_and(|before| before.is_empty() || before.ends_with('-'));
+    part_region(source, &part.name).is_some() || source.lines().any(used)
+}
+
+/// 单文件写法里一个零件的源码，不含标记行。
+fn region_code(source: &str, name: &str) -> Option<String> {
+    let (start, end) = part_region(source, name)?;
+    let lines: Vec<&str> = source[start..end].lines().collect();
+    Some(lines[1..lines.len() - 1].join("\n"))
 }
 
 fn part_region(source: &str, name: &str) -> Option<(usize, usize)> {
@@ -677,13 +812,6 @@ fn without_assembly(source: &str) -> String {
         Some((start, end)) => format!("{}{}", &source[..start], &source[end..]),
         None => source.to_string(),
     }
-}
-
-fn head(shared: &str) -> String {
-    let hidden = if shared.contains("[Hidden]") { "" } else { "\n/* [Hidden] */\n" };
-    format!(
-        "/* [Output] */\n// @studio {{\"role\":\"model_mode\",\"label\":{{\"zh-CN\":\"输出模式\",\"en\":\"Output mode\"}},\"optionLabels\":{{\"assembly\":{{\"zh-CN\":\"装配模式\",\"en\":\"Assembly\"}},\"parts\":{{\"zh-CN\":\"拆件模式\",\"en\":\"Parts\"}}}}}}\nmodel_mode = \"assembly\"; // [assembly:Assembly, parts:Parts]\n\n{shared}\n{hidden}\n"
-    )
 }
 
 /// 写入或替换一个零件。`source` 是去掉装配段的文件。
@@ -782,7 +910,8 @@ impl Toolbox {
         });
     }
 
-    fn keep_plan(&mut self, plan: Plan) {
+    fn keep_plan(&mut self, mut plan: Plan) {
+        plan.drafts.clear();
         let mut all = self.plans();
         all.insert(plan.target.clone(), plan.clone());
         // 存不了只影响以后的对话接着做，这一轮照常。
@@ -848,26 +977,33 @@ impl Toolbox {
         };
         let groups = if plan.groups.is_empty() { String::new() } else { format!("Groups in installation order: {}\nParts: ", json!(plan.groups)) };
         let shared = if started { String::new() } else { format!("\nShared source:\n{}", plan.shared) };
-        format!("Part plan of {} ({state}):\n{groups}{}{shared}", plan.target, json!(plan.parts))
+        let files = match (started, plan.is_split(&source)) {
+            (true, true) => format!("Files: shared values in {}, each part in its own {}parts/<name>.scad, the generated assembly in {target}.\n", plan.params_path(), plan.place().0.to_string() + &plan.place().1),
+            (true, false) => format!("All parts are in {target}. Keep it that way unless the user asks for one file per part.\n"),
+            _ => String::new(),
+        };
+        format!("Part plan of {} ({state}):\n{files}{groups}{}{shared}", plan.target, json!(plan.parts))
     }
 
     /// 编译一份临时源码，不改文件。有错误时返回错误说明；没有几何不算错误。
-    async fn try_source(&self, target: &str, source: &str) -> Result<Rendered, String> {
-        let overrides = HashMap::from([(target.to_string(), source.to_string())]);
+    async fn try_source(&self, plan: &Plan, source: &str) -> Result<Rendered, String> {
+        self.try_file(plan, &plan.target, source).await
+    }
+
+    /// 同上，入口换成别的文件。
+    async fn try_file(&self, plan: &Plan, target: &str, source: &str) -> Result<Rendered, String> {
+        let mut overrides: HashMap<String, String> = plan.drafts.iter().map(|(path, draft)| (path.clone(), draft.after.clone())).collect();
+        overrides.insert(target.to_string(), source.to_string());
         let input = RenderInput { project: &self.project, target, overrides: &overrides };
         let result = self.renderer.render(&input, View::ThreeD).await.map_err(|e| e.to_string())?;
-        let empty = |message: &str| {
-            let message = message.to_lowercase();
-            message.contains("no top level geometry") || message.contains("top level object is empty")
-        };
-        let errors: Vec<_> = result.errors().filter(|d| !empty(&d.message)).collect();
+        let errors: Vec<_> = result.errors().filter(|d| !is_empty_model(&d.message)).collect();
         if !errors.is_empty() {
             return Err(crate::render::format_diagnostics(errors));
         }
         let warnings = result
             .diagnostics
             .iter()
-            .filter(|d| d.severity == Severity::Warning && !empty(&d.message))
+            .filter(|d| d.severity == Severity::Warning && !is_empty_model(&d.message))
             .map(|d| d.message.clone())
             .collect();
         Ok(Rendered { off: result.output, warnings })
@@ -878,11 +1014,10 @@ impl Toolbox {
     async fn evaluate(&self, plan: &Plan, source: &str, known: &[String], part: &Part) -> Result<[f64; 3], String> {
         let [x, y, z] = &part.size;
         let size = format!("{source}\ncube([({x}), ({y}), ({z})]);\n");
-        let target = &plan.target;
         let mut moves: String = std::iter::once(&part.print).chain(&plan.placements(part)).map(|p| format!("{p} cube(1);\n")).collect();
         moves.extend(part.clear.iter().map(|c| format!("{};\n", c.shape)));
         let moves = format!("{source}\n{moves}");
-        let (size, moves) = tokio::join!(self.try_source(target, &size), self.try_source(target, &moves));
+        let (size, moves) = tokio::join!(self.try_source(plan, &size), self.try_source(plan, &moves));
         let at = format!("part {}", part.name);
         let size = size.map_err(|e| invalid(&at, &format!("the size does not compile.\n{e}")))?;
         let moves = moves.map_err(|e| invalid(&at, &format!("print, placements or clear do not compile.\n{e}")))?;
@@ -898,16 +1033,69 @@ impl Toolbox {
         Ok(mesh::analyze_off(&size.off)?.bounds.size)
     }
 
-    /// 写回渲染目标，规则同 `replace_file`。
-    fn save_parts(&mut self, target: &str, current: &str, next: &str) -> Result<(), String> {
-        if self.project.read_file(target).as_deref() != Some(current) {
-            self.coverage.remove(target);
-            return Err(format!("❌ {target} changed while this was being checked. Nothing was saved. Read it again, then retry."));
+    /// 准备写一个文件，先不落盘。
+    fn draft(&self, plan: &mut Plan, path: String, after: String) {
+        let before = self.project.read_file(&path);
+        plan.drafts.insert(path, Draft { before, after });
+    }
+
+    /// 主文件的开头，多文件写法：输出模式，加共用参数。参数文件和标准件记成待写的文件。
+    fn split_skeleton(&self, plan: &mut Plan) -> Result<String, String> {
+        let (path, shared) = (plan.params_path(), format!("{}\n", plan.shared));
+        self.draft(plan, path, shared);
+        let mut out = format!("{OUTPUT_MODE}\n{}\n", plan.include_line());
+        if let Some(part) = plan.parts.iter().find(|p| p.hardware.is_some()).cloned() {
+            let (path, file) = (plan.part_path(&part), hardware_file(plan, self.unit_scale())?);
+            self.draft(plan, path, file);
+            out = use_part(plan, &out, &part);
         }
-        self.remember_before(target, current);
-        self.project.write_file(target, next).map_err(|e| format!("❌ Failed to write {target}: {e}"))?;
-        self.coverage.remove(target);
-        self.record_tool_authored(target, next);
+        Ok(out)
+    }
+
+    /// 多文件写法里，零件文件之外已经占用的名字：共用参数、标准件的模块、别的零件。
+    fn names_outside(&self, plan: &Plan, part: &Part) -> Vec<String> {
+        let hardware = plan.parts.iter().find(|p| p.hardware.is_some()).map(|p| plan.part_path(p));
+        let mut names: Vec<String> = plan.parts.iter().filter(|p| p.name != part.name).map(|p| p.name.clone()).collect();
+        for path in std::iter::once(plan.params_path()).chain(hardware) {
+            let text = plan.drafts.get(&path).map(|d| d.after.clone()).or_else(|| self.project.read_file(&path)).unwrap_or_default();
+            names.extend(defined(&text).into_iter().map(str::to_string));
+        }
+        names
+    }
+
+    /// 参数文件、零件文件的位置上已经有别的内容时，不能悄悄盖掉。
+    fn may_replace(&mut self, path: &str) -> Result<(), String> {
+        let Some(current) = self.project.read_file(path) else { return Ok(()) };
+        let known = preview_region(&current).is_some()
+            || self.coverage.complete_snapshot(path) == Some(current.as_str())
+            || self.tool_authored_snapshot(path, &current).is_some();
+        if known {
+            return Ok(());
+        }
+        Err(format!("❌ {path} already exists, and building from this plan replaces it. Read the complete file first. If the user still needs it, keep its content elsewhere, or use other part names, then retry."))
+    }
+
+    /// 写回主文件和准备好的其他文件，规则同 `replace_file`。主文件最后写，它引用的文件那时都在了。
+    fn save_parts(&mut self, plan: &Plan, current: &str, next: &str) -> Result<(), String> {
+        let main = Draft { before: Some(current.to_string()), after: next.to_string() };
+        let files: Vec<(&String, &Draft)> = plan.drafts.iter().chain([(&plan.target, &main)]).collect();
+        for (path, draft) in &files {
+            if self.project.read_file(path) != draft.before {
+                self.coverage.remove(path);
+                return Err(format!("❌ {path} changed while this was being checked. Nothing was saved. Read it again, then retry."));
+            }
+        }
+        for (path, draft) in files {
+            if draft.before.as_ref() == Some(&draft.after) {
+                continue;
+            }
+            if let Some(before) = &draft.before {
+                self.remember_before(path, before);
+            }
+            self.project.write_file(path, &draft.after).map_err(|e| format!("❌ Failed to write {path}: {e}"))?;
+            self.coverage.remove(path);
+            self.record_tool_authored(path, &draft.after);
+        }
         Ok(())
     }
 
@@ -933,8 +1121,29 @@ impl Toolbox {
         if !started {
             self.may_start(&target, &current)?;
         }
-        let top = skeleton(&plan, self.unit_scale())?;
-        let base = self.try_source(&target, &top).await.map_err(|e| invalid("shared", &format!("it does not compile.\n{e}")))?;
+        let was_split = started && plan.is_split(&current);
+        let split = !started || was_split || args["split_files"] == true;
+        // 名字没变的零件，留下它们的源码。
+        let kept: Vec<(Part, String)> = plan
+            .parts
+            .iter()
+            .filter(|p| started && p.hardware.is_none() && is_built(&current, p))
+            .filter_map(|p| {
+                let code = if was_split { part_code(&plan, &self.project.read_file(&plan.part_path(p))?) } else { region_code(&current, &p.name)? };
+                Some((p.clone(), code))
+            })
+            .collect();
+        if split {
+            // 已经在用的文件是这份计划自己的，其余位置上的要先核对。
+            let used: Vec<String> = if was_split { references(&target, &current).into_iter().map(|r| r.path).collect() } else { Vec::new() };
+            let mut paths: Vec<String> = plan.parts.iter().map(|p| plan.part_path(p)).collect();
+            paths.push(plan.params_path());
+            for path in paths.into_iter().filter(|path| !used.contains(path)) {
+                self.may_replace(&path)?;
+            }
+        }
+        let top = if split { self.split_skeleton(&mut plan)? } else { skeleton(&plan, self.unit_scale())? };
+        let base = self.try_source(&plan, &top).await.map_err(|e| invalid("shared", &format!("it does not compile.\n{e}")))?;
         if !base.off.trim().is_empty() {
             return Err(invalid("shared", "it renders geometry. Keep only values, functions and helper modules there."));
         }
@@ -944,23 +1153,33 @@ impl Toolbox {
         }
         for m in plan.groups.iter().flat_map(|g| &g.mounts) {
             if let Some(depth) = &m.depth {
-                self.depth_of(&target, &top, &base.warnings, depth).await?;
+                self.depth_of(&plan, &top, &base.warnings, depth).await?;
             }
         }
+        let mut unused: Vec<String> = Vec::new();
         if started && let Some(old) = self.current_plan() {
             plan.keep_progress(old);
         }
         if started {
-            // 换参数段，留下名字没变的零件。
             let mut next = top;
-            for part in plan.parts.iter().filter(|p| p.hardware.is_none()) {
-                if let Some((start, end)) = part_region(&current, &part.name) {
-                    next = format!("{}\n\n{}", next.trim_end(), &current[start..end]);
-                }
+            for (part, code) in &kept {
+                next = if split {
+                    let file = part_file(&plan, part, code);
+                    let path = plan.part_path(part);
+                    self.draft(&mut plan, path, file);
+                    use_part(&plan, &next, part)
+                } else {
+                    put_part(&next, &part.name, code)
+                };
             }
             let next = with_assembly(&plan, &next);
-            self.try_source(&target, &next).await.map_err(|e| invalid("plan", &format!("the parts already built do not compile with it.\n{e}")))?;
-            self.save_parts(&target, &current, &next)?;
+            self.try_source(&plan, &next).await.map_err(|e| invalid("plan", &format!("the parts already built do not compile with it.\n{e}")))?;
+            self.save_parts(&plan, &current, &next)?;
+            // 不再用的零件文件留在原处，只说一声。
+            if was_split {
+                let now: Vec<String> = references(&target, &next).into_iter().map(|r| r.path).collect();
+                unused = references(&target, &current).into_iter().map(|r| r.path).filter(|p| !now.contains(p)).collect();
+            }
         }
         let source = self.project.read_file(&target).unwrap_or_default();
         let line = |p: &Part| {
@@ -981,7 +1200,8 @@ impl Toolbox {
             format!("{REMAINING}{}. Build them one at a time with {BUILD}{}.", missing.join(", "), if plan.groups.is_empty() { "" } else { ", one group at a time" })
         };
         let warnings = if base.warnings.is_empty() { String::new() } else { format!("\nWarnings, usually a misspelled name:\n{}", list(&base.warnings)) };
-        let text = format!("✅ Plan recorded, {} parts. Sizes with the default parameters:\n{}{warnings}\n{next}", plan.parts.len(), lines.join("\n"));
+        let unused = if unused.is_empty() { String::new() } else { format!("\nNo longer used, left in place: {}.", unused.join(", ")) };
+        let text = format!("✅ Plan recorded, {} parts. Sizes with the default parameters:\n{}{warnings}{unused}\n{next}", plan.parts.len(), lines.join("\n"));
         self.keep_plan(plan);
         Ok(ToolOutput::ok(text))
     }
@@ -997,7 +1217,9 @@ impl Toolbox {
             return Err(format!("❌ {name} is not in the plan. Planned parts: {}.", names.join(", ")));
         };
         let current = self.project.read_file(&target).unwrap_or_default();
-        let base = if assembly_region(&current).is_some() {
+        let started = assembly_region(&current).is_some();
+        let split = !started || plan.is_split(&current);
+        let base = if started {
             without_assembly(&current)
         } else {
             // 以前的计划，文件后来被整个换掉了：不能拿它覆盖。
@@ -1005,23 +1227,9 @@ impl Toolbox {
                 return Err(format!("❌ {target} is no longer built from the part plan. Edit it directly, or call {PLAN} to start over."));
             }
             self.may_start(&target, &current)?;
-            skeleton(&plan, self.unit_scale())?
+            self.may_replace(&plan.params_path())?;
+            self.split_skeleton(&mut plan)?
         };
-        let source = match args["source"].as_str() {
-            Some(_) if plan.parts[index].hardware.is_some() => {
-                return Err(format!("❌ {name} is standard hardware made by the application. Change it with {PLAN}."));
-            }
-            Some(code) => {
-                if part_region(&base, &name).is_none() {
-                    one_group_at_a_time(&plan, &base, &plan.parts[index])?;
-                }
-                check_code(&base, &name, code)?;
-                put_part(&base, &name, code)
-            }
-            None if part_region(&base, &name).is_some() => base,
-            None => return Err(format!("❌ {name} has not been built yet, so source is required.")),
-        };
-
         let part = &mut plan.parts[index];
         if args["size"].is_object() {
             part.size = parse_size(&args["size"], "")?;
@@ -1036,21 +1244,70 @@ impl Toolbox {
             part.clear = parse_clear(&args["clear"], "")?;
         }
         let part = part.clone();
+        let path = plan.part_path(&part);
+        let built = is_built(&base, &part);
+        let code = match args["source"].as_str() {
+            Some(_) if part.hardware.is_some() => {
+                return Err(format!("❌ {name} is standard hardware made by the application. Change it with {PLAN}."));
+            }
+            Some(code) => {
+                if !built {
+                    one_group_at_a_time(&plan, &base, &part)?;
+                    if split {
+                        self.may_replace(&path)?;
+                    }
+                }
+                let others = if split { self.names_outside(&plan, &part) } else { names_beside(&base, &name) };
+                check_code(&others, &name, code)?;
+                if split {
+                    check_calls(&plan, &part, code)?;
+                }
+                Some(code.to_string())
+            }
+            None if !built => return Err(format!("❌ {name} has not been built yet, so source is required.")),
+            None if split && part.hardware.is_none() => {
+                let file = self.project.read_file(&path).ok_or_else(|| format!("❌ {path} is missing. Call {BUILD} with the complete source of {name}."))?;
+                Some(part_code(&plan, &file))
+            }
+            None => None,
+        };
         let rejected = |e: String| format!("❌ {name} was not saved because it does not compile.\n\n{e}");
-        let alone = format!("{source}\n{}\n", prefixed(&part.print, &name));
-        let (stray, alone) = tokio::join!(self.try_source(&target, &source), self.try_source(&target, &alone));
+        let outside = format!("❌ {name} was not saved: the source has geometry outside a module. Define module {name}() and let the application place it.");
+        // 零件文件单独编译，和用户打开它时看到的一样。
+        let mut own_file = None;
+        let source = match &code {
+            Some(code) if split => {
+                let file = part_file(&plan, &part, code);
+                let stray = self.try_file(&plan, &path, &without_preview(&file)).await.map_err(rejected)?;
+                if !stray.off.trim().is_empty() {
+                    return Err(outside);
+                }
+                self.draft(&mut plan, path.clone(), file.clone());
+                own_file = Some(file);
+                use_part(&plan, &base, &part)
+            }
+            Some(code) => put_part(&base, &name, code),
+            None => base,
+        };
+        let alone = async {
+            match &own_file {
+                Some(file) => self.try_file(&plan, &path, file).await,
+                None => self.try_source(&plan, &format!("{source}\n{}\n", prefixed(&part.print, &name))).await,
+            }
+        };
+        let (stray, alone) = tokio::join!(self.try_source(&plan, &source), alone);
         let alone = alone.map_err(rejected)?;
         let stray = stray.map_err(rejected)?;
         if !stray.off.trim().is_empty() {
-            return Err(format!("❌ {name} was not saved: the source has geometry outside a module. Define module {name}() and let the application place it."));
+            return Err(if split { format!("❌ {name} was not saved: {target} or {} has geometry outside a module. Remove it first.", plan.params_path()) } else { outside });
         }
         if alone.off.trim().is_empty() {
             return Err(format!("❌ {name} was not saved: module {name}() produces no 3D geometry.\n{}", alone.warnings.join("\n")));
         }
         plan.parts[index].measured = self.evaluate(&plan, &source, &stray.warnings, &part).await?;
         let next = with_assembly(&plan, &source);
-        self.try_source(&target, &next).await.map_err(rejected)?;
-        self.save_parts(&target, &current, &next)?;
+        self.try_source(&plan, &next).await.map_err(rejected)?;
+        self.save_parts(&plan, &current, &next)?;
         self.keep_plan(plan.clone());
 
         let part = &plan.parts[index];
@@ -1160,13 +1417,12 @@ impl Toolbox {
         let source = without_assembly(&current);
         if args["placement"].is_string() {
             plan.groups[index].placement = fragment(args["placement"].as_str().unwrap_or_default(), "placement")?;
-            let known = self.try_source(&plan.target, &source).await?.warnings;
+            let known = self.try_source(&plan, &source).await?.warnings;
             let member = plan.parts.iter().find(|p| p.group.as_ref() == Some(&name)).ok_or("❌ The group has no parts.")?;
             self.evaluate(&plan, &source, &known, member).await?;
             let next = with_assembly(&plan, &source);
-            self.try_source(&plan.target, &next).await.map_err(|e| invalid("placement", &e))?;
-            let target = plan.target.clone();
-            self.save_parts(&target, &current, &next)?;
+            self.try_source(&plan, &next).await.map_err(|e| invalid("placement", &e))?;
+            self.save_parts(&plan, &current, &next)?;
         }
 
         let mut universe = plan.installed_parts();
@@ -1220,7 +1476,7 @@ impl Toolbox {
                 scene += &format!("\ncolor(\"{}\") {}", part.color, prefixed(at, &part.name));
             }
         }
-        let rendered = self.try_source(&plan.target, &format!("{scene}\n")).await?;
+        let rendered = self.try_source(plan, &format!("{scene}\n")).await?;
         let mut cells = Vec::new();
         for (label, azimuth, elevation) in [("group, front right", 35.0, 30.0), ("group, back left", 215.0, 30.0)] {
             cells.push((label.to_string(), shoot(&rendered.off, None, azimuth, elevation, false).await?));
@@ -1233,7 +1489,7 @@ impl Toolbox {
         let mut shown = plan.installed_parts();
         shown.extend(plan.members(group));
         let parts: String = plan.parts.iter().filter(|p| shown.contains(&p.name.as_str())).map(|p| placed(plan, p)).collect();
-        let all = self.try_source(&plan.target, &format!("{source}\n{parts}")).await?.off;
+        let all = self.try_source(plan, &format!("{source}\n{parts}")).await?.off;
         let mut cells = vec![
             ("front right".to_string(), shoot(&all, None, 35.0, 30.0, false).await?),
             ("back left".to_string(), shoot(&all, None, 215.0, 30.0, false).await?),
@@ -1263,7 +1519,7 @@ impl Toolbox {
     async fn copies(&self, plan: &Plan, source: &str, name: &str) -> Result<Vec<(Mesh, Bounds)>, String> {
         let part = &plan.parts[plan.part(name).ok_or_else(|| format!("{name} is not in the plan"))?];
         join_all(plan.placements(part).into_iter().map(|at| async move {
-            let rendered = self.try_source(&plan.target, &format!("{source}\n{}\n", prefixed(&at, name))).await?;
+            let rendered = self.try_source(plan, &format!("{source}\n{}\n", prefixed(&at, name))).await?;
             let mesh = mesh::parse_off(&rendered.off).map_err(|e| format!("{name} in the assembly: {e}"))?;
             let bounds = mesh::analyze_mesh(&mesh).bounds;
             Ok((mesh, bounds))
@@ -1274,8 +1530,8 @@ impl Toolbox {
     }
 
     /// 插入深度的数值。
-    async fn depth_of(&self, target: &str, source: &str, known: &[String], depth: &str) -> Result<f64, String> {
-        let rendered = self.try_source(target, &format!("{source}\ncube([({depth}), 1, 1]);\n")).await.map_err(|e| invalid("mounts.depth", &e))?;
+    async fn depth_of(&self, plan: &Plan, source: &str, known: &[String], depth: &str) -> Result<f64, String> {
+        let rendered = self.try_source(plan, &format!("{source}\ncube([({depth}), 1, 1]);\n")).await.map_err(|e| invalid("mounts.depth", &e))?;
         if rendered.off.trim().is_empty() || rendered.warnings.iter().any(|w| !known.contains(w)) {
             return Err(invalid("mounts.depth", &format!("{depth} must be a positive number written with names from shared.")));
         }
@@ -1286,20 +1542,19 @@ impl Toolbox {
     /// 第二个返回值是提醒：再往外退会碰到东西，不一定是错。
     async fn mount_issues(&self, plan: &Plan, source: &str, group: &Group, earlier: &[&str]) -> Result<(Vec<String>, Option<String>), String> {
         let Some((axis, sign)) = direction(&group.insert) else { return Ok((Vec::new(), None)) };
-        let target = &plan.target;
-        let known = self.try_source(target, source).await?.warnings;
+        let known = self.try_source(plan, source).await?.warnings;
         let mut issues = Vec::new();
         let mut deepest = self.length(2.0);
         for m in &group.mounts {
             if let Some(depth) = &m.depth {
-                let wanted = self.depth_of(target, source, &known, depth).await?;
+                let wanted = self.depth_of(plan, source, &known, depth).await?;
                 deepest = deepest.max(wanted);
                 let (part, to) = (&plan.parts[plan.part(&m.part).ok_or("unknown part")?], &plan.parts[plan.part(&m.to).ok_or("unknown part")?]);
                 let sockets: String = plan.placements(to).iter().map(|at| format!("hull() {{ {} }} ", prefixed(at, &to.name))).collect();
                 let places = plan.placements(part);
                 for (n, at) in places.iter().enumerate() {
                     let inside = format!("{source}\nintersection() {{ {} union() {{ {sockets}}} }}\n", prefixed(at, &part.name));
-                    let off = self.try_source(target, &inside).await?.off;
+                    let off = self.try_source(plan, &inside).await?.off;
                     let reached = if off.trim().is_empty() { 0.0 } else { mesh::analyze_off(&off)?.bounds.size[axis] };
                     if reached < wanted * 0.8 {
                         let copy = if places.len() > 1 { format!("Copy {} of ", n + 1) } else { String::new() };
@@ -1334,8 +1589,8 @@ impl Toolbox {
             return Ok((issues, None));
         }
         let body = |parts: &[&Part]| -> String { parts.iter().flat_map(|p| plan.placements(p).into_iter().map(|at| prefixed(&at, &p.name))).collect::<Vec<_>>().join(" ") };
-        let fixed_off = self.try_source(target, &format!("{source}\n{}\n", body(&fixed))).await?.off;
-        let moving_off = self.try_source(target, &format!("{source}\n{}\n", body(&moving))).await?.off;
+        let fixed_off = self.try_source(plan, &format!("{source}\n{}\n", body(&fixed))).await?.off;
+        let moving_off = self.try_source(plan, &format!("{source}\n{}\n", body(&moving))).await?.off;
         let (still, start) = (mesh::analyze_off(&fixed_off)?.bounds, mesh::analyze_off(&moving_off)?.bounds);
         // 退到完全离开要走多远。
         let exit = if sign > 0.0 { start.max[axis] - still.min[axis] } else { still.max[axis] - start.min[axis] };
@@ -1346,7 +1601,7 @@ impl Toolbox {
             shift[axis] = -sign * distance;
             let shift = shift.map(format_number).join(", ");
             let back = |other: &str| format!("{source}\nintersection() {{ translate([{shift}]) union() {{ {} }} union() {{ {other} }} }}\n", body(&moving));
-            if self.solid_region(target, &back(&body(&fixed))).await?.is_none() {
+            if self.solid_region(plan, &back(&body(&fixed))).await?.is_none() {
                 continue;
             }
             // 有意压紧的不算；哪几件撞上了，一件一件看。
@@ -1355,7 +1610,7 @@ impl Toolbox {
                 if moving.iter().any(|p| plan.connection(&p.name, &other.name).is_some_and(|c| c.overlap)) {
                     continue;
                 }
-                if let Some(where_) = self.solid_region(target, &back(&body(&[other]))).await? {
+                if let Some(where_) = self.solid_region(plan, &back(&body(&[other]))).await? {
                     hit.push(format!("{} ({where_})", other.name));
                 }
             }
@@ -1407,12 +1662,11 @@ impl Toolbox {
     /// 装配里零件之间的问题：该碰到的没碰到，不该重叠的重叠了，该空的地方被占了。
     /// 只在 `universe` 这些零件里比，只报和 `focus` 有关的。
     async fn fit_issues(&self, plan: &Plan, source: &str, universe: &[&str], focus: &[&str]) -> Result<Vec<String>, String> {
-        let target = &plan.target;
         let built: Vec<&Part> = plan.parts.iter().filter(|p| universe.contains(&p.name.as_str()) && is_built(source, p)).collect();
         // 每一件（同一零件可能有好几件）摆到装配位置后的网格。
         let copies = join_all(built.iter().map(|part| {
             join_all(plan.placements(part).into_iter().map(|placement| async move {
-                let rendered = self.try_source(target, &format!("{source}\n{}\n", prefixed(&placement, &part.name))).await?;
+                let rendered = self.try_source(plan, &format!("{source}\n{}\n", prefixed(&placement, &part.name))).await?;
                 let mesh = mesh::parse_off(&rendered.off).map_err(|e| format!("{} in the assembly: {e}", part.name))?;
                 let bounds = mesh::analyze_mesh(&mesh).bounds;
                 Ok::<(Mesh, Bounds), String>((mesh, bounds))
@@ -1457,7 +1711,7 @@ impl Toolbox {
                 }
                 let all = |p: &Part| plan.placements(p).iter().map(|at| prefixed(at, &p.name)).collect::<Vec<_>>().join(" ");
                 let shared = format!("{source}\nintersection() {{ union() {{ {} }} union() {{ {} }} }}\n", all(a), all(b));
-                if let Some(where_) = self.solid_region(target, &shared).await? {
+                if let Some(where_) = self.solid_region(plan, &shared).await? {
                     issues.push(format!("{} and {} occupy the same space in the assembly: {where_}. Move one, or cut a pocket with clearance.", a.name, b.name));
                 }
             }
@@ -1466,7 +1720,7 @@ impl Toolbox {
         for part in &built {
             for clear in &part.clear {
                 let shape: String = plan.placements(part).iter().map(|at| format!("{at} {}; ", clear.shape)).collect();
-                let probe = self.try_source(target, &format!("{source}\n{shape}\n")).await?;
+                let probe = self.try_source(plan, &format!("{source}\n{shape}\n")).await?;
                 if probe.off.trim().is_empty() {
                     continue;
                 }
@@ -1477,7 +1731,7 @@ impl Toolbox {
                     }
                     let body = plan.placements(other).iter().map(|at| prefixed(at, &other.name)).collect::<Vec<_>>().join(" ");
                     let blocked = format!("{source}\nintersection() {{ union() {{ {shape}}} union() {{ {body} }} }}\n");
-                    if let Some(where_) = self.solid_region(target, &blocked).await? {
+                    if let Some(where_) = self.solid_region(plan, &blocked).await? {
                         issues.push(format!("{} blocks the {} of {}: {where_}. Line the opening up with it, or move one of them.", other.name, clear.what, part.name));
                     }
                 }
@@ -1497,8 +1751,8 @@ impl Toolbox {
     }
 
     /// 一段源码渲染出来是不是有厚度的实体，是的话说出它在哪。贴合面和圆弧分段留下的薄片不算。
-    async fn solid_region(&self, target: &str, source: &str) -> Result<Option<String>, String> {
-        let rendered = self.try_source(target, source).await?;
+    async fn solid_region(&self, plan: &Plan, source: &str) -> Result<Option<String>, String> {
+        let rendered = self.try_source(plan, source).await?;
         if rendered.off.trim().is_empty() {
             return Ok(None);
         }
@@ -1513,11 +1767,11 @@ impl Toolbox {
 
     /// 几个零件各自的问题。共用参数可能改过，计划尺寸重新算。
     async fn parts_issues(&self, plan: &Plan, source: &str, names: &[&str]) -> Result<Vec<String>, String> {
-        let known = self.try_source(&plan.target, source).await?.warnings;
+        let known = self.try_source(plan, source).await?.warnings;
         let checked = join_all(plan.parts.iter().filter(|p| names.contains(&p.name.as_str())).map(|part| async {
             let measured = self.evaluate(plan, source, &known, part).await?;
             let part = Part { measured, ..part.clone() };
-            let rendered = self.try_source(&plan.target, &format!("{source}\n{}\n", prefixed(&part.print, &part.name))).await?;
+            let rendered = self.try_source(plan, &format!("{source}\n{}\n", prefixed(&part.print, &part.name))).await?;
             if rendered.off.trim().is_empty() {
                 return Ok(vec![format!("{} renders no geometry.", part.name)]);
             }
@@ -1578,7 +1832,7 @@ impl Toolbox {
         }
         let room = MAX_SHEET_CELLS - cells.len();
         for part in plan.parts.iter().filter(|p| p.hardware.is_none() && is_built(&file, p)).take(room) {
-            let rendered = self.try_source(&plan.target, &format!("{source}\n{}\n", prefixed(&part.print, &part.name))).await?;
+            let rendered = self.try_source(plan, &format!("{source}\n{}\n", prefixed(&part.print, &part.name))).await?;
             cells.push((part.name.clone(), shoot(&rendered.off, None, 35.0, 30.0, false).await?));
         }
         cells
@@ -1596,8 +1850,21 @@ impl Toolbox {
             && self.project.read_file(path).is_some_and(|source| assembly_region(&source).is_some())
     }
 
+    /// 这个文件是当前计划里哪个零件的。
+    fn part_in(&self, path: &str) -> Option<&Part> {
+        let plan = self.current_plan()?;
+        let main = self.project.read_file(&plan.target).filter(|source| plan.is_split(source))?;
+        plan.parts.iter().find(|p| plan.part_path(p) == path && is_built(&main, p))
+    }
+
     /// 整个替换文件前的检查：多零件模型要走逐件的流程。
     pub(super) fn whole_file_refusal(&self, path: &str, current: &str, next: &str) -> Option<String> {
+        if let Some(part) = self.part_in(path) {
+            return Some(match part.hardware {
+                Some(_) => format!("❌ {path} is generated from the part plan. Change the standard hardware with {PLAN}."),
+                None => format!("❌ {path} belongs to the part plan. Rewrite the part with {BUILD} (name \"{}\"), which also checks it.", part.name),
+            });
+        }
         if self.is_part_file(path) && assembly_region(next).is_none() {
             return Some(format!("❌ {path} is built from a part plan. Rewrite single parts with {BUILD}, or change the plan with {PLAN}."));
         }
@@ -1656,8 +1923,17 @@ fn one_group_at_a_time(plan: &Plan, source: &str, part: &Part) -> Result<(), Str
     Ok(())
 }
 
-/// 零件源码本身的规矩。`base` 是文件里其余的内容。
-fn check_code(base: &str, name: &str, code: &str) -> Result<(), String> {
+/// 单文件写法里，这个零件以外已经定义的名字。
+fn names_beside(base: &str, name: &str) -> Vec<String> {
+    let others = match part_region(base, name) {
+        Some((start, end)) => format!("{}{}", &base[..start], &base[end..]),
+        None => base.to_string(),
+    };
+    defined(&others).into_iter().map(str::to_string).collect()
+}
+
+/// 零件源码本身的规矩。`others` 是别处已经定义的名字。
+fn check_code(others: &[String], name: &str, code: &str) -> Result<(), String> {
     if has_marker(code) || code.contains("model_mode") {
         return Err(invalid("source", "send only this part's modules, without section markers or model_mode."));
     }
@@ -1665,16 +1941,24 @@ fn check_code(base: &str, name: &str, code: &str) -> Result<(), String> {
     if !own.contains(&name) {
         return Err(invalid("source", &format!("it must define module {name}().")));
     }
-    let others = match part_region(base, name) {
-        Some((start, end)) => format!("{}{}", &base[..start], &base[end..]),
-        None => base.to_string(),
-    };
-    let others = defined(&others);
-    let taken: Vec<&str> = own.into_iter().filter(|n| others.contains(n)).collect();
+    let taken: Vec<&str> = own.into_iter().filter(|n| others.iter().any(|o| o == n)).collect();
     if !taken.is_empty() {
-        return Err(invalid("source", &format!("{} already defined elsewhere in the file, and the later definition would silently win. Use the shared one, or rename yours with the prefix {name}_.", taken.join(", "))));
+        return Err(invalid("source", &format!("{} already defined elsewhere in the model, and the later definition would silently win. Use the shared one, or rename yours with the prefix {name}_.", taken.join(", "))));
     }
     Ok(())
+}
+
+static COMMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"//[^\n]*|(?s:/\*.*?\*/)").unwrap());
+static CALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b([A-Za-z_]\w*)\s*\(").unwrap());
+
+/// 零件文件之间互相看不到，调用别的零件只会得到一条警告和一块缺失的几何。
+fn check_calls(plan: &Plan, part: &Part, code: &str) -> Result<(), String> {
+    let code = COMMENT.replace_all(code, "");
+    let other = |name: &str| plan.parts.iter().any(|p| p.name == name && p.name != part.name && p.hardware.is_none());
+    match CALL.captures_iter(&code).map(|c| c.get(1).map_or("", |m| m.as_str())).find(|name| other(name)) {
+        Some(name) => Err(invalid("source", &format!("it calls {name}(), but a part file cannot use another part. Derive the matching shape from shared values, or put a common helper module into shared."))),
+        None => Ok(()),
+    }
 }
 
 async fn shoot(off: &str, clip: Option<ClipBox>, azimuth: f64, elevation: f64, orthographic: bool) -> Result<Vec<u8>, String> {
@@ -1734,6 +2018,10 @@ mod tests {
     }
 
     impl Fixture {
+        fn read(&self, path: &str) -> String {
+            self.tools.project.read_file(path).unwrap_or_else(|| panic!("no {path}"))
+        }
+
         async fn run(&mut self, name: &str, args: Value) -> String {
             let out = self.tools.execute(name, &args.to_string()).await;
             assert!(!out.failed, "{}", out.text);
@@ -1789,10 +2077,113 @@ mod tests {
         assert_eq!(f.tools.review_images().await.unwrap().last().unwrap().label.split(": ").last(), Some("base, lid, foot_pad"));
 
         // 拖大参数，摆放和装配跟着变。
-        let wide = source.replace("w = 40;", "w = 75;").replace("d = 30;", "d = 60;");
-        f.tools.project.write_file("main.scad", &wide).unwrap();
+        let wide = f.read("params.scad").replace("w = 40;", "w = 75;").replace("d = 30;", "d = 60;");
+        f.tools.project.write_file("params.scad", &wide).unwrap();
+        assert!(f.run("inspect_geometry", json!({})).await.contains("75 × 60"));
         let parts = f.run("inspect_geometry", json!({"model_mode": "parts"})).await;
         assert!(parts.contains("Parts mode validation: PASS"), "{parts}");
+    }
+
+    /// 一个零件一个文件：单独打开能看到它，装配里不会多出来。
+    #[tokio::test]
+    async fn every_part_has_its_own_file() {
+        let mut f = fixture();
+        let mut with_screw = plan();
+        with_screw["parts"].as_array_mut().unwrap().push(json!({"name": "bolt", "role": "screw", "hardware": {"kind": "pan_screw", "size": "M3x8"},
+            "connects": [{"part": "lid", "how": "through the hole"}], "placements": ["translate([w / 2, d / 2 - 4, 3 + base_h + lid_h])"]}));
+        f.run(PLAN, with_screw).await;
+        f.build("base", BASE).await;
+        f.build("lid", LID).await;
+        assert_eq!(f.tools.project.list_files(), ["main.scad", "params.scad", "parts/base.scad", "parts/hardware.scad", "parts/lid.scad"]);
+        assert_eq!(f.read("params.scad"), SHARED);
+        let main = f.file();
+        assert!(main.contains("include <params.scad>\nuse <parts/hardware.scad>\nuse <parts/base.scad>\nuse <parts/lid.scad>\n") && !main.contains("module "), "{main}");
+        let lid = f.read("parts/lid.scad");
+        assert!(lid.starts_with(&format!("include <../params.scad>\nuse <hardware.scad>\n\n{LID}\n\n{PREVIEW_OPEN}")) && lid.ends_with(&format!("\nlid();\n{PREVIEW_CLOSE}\n")), "{lid}");
+        assert_eq!(part_code(f.tools.current_plan().unwrap(), &lid), LID);
+
+        // 单独看一个零件，不换渲染目标；截图名字带零件名。
+        let size = f.run("inspect_geometry", json!({"file_path": "parts/lid.scad"})).await;
+        assert!(size.contains("40 × 30 × 3"), "{size}");
+        assert!(f.run("inspect_geometry", json!({"file_path": "parts/hardware.scad"})).await.contains("5.6"));
+        let shot = f.run("get_preview_screenshot", json!({"file_path": "parts/lid.scad", "view": "front"})).await;
+        assert!(shot.contains("only parts/lid.scad") && shot.ends_with("-lid-front.png"), "{shot}");
+        assert!(f.run("get_section_view", json!({"file_path": "parts/base.scad", "axis": "x"})).await.ends_with("-base-section-x.png"));
+        assert!(f.run("get_orthographic_views", json!({"file_path": "parts/base.scad"})).await.ends_with("-base-views.png"));
+        assert!(!f.run("get_preview_screenshot", json!({})).await.contains("shows only"));
+        assert!(f.refused("get_preview_screenshot", json!({"file_path": "parts/no.scad"})).await.contains("parts/lid.scad"));
+        assert_eq!(f.tools.project.render_target(), Some("main.scad"));
+
+        // 参数和主文件一起给模型；零件之间不能互相调用，零件文件也不能整个换掉。
+        assert!(f.run("get_project_context", json!({})).await.contains("--- params.scad (shared parameters) ---"));
+        assert!(f.tools.part_plan_context().contains("shared values in params.scad, each part in its own parts/<name>.scad"));
+        let calls = "module lid() { difference() { cube([w, d, lid_h]); base(); } }";
+        assert!(f.refused(BUILD, json!({"name": "lid", "source": calls})).await.contains("it calls base()"));
+        f.build("lid", &LID.replace("difference()", "/* like base() */ difference()")).await;
+        f.run("read_file", json!({"path": "parts/lid.scad"})).await;
+        assert!(f.refused("replace_file", json!({"file_path": "parts/lid.scad", "new_content": "cube(1);"})).await.contains("belongs to the part plan"));
+        // 写坏的零件文件拦得住，不会只在主文件里变成一条警告。
+        let broken = json!({"file_path": "parts/lid.scad", "old_string": "cube([w, d, lid_h]);", "new_string": "cube([w, d, lid_h);"});
+        assert!(f.refused("apply_edit", broken).await.contains("does not compile"));
+    }
+
+    /// 同一个项目里的另一个入口用自己的文件名，不碰已有的文件。
+    #[tokio::test]
+    async fn existing_files_are_not_overwritten() {
+        let mut f = fixture();
+        f.tools.project.write_file("params.scad", "mine = 1;\n").unwrap();
+        assert!(f.refused(PLAN, plan()).await.contains("params.scad already exists"));
+        assert_eq!(f.read("params.scad"), "mine = 1;\n");
+        assert!(is_untouched_starter(&f.file()));
+
+        let starter = f.file();
+        f.tools.project.write_file("kit/stand.scad", &starter).unwrap();
+        f.run("set_render_target", json!({"file_path": "kit/stand.scad"})).await;
+        f.run(PLAN, plan()).await;
+        assert!(f.build("base", BASE).await.starts_with("✅"));
+        assert!(f.read("kit/stand.scad").contains("include <stand-params.scad>\nuse <stand-parts/base.scad>\n"));
+        assert!(f.read("kit/stand-parts/base.scad").starts_with("include <../stand-params.scad>\n"));
+        assert!(f.run(BUILD, json!({"name": "base"})).await.starts_with("✅"));
+
+        // 做到一半才加标准件，也不盖掉同名的文件。
+        f.tools.project.write_file("kit/stand-parts/hardware.scad", "mine = 2;\n").unwrap();
+        let mut with_screw = plan();
+        with_screw["parts"].as_array_mut().unwrap().push(json!({"name": "bolt", "role": "screw", "hardware": {"kind": "pan_screw", "size": "M3x8"},
+            "connects": [{"part": "lid", "how": "through the hole"}], "placements": ["translate([w / 2, d / 2 - 4, 3 + base_h + lid_h])"]}));
+        assert!(f.refused(PLAN, with_screw).await.contains("hardware.scad already exists"));
+        assert_eq!(f.read("kit/stand-parts/hardware.scad"), "mine = 2;\n");
+    }
+
+    /// 以前的单文件模型照样能改，用户要求时才拆开。
+    #[tokio::test]
+    async fn single_file_models_stay_until_split() {
+        let mut f = fixture();
+        f.run(PLAN, plan()).await;
+        let old = f.tools.current_plan().unwrap().clone();
+        let mut source = skeleton(&old, 1.0).unwrap();
+        for (name, code) in [("base", BASE), ("lid", LID), ("foot_pad", FOOT)] {
+            source = put_part(&source, name, code);
+        }
+        f.tools.project.write_file("main.scad", &with_assembly(&old, &source)).unwrap();
+        f.tools.begin_turn("t2");
+        assert!(f.tools.part_plan_context().contains("All parts are in main.scad"));
+        assert!(f.build("lid", &LID.replace("d = 8", "d = 9")).await.starts_with("✅"));
+        assert!(f.run(PLAN, plan()).await.contains("All parts have source"));
+        assert_eq!(f.tools.project.list_files(), ["main.scad"]);
+
+        let mut split = plan();
+        split["split_files"] = json!(true);
+        assert!(f.run(PLAN, split).await.contains("All parts have source"));
+        assert_eq!(f.tools.project.list_files(), ["main.scad", "params.scad", "parts/base.scad", "parts/foot_pad.scad", "parts/lid.scad"]);
+        assert!(f.read("parts/lid.scad").contains("d = 9") && !f.file().contains("module "));
+        f.run(acceptance::NAME, json!({"size": {"x": 40, "y": 30, "z": 18}})).await;
+        assert_eq!(f.check().await, Vec::<String>::new());
+
+        // 去掉一个零件，它的文件留着。
+        let mut fewer = plan();
+        fewer["parts"].as_array_mut().unwrap().pop();
+        assert!(f.run(PLAN, fewer).await.contains("No longer used, left in place: parts/foot_pad.scad."));
+        assert!(!f.file().contains("foot_pad") && f.read("parts/foot_pad.scad").contains("module foot_pad"));
     }
 
     #[tokio::test]
@@ -1821,7 +2212,11 @@ mod tests {
         assert!(out.contains("Copy 2 of foot_pad"), "{out}");
         assert!(f.check().await[0].contains("Copy 2 of foot_pad"));
         // 小改用 apply_edit，不带源码再查一遍。
-        f.run("apply_edit", json!({"old_string": "base_h = 12;", "new_string": "base_h = 14;"})).await;
+        let edit = json!({"old_string": "base_h = 12;", "new_string": "base_h = 14;"});
+        assert!(f.refused("apply_edit", edit.clone()).await.contains("it is in params.scad"));
+        let mut edit = edit;
+        edit["file_path"] = json!("params.scad");
+        assert!(f.run("apply_edit", edit).await.contains("Rendered geometry after this edit"));
         let out = f.run(BUILD, json!({"name": "foot_pad", "placements": ["translate([5, 5, 0])", "translate([w - 5, 5, 0])"]})).await;
         assert!(out.starts_with("✅"), "{out}");
         f.run(acceptance::NAME, json!({"size": {"z": 20}})).await;
@@ -2123,7 +2518,7 @@ mod tests {
         next["shared"] = json!(SHARED.replace("w = 40;", "w = 50;"));
         let out = f.run(PLAN, next).await;
         assert!(out.contains("- lid: 50 x 30 x 3") && out.contains("All parts have source"), "{out}");
-        assert!(f.file().contains("module lid()") && f.file().contains("w = 50;"));
+        assert!(f.read("parts/lid.scad").contains("module lid()") && f.read("params.scad").contains("w = 50;"));
         // 文件被用户整个换掉后，旧计划不能覆盖它。
         f.tools.project.write_file("main.scad", "sphere(9);\n").unwrap();
         f.tools.begin_turn("t3");

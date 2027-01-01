@@ -10,7 +10,7 @@ use crossterm::style::Color;
 use innotitan_core::agent::{Agent, new_id};
 use innotitan_core::history::TurnStatus;
 use innotitan_core::protocol::{AskAnswer, AskQuestion, DeltaKind, Event, Item, ToolCallStatus};
-use innotitan_core::project::Project;
+use innotitan_core::project::{Project, params_file};
 use innotitan_core::runtime::{ManagedThread, Runtime};
 use innotitan_core::sim;
 use innotitan_core::tools::ask_user;
@@ -836,13 +836,17 @@ impl App {
             "target" => self.set_target(argument),
             "params" => self.open_params(argument, true),
             _ if name.eq_ignore_ascii_case("paramsWithoutShot") => self.open_params(argument, false),
-            "render" => self.start_job("渲染中", None),
+            "render" => self.start_job("渲染中", None, None),
             "sim" => self.simulate(),
             "title" => self.set_title(argument),
-            "shot" => match commands::camera(argument) {
-                Ok(shot) => self.start_job("截图中", Some(shot)),
-                Err(message) => self.error(&message),
-            },
+            "shot" => {
+                let (file, view) = commands::shot_file(argument);
+                match (file, commands::camera(view)) {
+                    (Some(file), _) if !self.files.iter().any(|f| f == file) => self.error(&format!("项目里没有 {file}")),
+                    (file, Ok(shot)) => self.start_job("截图中", file.map(str::to_string), Some(shot)),
+                    (_, Err(message)) => self.error(&message),
+                }
+            }
             "export" => match innotitan_core::export::Format::parse(argument) {
                 Some(format) => self.export(format),
                 None => self.error("用法：/export glb，或 3mf、stl、obj"),
@@ -893,8 +897,9 @@ impl App {
         self.spawn_job("仿真中", async move { commands::simulate(&runtime, &root, &target).await });
     }
 
-    fn start_job(&mut self, label: &'static str, shot: Option<(String, innotitan_core::render::Camera)>) {
-        let Some(target) = self.target.clone() else {
+    /// `file` 没给时渲染目标文件。
+    fn start_job(&mut self, label: &'static str, file: Option<String>, shot: Option<(String, innotitan_core::render::Camera)>) {
+        let Some(target) = file.or_else(|| self.target.clone()) else {
             return self.error("项目没有渲染目标，先用 /target 选一个");
         };
         let (runtime, root) = (self.runtime.clone(), self.project_root.clone());
@@ -922,7 +927,11 @@ impl App {
             Ok(source) => source,
             Err(error) => return self.error(&format!("读取 {target} 失败：{error}")),
         };
-        let Some(mut panel) = Panel::new(target.clone(), source, shot) else {
+        // 多文件模型的尺寸在共用参数文件里。
+        let params = params_file(&target, &source);
+        let params = params.and_then(|path| Some((path.clone(), std::fs::read_to_string(self.project_root.join(path)).ok()?)));
+        let files = std::iter::once((target.clone(), source)).chain(params).collect();
+        let Some(mut panel) = Panel::new(target.clone(), files, shot) else {
             return self.note(&format!("{target} 里没有可调的参数。可以让模型把常改的尺寸和选项提到文件开头"));
         };
         if argument.is_empty() {

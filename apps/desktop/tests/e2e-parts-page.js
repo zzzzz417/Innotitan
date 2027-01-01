@@ -83,6 +83,44 @@
   await wait(1500);
   const size = await previewSize();
   check('预览里是装好的总装', /^80\.0 x 40\.0 x (4[3-9]|5\d)/.test(size), `预览的尺寸：${size}`);
+  // 尺寸在 params.scad 里：看装配、看零件时参数面板都有，改了写回那个文件。
+  const sized = async (pattern) => {
+    let now = '';
+    for (let t = 0; t < 15000; t += 300) {
+      now = await previewSize();
+      if (pattern.test(now)) return { ok: true };
+      await wait(300);
+    }
+    return { ok: false, now };
+  };
+  const control = (name) => document.querySelector(`[data-testid="customizer-control-${name}"]`);
+  const view = (path) => document.querySelector(`[data-testid="project-file"][data-path="${path}"]`)?.click();
+  document.querySelector('[data-testid="preview-toggle-parameters"]')?.click();
+  check('看装配时有共用参数和输出模式', (await until(() => control('deep') && control('model_mode'), 5000)));
+  const set = async (name, value) => {
+    const field = control(name)?.querySelector('input');
+    if (!field) return;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, value);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    await wait(100);
+    field.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); // 测试窗口没有焦点，blur() 不发事件。
+  };
+  await set('deep', '4');
+  const taller = await sized(/^80\.0 x 40\.0 x 49\.0$/);
+  check('改了参数，装配跟着变', taller.ok, `预览的尺寸：${taller.now}`);
+  check('只有它算改过', control('deep')?.innerText.includes('Edited') && !control('model_mode')?.innerText.includes('Edited'), control('deep')?.innerText);
+  view('parts/card.scad');
+  const card = await sized(/^70\.0 x 2\.0 x 40\.0$/);
+  check('零件文件单独看得到', card.ok, `预览的尺寸：${card.now}`);
+  check('看零件时也有共用参数', control('deep') && !control('model_mode'));
+  await set('deep', '5');
+  await wait(1000);
+  view('main.scad');
+  const back = await sized(/^80\.0 x 40\.0 x 48\.0$/);
+  check('看零件时改的参数，回到装配也是新的', back.ok, `预览的尺寸：${back.now}`);
+  document.querySelector('[data-testid="preview-toggle-parameters"]')?.click();
+  await wait(500);
+
   await expand();
   // 5 次做零件、2 次装入，每次都有图。
   check('界面上有零件和装配的图', images() >= 7, `只有 ${images()} 张\n${page().slice(-1500)}`);

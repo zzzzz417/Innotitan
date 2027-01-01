@@ -277,6 +277,7 @@ export async function applyDiskChanges(
     if (current) store.updateFileContent(path, text);
     else store.addFile(path, text);
     store.markFileSaved(path, text);
+    store.setCustomizerBase(path, text); // 参数面板的“恢复默认”回到这一版，不是更早的。
     touched.add(keyOf(path));
     edited.push(path);
   }

@@ -118,7 +118,7 @@ const LARGE_VIEWS: [(&str, f64); 2] = [("front right", 40.0), ("back left", 220.
 impl Toolbox {
     /// 当前渲染目标是不是值得审稿的模型。
     pub fn is_detailed_model(&self) -> bool {
-        self.project.render_target().and_then(|t| self.project.read_file(t)).is_some_and(|source| is_complex(&source))
+        self.model_source().is_some_and(|source| is_complex(&source))
     }
 
     /// 审稿用的图：四视图，加两个对角方向的放大局部。直接从网格画，不进项目的截图目录。

@@ -69,8 +69,8 @@ innotitan app-server                               # JSON-RPC 服务，供桌面
 - **命令**：`/model` 换模型，`/new` 新对话，`/resume` 接着以前的会话，
   `/title` 重新起标题（`/title 新标题` 自己改；第一轮时模型会自动起一个，起不出来就用第一句话的开头），`/image` 附参考图（也可以把图片拖进来），
   `/params` 调模型的尺寸、选项和开关（同桌面端的参数面板，`/params width=80` 直接改；
-  编译通过才写进文件，写完截图并打开），`/paramsWithoutShot` 同上但不截图，
-  `/render` 看诊断和尺寸，`/shot [front | 方位角 仰角]` 截图并打开，
+  多文件模型连 `params.scad` 里的一起列；编译通过才写进文件，写完截图并打开），`/paramsWithoutShot` 同上但不截图，
+  `/render` 看诊断和尺寸，`/shot [文件] [front | 方位角 仰角]` 截图并打开（`/shot parts/lid.scad front` 只拍一个零件），
   `/export glb`（或 `3mf`、`stl`、`obj`）导出到项目目录，`/sim` 静力仿真并打开彩图
   （这四个在后台跑，AI 干活时也能用），
   `/target` 换渲染目标，`/help`，`/quit`。
@@ -110,7 +110,10 @@ innotitan app-server                               # JSON-RPC 服务，供桌面
   （螺丝、卡扣、压配、胶粘，或本来就能取下），并用 `insert` 给出装入方向；缺了就退回。例如显卡的金手指插进主板的 PCIe 插槽，挡板用螺丝锁在机箱上。
 - `install_group`：所有部件做好后，按计划的顺序一个一个装进总装。每装一个就和已经装好的比干涉、接触和 `clear`，
   并核对每处接口：插得够不够深、螺丝有没有同时咬住两边、沿装入方向退出来会不会撞。返回当前装配图和每处接口剖开的特写；没装好不能装下一个。同一个部件查三次还不过先放行，收尾验收会再拦。
-- 逐件建模的其他约定：步数和工具次数按零件数和部件数放宽。源码都在渲染目标一个文件里，计划存在项目的 `.innotitan/part-plans.json`，以后的对话接着用。
+- 逐件建模的文件：一个零件一个文件。`params.scad` 放共用参数，`parts/<零件>.scad` 各放一个零件（单独打开就能看到它），
+  `parts/hardware.scad` 是标准件，主文件 `main.scad` 只有内核生成的装配和拆件。入口不叫 `main.scad` 时加上它的名字，如 `stand-params.scad`、`stand-parts/`。
+  位置上已经有别的文件时不会直接盖掉，计划里去掉的零件文件留在原处。以前的单文件模型照原样改，用户要求时才拆开（`split_files`）；单件模型还是一个文件。
+- 逐件建模的其他约定：步数和工具次数按零件数和部件数放宽。计划存在项目的 `.innotitan/part-plans.json`，以后的对话接着用。
 - `set_acceptance`：模型动手前声明外形尺寸、件数、是否落在 Z=0。改过模型的一轮收尾时，内核渲染一遍做验收：
   能编译、封闭、件数对（没声明按 1 件）、落地、尺寸相符，多零件模型看拆件模式是否合格；这一轮写过建模规格的，
   里面没通过的需求也算。没过就退回给模型修，最多两次，还不行就要求它如实告诉用户，客户端会看到一条失败的 `final_check`。
@@ -119,6 +122,7 @@ innotitan app-server                               # JSON-RPC 服务，供桌面
   挑出最多 6 处粗糙的地方。重写过文件的一轮、模型又比较复杂时，内核保证收尾前审过；要改的改完再审，一轮最多三次。逐件做的模型，每个零件也单独拍给它看。
 - `ask_user`：一轮中途向用户提问。`exec` 在终端里直接问（标准输入和标准错误都是终端、
   提示词不是从标准输入读的、没加 `--json` 时）；app-server 见下文。
+- 三个看图工具和 `inspect_geometry` 的 `file_path`：只看一个文件（如 `parts/lid.scad`），不换渲染目标，也不动用户的预览。
 - `inspect_geometry` 的 `model_mode`：多零件模型（`// @studio {"role":"model_mode"}` 下拉）临时切到
   装配或拆件模式渲染检查，不改文件；拆件模式给出 PASS/FAIL（每件着地、封闭、间距至少 5）。
 - 规格驱动建模：`enable_modeling_tools` 入口，调用后下一步才发 8 个工具（`get/set/validate_modeling_spec`、
@@ -216,7 +220,7 @@ printf '%s\n' \
 指定了 `openscadPath` 或 `OPENSCAD_BIN` 却找不到文件时会报错，不会悄悄换成内置引擎。
 
 项目目录没有 `.scad` 文件时会创建带起始代码的 `main.scad`。项目名和渲染目标记在 `<项目>/.innotitan/project.json`，桌面端用的是同一份；对话里可以直接让 AI 改项目名。
-截图存在 `<项目>/.innotitan/screenshots/`，如 `0003-front.png`：AI 自己截的（单张、三视图、剖面）和 `/shot` 截的都在这里，
+截图存在 `<项目>/.innotitan/screenshots/`，如 `0003-front.png`，只拍一个零件的带零件名（`0004-lid-front.png`）：AI 自己截的（单张、三视图、剖面）和 `/shot` 截的都在这里，
 内容一样的不重复存，不进 git，也不会自动清理。
 
 ### 导出
