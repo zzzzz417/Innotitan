@@ -155,7 +155,7 @@ export function ProjectConversationNavigation({
                 aria-labelledby={`${panelId}-title`}
                 aria-describedby={`${panelId}-description`}
                 tabIndex={-1}
-                className="project-context-dialog"
+                className="project-context-dialog glass-dialog"
                 data-testid="project-context-dialog"
               >
                 <header className="project-context-dialog__header">
