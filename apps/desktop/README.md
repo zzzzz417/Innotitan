@@ -79,6 +79,7 @@ pnpm desktop:dist                        # 输出到 apps/desktop/release/
 最右侧的文件列表（“视图 → 显示或隐藏文件列表”）选预览哪个文件，和主文件是两回事：
 
 - 点一个 `.scad` 只换预览，导出、检查、参数跟着它；对话、项目名、侧栏选中的项目不变。只定义了模块的文件提示没有可显示的模型。图片、网格只列名字。每次打开项目从主文件看起。
+- 参数面板把正在看的文件和它 `include` 的 `params.scad`（或 `<名称>-params.scad`）里的参数一起列出来，改了写回各自的文件。
 - 右键“设为主文件”，或者模型调 `set_render_target`：`renderTarget` 换过去，项目 ID 也跟着挪到新的主文件上，对话不断；预览跳到新的主文件。
 - 发消息时把主文件和正在看的文件（不是主文件时）一起告诉内核；模型仍然从主文件做起，改了别的文件预览不跳，列表里标一个点，下一轮开始时清掉。
 - 有好几个 `.scad` 时自动打开，用户开关过就记住。窗口窄于 1180 时盖在预览上面，每次从收着开始。
@@ -94,6 +95,7 @@ pnpm desktop:dist                        # 输出到 apps/desktop/release/
 - `src/renderer`：Web 端覆盖层（`*.web.ts(x)`，来自 CAD 仓库 `apps/web`）和桌面版替换（`*.desktop.ts(x)`）。替换规则在 `vite.config.ts`。
   - `desktop/workspace.ts`：项目文件和磁盘双向同步。所有项目的文件在界面的一棵树上，路径是 `<项目键>/<相对路径>`；`desktop/projectPaths.ts` 管入口，`desktop/projectNames.ts` 管名字。要按项目算的地方（对话、侧栏）用 `mainOf` 从正在看的文件找到主文件。
   - `desktop/ProjectFilesPanel.tsx`、`filesPanel.ts`：右侧文件列表和它的状态。
+  - `desktop/paramsFile.ts`：参数面板用的源码，把正在看的文件和共用参数文件接成一份，改完再拆开写回。
   - `projectEntries`、`newScadEntryPath`、`projectDeletion`、`emptyProjectCleanup` 的 `.desktop` 版：一个目录一个项目的列表、新建和删除。
   - `desktop/agentStream.ts`：把内核一轮的通知翻成 `useAiAgent` 读的 AI SDK 流。
   - `desktop/renderHost.ts`：内核的 `render/run`、`render/snapshot` 用渲染引擎和离屏 three.js 做。引擎接口在 `renderEngine.ts`，现在的实现是 `openscadEngine.ts`（Web 端的 OpenSCAD worker）。
