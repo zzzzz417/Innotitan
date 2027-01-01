@@ -97,6 +97,9 @@ export function useAiAgent(options: UseAiAgentOptions = {}): UseAiAgentReturn {
   const latestSnapshotRef = useRef<Record<string, Snapshot>>({});
   const restoredAttachmentsRef = useRef<Record<string, AttachmentStore>>({});
   const undoRestoredAttachmentsRef = useRef<Record<string, AttachmentStore | undefined>>({});
+  const [undoProjectConversationById, setUndoProjectConversationById] = useState<
+    Record<string, { scopeKey: string; conversationId: string }>
+  >({});
   const [restoredAttachmentsBySession, setRestoredAttachmentsBySession] = useState<
     Record<string, AttachmentStore>
   >({});
@@ -341,22 +344,72 @@ export function useAiAgent(options: UseAiAgentOptions = {}): UseAiAgentReturn {
   );
 
   const handleNewConversation = useCallback(() => {
-    undoRestoredAttachmentsRef.current[sessionId] =
-      restoredAttachmentsRef.current[sessionId] ?? restoredAttachmentsBySession[sessionId];
-    agent.newConversation();
-    if (!conversationScopeKey) return;
-    delete suppressSaveConversationIdsRef.current[sessionId];
-    delete restoredAttachmentsRef.current[sessionId];
-    setRestoredAttachmentsBySession((prev) => {
-      if (!prev[sessionId]) return prev;
-      const next = { ...prev };
-      delete next[sessionId];
-      return next;
-    });
-    createProjectConversation(conversationScopeKey, activeFileId);
-  }, [activeFileId, agent, conversationScopeKey, restoredAttachmentsBySession, sessionId]);
+    if (!conversationScopeKey) {
+      undoRestoredAttachmentsRef.current[sessionId] =
+        restoredAttachmentsRef.current[sessionId] ?? restoredAttachmentsBySession[sessionId];
+      agent.newConversation();
+      delete loadedConversationIdsRef.current[sessionId];
+      delete suppressSaveConversationIdsRef.current[sessionId];
+      delete restoredAttachmentsRef.current[sessionId];
+      setRestoredAttachmentsBySession((prev) => {
+        if (!prev[sessionId]) return prev;
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+      return;
+    }
+
+    const hadUndoableContent =
+      agent.messages.length > 0 ||
+      Boolean(agent.draft.text.trim()) ||
+      Object.keys(displayAttachments).length > 0;
+    const previousConversationId = activeConversationId;
+    const nextConversationId = createProjectConversation(conversationScopeKey, activeFileId);
+    if (hadUndoableContent && previousConversationId && nextConversationId !== previousConversationId) {
+      setUndoProjectConversationById((prev) => ({
+        ...prev,
+        [nextConversationId]: {
+          scopeKey: conversationScopeKey,
+          conversationId: previousConversationId,
+        },
+      }));
+    }
+  }, [
+    activeConversationId,
+    activeFileId,
+    agent,
+    conversationScopeKey,
+    displayAttachments,
+    restoredAttachmentsBySession,
+    sessionId,
+  ]);
+
+  const activeUndoProjectConversation = activeConversationId
+    ? undoProjectConversationById[activeConversationId]
+    : undefined;
+  const hasNewConversationInput =
+    agent.messages.length > 0 ||
+    Boolean(agent.draft.text.trim()) ||
+    Object.keys(displayAttachments).length > 0 ||
+    agent.isProcessingAttachments ||
+    agent.isStreaming;
+  const canUndoProjectConversation = Boolean(activeUndoProjectConversation && !hasNewConversationInput);
 
   const handleUndoNewConversation = useCallback(() => {
+    if (activeConversationId && activeUndoProjectConversation && !hasNewConversationInput) {
+      setUndoProjectConversationById((prev) => {
+        if (!(activeConversationId in prev)) return prev;
+        const next = { ...prev };
+        delete next[activeConversationId];
+        return next;
+      });
+      setActiveProjectConversationId(
+        activeUndoProjectConversation.scopeKey,
+        activeUndoProjectConversation.conversationId
+      );
+      return true;
+    }
     if (!agent.undoNewConversation()) return false;
     const restoredAttachments = undoRestoredAttachmentsRef.current[sessionId];
     delete undoRestoredAttachmentsRef.current[sessionId];
@@ -365,7 +418,23 @@ export function useAiAgent(options: UseAiAgentOptions = {}): UseAiAgentReturn {
       setRestoredAttachmentsBySession((prev) => ({ ...prev, [sessionId]: restoredAttachments }));
     }
     return true;
-  }, [agent, sessionId]);
+  }, [
+    activeConversationId,
+    activeUndoProjectConversation,
+    agent,
+    hasNewConversationInput,
+    sessionId,
+  ]);
+
+  useEffect(() => {
+    if (!activeConversationId || !activeUndoProjectConversation || !hasNewConversationInput) return;
+    setUndoProjectConversationById((prev) => {
+      if (!(activeConversationId in prev)) return prev;
+      const next = { ...prev };
+      delete next[activeConversationId];
+      return next;
+    });
+  }, [activeConversationId, activeUndoProjectConversation, hasNewConversationInput]);
 
   useEffect(() => {
     if (!agent.canUndoNewConversation) delete undoRestoredAttachmentsRef.current[sessionId];
@@ -386,6 +455,7 @@ export function useAiAgent(options: UseAiAgentOptions = {}): UseAiAgentReturn {
     ...agent,
     messages: messagesWithoutTokenUsage,
     attachments: displayAttachments,
+    canUndoNewConversation: canUndoProjectConversation || agent.canUndoNewConversation,
     newConversation: handleNewConversation,
     undoNewConversation: handleUndoNewConversation,
     loadConversation: handleLoadConversation,
