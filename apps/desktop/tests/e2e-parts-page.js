@@ -94,7 +94,14 @@
     return { ok: false, now };
   };
   const control = (name) => document.querySelector(`[data-testid="customizer-control-${name}"]`);
-  const view = (path) => document.querySelector(`[data-testid="project-file"][data-path="${path}"]`)?.click();
+  /** 在文件列表里点一个文件。窗口窄时列表默认收着，先打开；点不到要说出来，不然只会看到预览没变。 */
+  const view = async (path) => {
+    const row = () => document.querySelector(`[data-testid="project-file"][data-path="${path}"][aria-disabled="false"]`);
+    if (!document.querySelector('[data-testid="project-files"]')) document.querySelector('[data-testid="toggle-project-files"]')?.click();
+    const found = await until(row, 5000);
+    check(`文件列表里有 ${path}`, found);
+    found?.click();
+  };
   document.querySelector('[data-testid="preview-toggle-parameters"]')?.click();
   check('看装配时有共用参数和输出模式', (await until(() => control('deep') && control('model_mode'), 5000)));
   const set = async (name, value) => {
@@ -109,13 +116,13 @@
   const taller = await sized(/^80\.0 x 40\.0 x 49\.0$/);
   check('改了参数，装配跟着变', taller.ok, `预览的尺寸：${taller.now}`);
   check('只有它算改过', control('deep')?.innerText.includes('Edited') && !control('model_mode')?.innerText.includes('Edited'), control('deep')?.innerText);
-  view('parts/gpu/card.scad');
+  await view('parts/gpu/card.scad');
   const card = await sized(/^70\.0 x 2\.0 x 40\.0$/);
   check('零件文件单独看得到', card.ok, `预览的尺寸：${card.now}`);
   check('看零件时也有共用参数', control('deep') && !control('model_mode'));
   await set('deep', '5');
   await wait(1000);
-  view('main.scad');
+  await view('main.scad');
   const back = await sized(/^80\.0 x 40\.0 x 48\.0$/);
   check('看零件时改的参数，回到装配也是新的', back.ok, `预览的尺寸：${back.now}`);
   document.querySelector('[data-testid="preview-toggle-parameters"]')?.click();
