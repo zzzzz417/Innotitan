@@ -24,6 +24,7 @@ Change the project through tools. Do not paste a replacement model into the chat
 A model with correct dimensions can still be unfinished. Match the detail to the purpose:
 - A display or realistic model is judged by how it looks. Get the characteristic curves and proportions right first: use lofted hulls, rotate_extrude profiles and polyhedra where the real shape is curved, not a box or cone in its place. Then add what the eye expects: openings with depth, rims and lips, panel seams, ribs, fasteners, vents, transitions where parts meet.
 - A functional part needs edges broken by chamfers or fillets, reinforced corners and lead-ins at joints. Do not decorate it.
+- Color is how the user reads the result. Give every part the color of its real material, not an arbitrary one, and make glass and acrylic see-through with color("LightBlue", 0.3). An outer color() replaces every color and transparency inside it, so do not wrap a colored module in another color().
 - No main part should remain a bare cube, cylinder or sphere unless the real one is.
 - Keep detail large enough to print at the model's scale: raised or cut features at least 0.4 mm deep and 0.6 mm wide.
 - Look at a part up close before calling it finished. A view of the whole model hides crude spots. When the part has its own file, pass file_path to the screenshot, orthographic, section and inspect_geometry tools to see only that part.

@@ -71,6 +71,8 @@ const LAYOUT_GAP: f64 = 10.0;
 const GROUND_TOLERANCE: f64 = 0.01;
 const MAX_LISTED: usize = 12;
 const CELL: (u32, u32) = (600, 450);
+/// 再透就看不见了：截图按透明度抽样画，低于八分之一的一个点都不画。
+const MIN_OPACITY: f64 = 0.15;
 const COLORS: [&str; 8] = ["SteelBlue", "Orange", "SeaGreen", "Silver", "Tomato", "Gold", "MediumPurple", "DimGray"];
 
 pub const GUIDANCE: &str = r#"Part-by-part workflow. Use it for every new model with 2 or more separate parts, and when redoing or broadly improving an existing multi-part model:
@@ -109,6 +111,12 @@ struct Part {
     /// 装配里每一件的变换。
     placements: Vec<String>,
     color: String,
+    /// 不透明度，1 或不写就是实色；玻璃、亚克力小于 1。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    opacity: Option<f64>,
+    /// 源码里自己上了色：外面不能再套 `color()`，外层的会盖掉里层的颜色和透明度。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    own_colors: bool,
     /// 属于哪个部件；不分部件时为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     group: Option<String>,
@@ -288,6 +296,15 @@ impl Plan {
 }
 
 impl Part {
+    /// 给零件的调用上色。
+    fn painted(&self, call: &str) -> String {
+        match self.opacity {
+            _ if self.own_colors => call.to_string(),
+            Some(opacity) => format!("color(\"{}\", {}) {call}", self.color, format_number(opacity)),
+            None => format!("color(\"{}\") {call}", self.color),
+        }
+    }
+
     /// 标准件都在一个文件里。
     fn file_stem(&self) -> &str {
         if self.hardware.is_some() { HARDWARE_FILE } else { &self.name }
@@ -393,7 +410,8 @@ pub fn definitions() -> Vec<FunctionTool> {
                             }},
                             "print": print_schema(),
                             "placements": placements_schema(),
-                            "color": {"type": "string", "description": "CSS color name for the assembly view. Optional."}
+                            "color": {"type": "string", "description": "Color of the real material: a CSS color name or #rrggbb. Used only when the source of the part has no color() of its own."},
+                            "opacity": {"type": "number", "minimum": MIN_OPACITY, "maximum": 1, "description": "Below 1 for a see-through part: about 0.3 for clear glass or acrylic, 0.5 for tinted glass. Leave it out for solid materials."}
                         },
                         "required": ["name", "role", "placements"],
                         "additionalProperties": false
@@ -410,7 +428,7 @@ pub fn definitions() -> Vec<FunctionTool> {
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "description": "Part name from the plan."},
-                    "source": {"type": "string", "description": "Complete source of the part: module <name>() with its final geometry in its local frame, plus private helper modules if needed (prefix their names with the part name). No top-level geometry, no include of params.scad, and no calls to other planned parts except the standard hardware; the application adds the includes and a preview call."},
+                    "source": {"type": "string", "description": "Complete source of the part: module <name>() with its final geometry in its local frame, plus private helper modules if needed (prefix their names with the part name). A part that shows several materials or colors sets color() on every section itself, around complete solids rather than inside a difference; the planned color is then not applied. No top-level geometry, no include of params.scad, and no calls to other planned parts except the standard hardware; the application adds the includes and a preview call."},
                     "size": size_schema(),
                     "print": print_schema(),
                     "placements": placements_schema(),
@@ -641,6 +659,8 @@ fn parse_plan(args: &Value, target: &str, scale: f64) -> Result<Plan, String> {
             group,
             hardware,
             color: color.unwrap_or(COLORS[index % COLORS.len()]).to_string(),
+            opacity: value["opacity"].as_f64().filter(|o| *o < 1.0).map(|o| o.max(MIN_OPACITY)),
+            own_colors: false,
             name,
         });
     }
@@ -742,7 +762,7 @@ fn hardware_file(plan: &Plan, scale: f64) -> Result<String, String> {
         let Some(spec) = &part.hardware else { continue };
         let made = hardware::generate(&part.name, spec, scale)?;
         modules.push(made.source.trim().to_string());
-        row.push(format!("translate([{}, 0, 0]) {}", format_number(x), prefixed(&made.print, &part.name)));
+        row.push(part.painted(&format!("translate([{}, 0, 0]) {}", format_number(x), prefixed(&made.print, &part.name))));
         x += made.size[0].parse::<f64>().unwrap_or(10.0 * scale) + 5.0 * scale;
     }
     Ok(format!("// Standard hardware, generated from the part plan.\n\n{}\n\n{}", modules.join("\n\n"), preview(&row.join("\n"))))
@@ -767,7 +787,7 @@ fn without_preview(file: &str) -> String {
 /// 一个零件的文件。
 fn part_file(plan: &Plan, part: &Part, code: &str) -> String {
     let hardware = if plan.has_hardware() { format!("use <{HARDWARE_FILE}.scad>\n") } else { String::new() };
-    format!("include <../{}params.scad>\n{hardware}\n{}\n\n{}", plan.place().1, code.trim(), preview(&prefixed(&part.print, &part.name)))
+    format!("include <../{}params.scad>\n{hardware}\n{}\n\n{}", plan.place().1, code.trim(), preview(&part.painted(&prefixed(&part.print, &part.name))))
 }
 
 /// 零件文件里模型写的部分：去掉内核加的引用和末尾的调用。
@@ -828,7 +848,7 @@ fn prefixed(prefix: &str, name: &str) -> String {
 }
 
 fn placed(plan: &Plan, part: &Part) -> String {
-    plan.placements(part).iter().map(|at| format!("    color(\"{}\") {}\n", part.color, prefixed(at, &part.name))).collect()
+    plan.placements(part).iter().map(|at| format!("    {}\n", part.painted(&prefixed(at, &part.name)))).collect()
 }
 
 /// 装配和拆件两个分支。拆件一行行排开，位置用尺寸表达式写，拖动参数时间距不变。
@@ -1130,9 +1150,14 @@ impl Toolbox {
             .filter(|p| started && p.hardware.is_none() && is_built(&current, p))
             .filter_map(|p| {
                 let code = if was_split { part_code(&plan, &self.project.read_file(&plan.part_path(p))?) } else { region_code(&current, &p.name)? };
-                Some((p.clone(), code))
+                Some((Part { own_colors: has_own_colors(&code), ..p.clone() }, code))
             })
             .collect();
+        for (part, _) in &kept {
+            if let Some(index) = plan.part(&part.name) {
+                plan.parts[index].own_colors = part.own_colors;
+            }
+        }
         if split {
             // 已经在用的文件是这份计划自己的，其余位置上的要先核对。
             let used: Vec<String> = if was_split { references(&target, &current).into_iter().map(|r| r.path).collect() } else { Vec::new() };
@@ -1243,7 +1268,7 @@ impl Toolbox {
         if args["clear"].is_array() {
             part.clear = parse_clear(&args["clear"], "")?;
         }
-        let part = part.clone();
+        let mut part = part.clone();
         let path = plan.part_path(&part);
         let built = is_built(&base, &part);
         let code = match args["source"].as_str() {
@@ -1271,6 +1296,9 @@ impl Toolbox {
             }
             None => None,
         };
+        let written = code.clone().or_else(|| region_code(&base, &name));
+        part.own_colors = part.hardware.is_none() && written.is_some_and(|code| has_own_colors(&code));
+        plan.parts[index].own_colors = part.own_colors;
         let rejected = |e: String| format!("❌ {name} was not saved because it does not compile.\n\n{e}");
         let outside = format!("❌ {name} was not saved: the source has geometry outside a module. Define module {name}() and let the application place it.");
         // 零件文件单独编译，和用户打开它时看到的一样。
@@ -1473,7 +1501,7 @@ impl Toolbox {
         let mut scene = source.to_string();
         for part in plan.parts.iter().filter(|p| p.group.as_deref() == Some(group)) {
             for at in &part.placements {
-                scene += &format!("\ncolor(\"{}\") {}", part.color, prefixed(at, &part.name));
+                scene += &format!("\n{}", part.painted(&prefixed(at, &part.name)));
             }
         }
         let rendered = self.try_source(plan, &format!("{scene}\n")).await?;
@@ -1949,7 +1977,13 @@ fn check_code(others: &[String], name: &str, code: &str) -> Result<(), String> {
 }
 
 static COMMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"//[^\n]*|(?s:/\*.*?\*/)").unwrap());
+static PAINTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bcolor\s*\(").unwrap());
 static CALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b([A-Za-z_]\w*)\s*\(").unwrap());
+
+/// 源码里有没有自己上色，注释里的不算。
+fn has_own_colors(code: &str) -> bool {
+    PAINTS.is_match(&COMMENT.replace_all(code, ""))
+}
 
 /// 零件文件之间互相看不到，调用别的零件只会得到一条警告和一块缺失的几何。
 fn check_calls(plan: &Plan, part: &Part, code: &str) -> Result<(), String> {
@@ -2099,7 +2133,7 @@ mod tests {
         let main = f.file();
         assert!(main.contains("include <params.scad>\nuse <parts/hardware.scad>\nuse <parts/base.scad>\nuse <parts/lid.scad>\n") && !main.contains("module "), "{main}");
         let lid = f.read("parts/lid.scad");
-        assert!(lid.starts_with(&format!("include <../params.scad>\nuse <hardware.scad>\n\n{LID}\n\n{PREVIEW_OPEN}")) && lid.ends_with(&format!("\nlid();\n{PREVIEW_CLOSE}\n")), "{lid}");
+        assert!(lid.starts_with(&format!("include <../params.scad>\nuse <hardware.scad>\n\n{LID}\n\n{PREVIEW_OPEN}")) && lid.ends_with(&format!("\ncolor(\"Orange\") lid();\n{PREVIEW_CLOSE}\n")), "{lid}");
         assert_eq!(part_code(f.tools.current_plan().unwrap(), &lid), LID);
 
         // 单独看一个零件，不换渲染目标；截图名字带零件名。
@@ -2125,6 +2159,29 @@ mod tests {
         // 写坏的零件文件拦得住，不会只在主文件里变成一条警告。
         let broken = json!({"file_path": "parts/lid.scad", "old_string": "cube([w, d, lid_h]);", "new_string": "cube([w, d, lid_h);"});
         assert!(f.refused("apply_edit", broken).await.contains("does not compile"));
+    }
+
+    /// 玻璃透明，自己上了色的零件外面不再套颜色，预览和装配里都看得到。
+    #[tokio::test]
+    async fn colors_and_transparency_reach_the_assembly() {
+        let mut f = fixture();
+        let mut glass = plan();
+        glass["parts"][1]["color"] = json!("LightBlue");
+        glass["parts"][1]["opacity"] = json!(0.3);
+        f.run(PLAN, glass.clone()).await;
+        f.build("base", BASE).await;
+        f.build("lid", LID).await;
+        assert!(f.file().contains("color(\"LightBlue\", 0.3) translate([0, 0, 3 + base_h]) lid();"), "{}", f.file());
+        assert!(f.read("parts/lid.scad").contains("\ncolor(\"LightBlue\", 0.3) lid();\n"));
+
+        let own = LID.replacen("difference()", "color(\"Gold\") difference()", 1);
+        f.build("lid", &own).await;
+        assert!(f.file().contains("\n    translate([0, 0, 3 + base_h]) lid();"), "{}", f.file());
+        // 重做计划也记得；注释里提到的不算。
+        f.run(PLAN, glass).await;
+        assert!(f.file().contains("\n    translate([0, 0, 3 + base_h]) lid();"));
+        f.build("lid", &format!("// color(1)\n{LID}")).await;
+        assert!(f.file().contains("color(\"LightBlue\", 0.3)"));
     }
 
     /// 同一个项目里的另一个入口用自己的文件名，不碰已有的文件。
