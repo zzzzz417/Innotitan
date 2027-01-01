@@ -25,15 +25,11 @@
     boot = document.body.innerText.replace(/\s+/g, ' ');
   }
 
-  // 第一次在首页，点进工作区；重开时直接回到上次的工作区。
-  if (!(await until(() => button('进入工作区') || button('发送'), 20000))) {
+  // 第一次启动也直接进工作区，只多一个新手引导的提示。
+  if (!(await until(() => button('发送'), 20000))) {
     return `没有工作区：${document.body.innerText.slice(0, 300)}`;
   }
-  if (button('进入工作区')) {
-    button('暂不需要')?.click();
-    await wait(300);
-    button('进入工作区').click();
-  }
+  if (!reopen) (await until(() => button('暂不需要'), 3000))?.click();
 
   // 工作区的输入框：和“发送”按钮在同一块里的那个。
   const composer = await until(() => {

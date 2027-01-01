@@ -28,6 +28,7 @@ export const MAIN_COMMANDS = [
 /** 交给界面做的命令。 */
 export const PAGE_COMMANDS = [
   'newProject',
+  'newFromTemplate',
   'openFolder',
   'importProject',
   'save',
@@ -39,7 +40,6 @@ export const PAGE_COMMANDS = [
   'redo',
   'find',
   'replace',
-  'home',
   'toggleProjects',
   'toggleChat',
   'toggleFiles',
@@ -83,6 +83,7 @@ export function menuGroups(os: DesktopOs, locale: MenuLocale): MenuGroup[] {
       label: t('文件', 'File'),
       entries: [
         { id: 'newProject', label: t('新建项目', 'New Project'), keys: 'Mod+N' },
+        { id: 'newFromTemplate', label: t('从模板新建…', 'New from Template…') },
         { id: 'openFolder', label: t('打开文件夹…', 'Open Folder…'), keys: 'Mod+O' },
         { id: 'importProject', label: t('导入项目包（.zip）…', 'Import Project (.zip)…') },
         'separator',
@@ -123,7 +124,6 @@ export function menuGroups(os: DesktopOs, locale: MenuLocale): MenuGroup[] {
       id: 'view',
       label: t('视图', 'View'),
       entries: [
-        { id: 'home', label: t('回到首页', 'Home') },
         { id: 'toggleProjects', label: t('显示或隐藏项目列表', 'Toggle Projects'), keys: 'Mod+B' },
         { id: 'toggleChat', label: t('显示或隐藏对话', 'Toggle Chat'), keys: 'Mod+J' },
         { id: 'toggleFiles', label: t('显示或隐藏文件列表', 'Toggle Files'), keys: 'Mod+Alt+B' },

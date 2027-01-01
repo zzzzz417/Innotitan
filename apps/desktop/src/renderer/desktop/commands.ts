@@ -1,11 +1,11 @@
 // 菜单命令：系统菜单、快捷键和页面里的菜单都走这里。
 
 import { eventBus } from '@ui/platform';
-import { getWorkspaceState, workspaceStore } from '@ui/stores/workspaceStore';
 import { isMainCommand, type Command, type PageCommand } from '../../shared/menu';
 import { toast } from 'sonner';
 import { toggleFilesPanel } from './filesPanel';
 import { desktopBridge } from './kernel';
+import { openTemplateDialog } from './TemplateDialog';
 import { openFolder } from './workspace';
 
 /** 要用 App 里状态的命令，工作区打开时由菜单组件登记。 */
@@ -48,20 +48,9 @@ async function history(step: 'undo' | 'redo'): Promise<void> {
 /** 打开着对话框时，不在它后面动工作区。 */
 const dialogOpen = () => document.querySelector('[role="dialog"][aria-modal="true"]') !== null;
 
-/**
- * App 启动时在挂载过程中就关掉了启动页，React 给这个订阅记的旧值停在“开着”，之后只改 `showWelcome`
- * 会被当成没变化而不重画。同时换一份标签页数组，App 就会重画。
- */
-function showHome(): void {
-  workspaceStore.setState((state) => ({ ...state, showWelcome: true, tabs: [...state.tabs] }));
-}
-
 const page: Record<PageCommand, () => void> = {
-  newProject: () => {
-    getWorkspaceState().hideWelcomeScreen();
-    // 首页关掉、工作区画出来之后才有项目栏。
-    setTimeout(() => press('button[title="新建项目"]'), 50);
-  },
+  newProject: () => press('button[title="新建项目"]'),
+  newFromTemplate: openTemplateDialog,
   openFolder: () =>
     void openFolder().catch((error: unknown) => toast.error(error instanceof Error ? error.message : String(error))),
   importProject: () => eventBus.emit('menu:file:open_project'),
@@ -69,17 +58,14 @@ const page: Record<PageCommand, () => void> = {
   saveAs: () => eventBus.emit('menu:file:save_as'),
   saveProject: () => eventBus.emit('menu:file:save_project'),
   export: () => actions.export?.(),
-  settings: () => (actions.settings ? actions.settings() : press(testId('welcome-settings-button'))),
+  settings: () => actions.settings?.(),
   undo: () => void history('undo'),
   redo: () => void history('redo'),
   find: () => eventBus.emit('menu:edit:find'),
   replace: () => eventBus.emit('menu:edit:replace'),
-  home: showHome,
   toggleProjects: () => press(testId('workspace-toggle-projects')),
   toggleChat: () => press(testId('workspace-toggle-chat')),
-  toggleFiles: () => {
-    if (!getWorkspaceState().showWelcome) toggleFilesPanel();
-  },
+  toggleFiles: toggleFilesPanel,
   focusPrompt: () =>
     void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, cancelable: true })),
   render: () => eventBus.emit('render-requested', {}),
@@ -103,18 +89,6 @@ export function installCommands(): void {
       if ((event.metaKey || event.ctrlKey) && ['w', 't'].includes(event.key.toLowerCase())) {
         event.stopImmediatePropagation();
       }
-    },
-    { capture: true }
-  );
-
-  // Web 端的“回到首页”跳到官网，桌面端就是启动页。
-  document.addEventListener(
-    'click',
-    (event) => {
-      if (!(event.target as Element).closest?.('a[href="/home/"]')) return;
-      event.preventDefault();
-      event.stopPropagation();
-      runCommand('home');
     },
     { capture: true }
   );

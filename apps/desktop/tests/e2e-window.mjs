@@ -85,15 +85,10 @@ assert.ok(flat.seen > 200 && flat.seen < 300, `画面里能看到 ${flat.seen} m
 await first.page.run(toggle);
 await settled('PerspectiveCamera');
 
-// 首页是启动页，不是空白页；从那里回到原来的项目。
-await first.page.run(`document.querySelector('a[href="/home/"]').click()`);
-await first.expect('首页', `return !!document.querySelector('[data-testid="welcome-screen"]')`);
 await first.menu('settings');
-await first.expect('首页上打开设置', `return !!document.querySelector('[data-testid="settings-nav-feedback"]')`);
+await first.expect('打开设置', `return !!document.querySelector('[data-testid="settings-nav-feedback"]')`);
 await first.page.run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
 await first.expect('设置关掉', `return !document.querySelector('[data-testid="settings-nav-feedback"]')`);
-await first.page.run(`document.querySelector('[data-testid="welcome-enter-workspace"]').click()`);
-await first.expect('回到工作区', `return !!document.querySelector('[data-testid="workspace-toggle-chat"]')`);
 assert.match(await first.inMain('return win.getTitle()'), /^main — /);
 
 await first.menu('save');
@@ -159,6 +154,18 @@ await key('ArrowRight');
 await second.expect('→ 换到“编辑”', opened('编辑'));
 await key('Escape');
 await second.expect('Esc 关掉菜单', `return !document.querySelector('[role="menu"]')`);
+
+// 没有首页；工程模板在“文件”菜单里，选一个就是新项目。
+assert.equal(await second.page.run(`return document.querySelectorAll('a[href="/home/"]').length`), 0, '还有回到首页的入口');
+await second.page.run(`document.querySelectorAll('.web-menubar__trigger')[0].click()`);
+await second.expect('“文件”菜单', opened('文件'));
+await second.page.run(`[...document.querySelectorAll('[role="menu"] button')].find((x) => x.innerText.includes('从模板新建')).click()`);
+await second.expect('模板对话框', `return document.querySelectorAll('[data-testid="template-dialog"] button').length > 1`);
+await second.page.run(`[...document.querySelectorAll('[data-testid="template-dialog"] button')].find((x) => x.innerText.includes('双孔 L 支架')).click()`);
+await second.expect('对话框关掉', `return !document.querySelector('[data-testid="template-dialog"]')`);
+await second.until('模板建成项目', async () => scadFiles().length === 3 && (await second.inMain('return win.getTitle()')).startsWith('双孔 L 支架'), 15);
+assert.ok(scadFiles().every((name) => inProject.test(name)), `模板不在自己的目录里：${scadFiles()}`);
+await second.expect('模板渲染完', `return document.body.innerText.includes('已完成')`);
 await second.quit();
 
 server.close();

@@ -39,6 +39,7 @@ import { loadConversationRecords } from './aiConversationService.desktop';
 import { flushBeforeClose, installDiskWatcher, loadWorkspaceSnapshot, startWorkspaceSync } from './desktop/workspace';
 import { ProjectSync } from './desktop/ProjectSync';
 import { UpdateNotice } from './desktop/UpdateNotice';
+import { TemplateDialog } from './desktop/TemplateDialog';
 import { DesktopWindowTitle } from './desktop/DesktopWindowTitle';
 import { installCommands } from './desktop/commands';
 import { installWindowChrome } from './desktop/windowChrome';
@@ -116,6 +117,7 @@ if (window.__UNSUPPORTED_BROWSER) {
           <DesktopWindowTitle />
           <ProjectSync />
           <UpdateNotice />
+          <TemplateDialog />
           <AnalyticsRuntimeProvider>
             <ErrorBoundary>
               <MobileWebBackNavigationBoundary>
