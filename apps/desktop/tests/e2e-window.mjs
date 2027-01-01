@@ -132,10 +132,17 @@ assert.ok(Math.abs(reopened.zoom - zoom) < 0.001, `缩放没有恢复：${reopen
 // 比屏幕大的收进屏幕。
 assert.deepEqual([reopened.bounds.width, reopened.bounds.height], [Math.min(saved.bounds.width, area.width), Math.min(saved.bounds.height, area.height)]);
 const bar = await second.page.run(`
-  const right = [...document.querySelectorAll('.glass-header button, .glass-header a')].map((x) => x.getBoundingClientRect().right);
-  return { menus: [...document.querySelectorAll('.web-menubar__trigger')].map((x) => x.innerText), room: (innerWidth - Math.max(...right)) * ${zoom} }`);
+  const controls = document.querySelector('[data-testid="window-controls"]');
+  const actionsRight = document.querySelector('.workspace-header-actions').getBoundingClientRect().right;
+  return {
+    menus: [...document.querySelectorAll('.web-menubar__trigger')].map((x) => x.innerText),
+    controlsCount: controls?.querySelectorAll('button').length ?? 0,
+    controlsLeft: controls?.getBoundingClientRect().left ?? 0,
+    actionsRight,
+  }`);
 assert.deepEqual(bar.menus, ['文件', '编辑', '视图', '模型', '帮助']);
-assert.ok(bar.room >= 100, `没有给窗口按钮留位置：${bar.room}`);
+assert.equal(bar.controlsCount, 3, 'Windows 排版下应有三个窗口控制按钮');
+assert.ok(bar.controlsLeft >= bar.actionsRight, `窗口按钮不能和工具区重叠：${JSON.stringify(bar)}`);
 
 const before = await second.page.run(`return ${expanded('workspace-toggle-chat')}`);
 await second.page.run(`document.querySelectorAll('.web-menubar__trigger')[2].click()`);

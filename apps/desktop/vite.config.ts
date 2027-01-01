@@ -31,6 +31,7 @@ const replacements = {
   projectEntries: 'src/renderer/projectEntries.desktop.ts',
   saveToCloudButton: 'src/renderer/SaveToCloudButton.desktop.tsx',
   webMenuBar: 'src/renderer/WebMenuBar.desktop.tsx',
+  windowControls: 'src/renderer/WindowControls.desktop.tsx',
   workspaceSidebar: 'src/renderer/WorkspaceSidebar.web.tsx',
   useAiAgent: 'src/renderer/useAiAgent.desktop.ts',
   useAutoSave: 'src/renderer/useAutoSave.desktop.ts',
@@ -97,6 +98,7 @@ function uiOverrides(): Plugin {
     ['modelSelector', [], ['./ModelSelector']],
     // 菜单和系统菜单用同一份定义。
     ['webMenuBar', [], ['./components/WebMenuBar']],
+    ['windowControls', [], ['./components/WindowControls']],
     ['useAiAgent', [], ['./hooks/useAiAgent']],
     ['useAutoSave', [], ['./hooks/useAutoSave']],
   ];

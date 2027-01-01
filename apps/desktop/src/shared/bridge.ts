@@ -148,7 +148,8 @@ export interface ConversationImage {
 
 export interface WindowInfo {
   fullscreen: boolean;
-  /** 界面缩放（1 = 100%）；系统的窗口按钮不跟着缩放，页面留位置时要除掉它。 */
+  maximized: boolean;
+  /** 界面缩放（1 = 100%）；macOS 红绿灯不跟着缩放，页面留位置时要除掉它。 */
   zoom: number;
 }
 
@@ -158,8 +159,6 @@ export interface WindowChrome {
   titleBar: string;
   symbol: string;
   dark: boolean;
-  /** 仅临时覆盖标题栏按钮区域颜色（如弹窗遮罩），不持久化也不改窗口底色。 */
-  transient?: boolean;
 }
 
 export interface WindowBridge {
@@ -168,6 +167,9 @@ export interface WindowBridge {
   setChrome(chrome: WindowChrome): void;
   setTitle(title: string): void;
   setLocale(locale: MenuLocale): void;
+  minimize(): void;
+  toggleMaximize(): void;
+  close(): void;
   /** 页面里的菜单选了主进程做的命令。 */
   run(command: Command): void;
   /** 系统菜单或快捷键选了页面做的命令。 */
@@ -236,6 +238,9 @@ export const IPC = {
   windowChrome: 'window:chrome',
   windowTitle: 'window:title',
   windowLocale: 'window:locale',
+  windowMinimize: 'window:minimize',
+  windowToggleMaximize: 'window:toggleMaximize',
+  windowClose: 'window:close',
   windowRun: 'window:run',
   windowCommand: 'window:command',
   windowCanFlush: 'window:canFlush',

@@ -30,6 +30,7 @@ import { MobileWebWorkspace } from './components/MobileWebWorkspace';
 import { NewUserGuide } from './components/NewUserGuide';
 import { getAuthSession, useIsLoggedIn } from './stores/authStore';
 import { WebMenuBar } from './components/WebMenuBar';
+import { WindowControls } from './components/WindowControls';
 import { WorkspaceSidebar } from './components/WorkspaceSidebar';
 import { WorkspacePanelControls } from './components/WorkspacePanelControls';
 import { restoreWebChatVisibility } from './stores/workspacePanelVisibility';
@@ -2813,6 +2814,7 @@ function EditorApp() {
                     <LoginButton />
                   )}
                 </div>
+                <WindowControls />
               </>
             )}
           </header>
