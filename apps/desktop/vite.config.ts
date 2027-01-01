@@ -281,6 +281,11 @@ import { useCustomizerSource } from ${desktopModule('paramsFile.ts')};`],
   '/components/ThreeViewer.tsx': [
     ["import { TbAlertTriangle, TbCube,", "import { TbAlertTriangle, TbCube, TbHammer,"],
     ['<TbTool aria-hidden size={16} />\n      <span>建模工作台', '<TbHammer aria-hidden size={16} />\n      <span>建模工作台'],
+    // 视口按需出帧，控制器却要等下一帧才接受下一次拖动：停住再松手就没有下一帧，之后怎么拖都不动，
+    // 要等别的事触发重画。开始拖时先补一帧。
+    ["import { Canvas, useFrame, useThree } from '@react-three/fiber';", "import { Canvas, invalidate as redraw, useFrame, useThree } from '@react-three/fiber';"],
+    ['const introAnimatedViewerIds = new Set<string>();', 'const introAnimatedViewerIds = new Set<string>();\nconst wakeControls = () => redraw();'],
+    ['enabled={cameraControlsEnabled}', 'enabled={cameraControlsEnabled}\n              onStart={wakeControls}'],
     // 正交取景原来用 fitToBox：它会把视角转到最近的正侧面再放大到占满，长条形的模型一点就只剩一个巨大的端面。
     // 改成和透视一样按包围球取景：视角不动，大小也接得上。
     [

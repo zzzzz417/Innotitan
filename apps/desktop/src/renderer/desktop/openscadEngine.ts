@@ -42,6 +42,9 @@ function stopWorker(): void {
   pending.clear();
 }
 
+/** 留两个核给界面：占满了，AI 干活时预览窗口就拖不动。线程数不影响结果。 */
+const renderThreads = () => clampWebRenderThreads((navigator.hardwareConcurrency || 1) - 2, navigator.hardwareConcurrency);
+
 /** 跑一次 OpenSCAD：文件按项目相对路径放进虚拟文件系统，输出 OFF（3D）或 SVG（2D）。 */
 async function render(
   { files, target, view }: RenderEngineJob,
@@ -72,7 +75,7 @@ async function render(
       args: ['/input.scad', '-o', output, '--backend=manifold'],
       auxiliaryFiles,
       inputPath: target,
-      threads: clampWebRenderThreads(navigator.hardwareConcurrency || 1, navigator.hardwareConcurrency),
+      threads: renderThreads(),
     });
   });
   if (result.type === 'error') throw new Error(result.error);
