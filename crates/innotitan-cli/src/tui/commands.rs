@@ -24,7 +24,7 @@ const COMMANDS: [(&str, &str, &str); 15] = [
     ("params", "", "调尺寸、选项和开关，改完截图；/params width=80 直接改"),
     ("paramsWithoutShot", "", "同 /params，改完不截图"),
     ("render", "", "编译当前模型，看诊断和尺寸"),
-    ("shot", "", "截图并打开，不影响正在进行的一轮；/shot front，或 /shot 30 20（方位角 仰角）"),
+    ("shot", "", "截图并打开，不影响正在进行的一轮；/shot front，或 /shot 30 20（方位角 仰角）；只拍一个文件：/shot parts/lid.scad front"),
     ("export", "<格式>", "导出到项目目录，不影响正在进行的一轮；/export glb，或 3mf、stl、obj"),
     ("sim", "", "按 <入口名>.sim.json 算强度和变形，打开彩图，不影响正在进行的一轮"),
     ("target", "", "换渲染目标"),
@@ -80,9 +80,18 @@ pub fn help() -> Vec<Line> {
     lines
 }
 
+/// `/shot` 开头可以写一个文件，只拍它；文件名里可以有空格。返回文件和剩下的参数。
+pub fn shot_file(argument: &str) -> (Option<&str>, &str) {
+    let end = argument.match_indices(".scad").map(|(at, ext)| at + ext.len()).find(|end| argument[*end..].chars().next().is_none_or(char::is_whitespace));
+    match end {
+        Some(end) => (Some(argument[..end].trim_start_matches('@')), argument[end..].trim()),
+        None => (None, argument),
+    }
+}
+
 /// `/shot` 的参数：空、固定视角的名字，或方位角和仰角。
 pub fn camera(argument: &str) -> Result<(String, Camera), String> {
-    let usage = "用法：/shot、/shot front（back、left、right、top、bottom、isometric），或 /shot 方位角 仰角（仰角 -90 到 90）";
+    let usage = "用法：/shot、/shot front（back、left、right、top、bottom、isometric），或 /shot 方位角 仰角（仰角 -90 到 90）；前面可以写一个文件，只拍它";
     let words: Vec<&str> = argument.split_whitespace().collect();
     let named = |preset: PresetView| {
         let (azimuth, elevation) = preset.angles();
@@ -102,7 +111,7 @@ pub fn camera(argument: &str) -> Result<(String, Camera), String> {
     Ok((label, Camera { azimuth, elevation, orthographic, width: 1200, height: 900 }))
 }
 
-/// 渲染当前目标：没给相机就报告诊断和尺寸，给了就截图、存进项目并打开。`shot` 是截图的名称和相机。
+/// 渲染一个文件，默认是当前目标：没给相机就报告诊断和尺寸，给了就截图、存进项目并打开。`shot` 是截图的名称和相机。
 pub async fn render(runtime: &Runtime, root: &Path, target: &str, shot: Option<(String, Camera)>) -> Result<String, String> {
     let project = Project::open(root).map_err(|e| e.to_string())?;
     let overrides = HashMap::new();
@@ -123,6 +132,10 @@ pub async fn render(runtime: &Runtime, root: &Path, target: &str, shot: Option<(
     if result.view == View::TwoD {
         label = "2d".into();
         camera = Camera { azimuth: 0.0, elevation: 90.0, orthographic: true, ..camera };
+    }
+    // 只拍一个零件时，文件名带上它的名字，同 AI 的截图。
+    if project.render_target() != Some(target) {
+        label = format!("{}-{label}", innotitan_core::tools::vision::file_label(target));
     }
     let shot = renderer.snapshot(&input, camera, None).await?;
     let path = project.save_screenshot(&label, &shot.png).map_err(|e| format!("保存截图失败：{e}"))?;
@@ -164,18 +177,20 @@ pub async fn simulate(runtime: &Runtime, root: &Path, target: &str) -> Result<St
 
 /// 参数改动写进文件，`shot` 时再截一张图。先用新内容编译，有错误就不写。
 pub async fn set_params(runtime: &Runtime, root: &Path, change: Change, shot: bool) -> Result<String, String> {
-    let Change { file, before, after, summary } = change;
+    let Change { target, files, summary } = change;
     let project = Project::open(root).map_err(|e| e.to_string())?;
-    let overrides = HashMap::from([(file.clone(), after.clone())]);
-    let input = RenderInput { project: &project, target: &file, overrides: &overrides };
+    let overrides: HashMap<String, String> = files.iter().map(|f| (f.path.clone(), f.after.clone())).collect();
+    let input = RenderInput { project: &project, target: &target, overrides: &overrides };
     let result = runtime.renderer().check(&input).await.map_err(|e| e.to_string())?;
     if result.errors().next().is_some() {
         return Err(format!("这样改编译不过，文件没有改动：\n{}", format_diagnostics(&result.diagnostics)));
     }
-    if project.read_file(&file).as_deref() != Some(before.as_str()) {
-        return Err(format!("{file} 刚被改过，参数没有写进去，请重新打开 /params"));
+    if let Some(file) = files.iter().find(|f| project.read_file(&f.path).as_ref() != Some(&f.before)) {
+        return Err(format!("{} 刚被改过，参数没有写进去，请重新打开 /params", file.path));
     }
-    project.write_file(&file, &after).map_err(|e| e.to_string())?;
+    for file in &files {
+        project.write_file(&file.path, &file.after).map_err(|e| e.to_string())?;
+    }
     let mut lines = summary;
     if !result.diagnostics.is_empty() {
         lines.push(format_diagnostics(&result.diagnostics));
@@ -188,7 +203,7 @@ pub async fn set_params(runtime: &Runtime, root: &Path, change: Change, shot: bo
     }
     if shot {
         // 参数已经改好了，截图失败只提一句。
-        let shot = render(runtime, root, &file, Some(camera("")?)).await;
+        let shot = render(runtime, root, &target, Some(camera("")?)).await;
         lines.push(shot.unwrap_or_else(|error| format!("参数已改好，但截图失败：{error}")));
     }
     Ok(lines.join("\n"))
@@ -218,6 +233,13 @@ mod tests {
         assert_eq!(parse("/Users/me/a.scad 看看"), None);
         assert_eq!(parse("改成 30mm"), None);
         assert_eq!(matching("re").iter().map(|c| c.value.as_str()).collect::<Vec<_>>(), ["/resume", "/render"]);
+    }
+
+    #[test]
+    fn shot_takes_a_file_first() {
+        assert_eq!(shot_file("parts/lid.scad front"), (Some("parts/lid.scad"), "front"));
+        assert_eq!(shot_file("my parts/lid.scad"), (Some("my parts/lid.scad"), ""));
+        assert_eq!(shot_file("30 20"), (None, "30 20"));
     }
 
     #[test]

@@ -12,11 +12,17 @@ use super::text::{Line, bold, colored, dim, line_width, plain, text_width, wrap}
 /// 最多同时显示几个参数。
 const MAX_ROWS: usize = 10;
 
-/// 一次要写进文件的改动。
-pub struct Change {
-    pub file: String,
+/// 一个文件改动前后的内容。
+pub struct Edited {
+    pub path: String,
     pub before: String,
     pub after: String,
+}
+
+/// 一次要写进项目的改动。
+pub struct Change {
+    pub target: String,
+    pub files: Vec<Edited>,
     /// 每项一行，如“宽度：60 mm → 80 mm”。
     pub summary: Vec<String>,
 }
@@ -28,9 +34,12 @@ pub enum Outcome {
 }
 
 pub struct Panel {
-    file: String,
-    source: String,
+    target: String,
+    /// 渲染目标，多文件模型再加上共用参数文件：路径和内容。
+    files: Vec<(String, String)>,
     params: Vec<Param>,
+    /// 每个参数在 `files` 的哪一个里。
+    owners: Vec<usize>,
     /// 改过的值，和 `params` 一一对应。
     values: Vec<String>,
     selected: usize,
@@ -42,10 +51,11 @@ pub struct Panel {
 
 impl Panel {
     /// 没有可调的参数时返回 `None`。
-    pub fn new(file: String, source: String, shot: bool) -> Option<Self> {
-        let params = customizer::parse(&source);
+    pub fn new(target: String, files: Vec<(String, String)>, shot: bool) -> Option<Self> {
+        let found = files.iter().enumerate().flat_map(|(owner, (_, source))| customizer::parse(source).into_iter().map(move |param| (owner, param)));
+        let (owners, params): (Vec<usize>, Vec<Param>) = found.unzip();
         let values = params.iter().map(|param| param.raw.clone()).collect();
-        (!params.is_empty()).then_some(Self { file, source, params, values, selected: 0, typing: None, error: None, shot })
+        (!params.is_empty()).then_some(Self { target, files, params, owners, values, selected: 0, typing: None, error: None, shot })
     }
 
     /// `/params width=80 lid=false`：值里可以有空格。
@@ -74,17 +84,20 @@ impl Panel {
 
     /// 没有改动时返回 `None`。
     pub fn change(&self) -> Option<Change> {
-        let changed: Vec<(&Param, String)> =
-            self.params.iter().zip(&self.values).filter(|(param, value)| param.raw != **value).map(|(p, v)| (p, v.clone())).collect();
+        let changed: Vec<(usize, &Param, &String)> =
+            self.owners.iter().zip(&self.params).zip(&self.values).filter(|((_, param), value)| param.raw != **value).map(|((o, p), v)| (*o, p, v)).collect();
         if changed.is_empty() {
             return None;
         }
         let summary = changed
             .iter()
-            .map(|(param, value)| format!("{}：{} → {}", title(param), param.show(&param.raw), param.show(value)))
+            .map(|(_, param, value)| format!("{}：{} → {}", title(param), param.show(&param.raw), param.show(value)))
             .collect();
-        let after = customizer::apply(&self.source, &changed);
-        Some(Change { file: self.file.clone(), before: self.source.clone(), after, summary })
+        let edited = |(owner, (path, before)): (usize, &(String, String))| {
+            let own: Vec<(&Param, String)> = changed.iter().filter(|(o, ..)| *o == owner).map(|(_, param, value)| (*param, (*value).clone())).collect();
+            (!own.is_empty()).then(|| Edited { path: path.clone(), before: before.clone(), after: customizer::apply(before, &own) })
+        };
+        Some(Change { target: self.target.clone(), files: self.files.iter().enumerate().filter_map(edited).collect(), summary })
     }
 
     pub fn paste(&mut self, text: &str) {
@@ -145,7 +158,7 @@ impl Panel {
     }
 
     pub fn view(&self, width: usize, out: &mut Vec<Line>, cursor: &mut Option<(usize, usize)>) {
-        out.push(vec![bold("调参数"), dim(format!("  {}", self.file))]);
+        out.push(vec![bold("调参数"), dim(format!("  {}", self.target))]);
         let first = (self.selected + 1).saturating_sub(MAX_ROWS);
         let shown = first..self.params.len().min(first + MAX_ROWS);
         let column = self.params.iter().map(|param| text_width(&title(param))).max().unwrap_or(0).min(width / 2);
@@ -217,5 +230,26 @@ fn hint(param: &Param, value: &str) -> Line {
             line
         }
         _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parameters_go_back_to_the_file_they_came_from() {
+        let files = vec![
+            ("main.scad".to_string(), "mode = \"assembly\"; // [assembly, parts]\ninclude <params.scad>\n".to_string()),
+            ("params.scad".to_string(), "w = 40; // [30:80]\nwall = 2;\n".to_string()),
+        ];
+        let mut panel = Panel::new("main.scad".into(), files, false).unwrap();
+        panel.assign("w=60").unwrap();
+        let change = panel.change().unwrap();
+        assert_eq!((change.target.as_str(), change.files.len()), ("main.scad", 1));
+        assert_eq!((change.files[0].path.as_str(), change.files[0].after.as_str()), ("params.scad", "w = 60; // [30:80]\nwall = 2;\n"));
+        panel.assign("mode=parts wall=3").unwrap();
+        let after: Vec<String> = panel.change().unwrap().files.into_iter().map(|f| f.after).collect();
+        assert!(after[0].starts_with("mode = \"parts\";") && after[1].contains("w = 60;") && after[1].contains("wall = 3;"), "{after:?}");
     }
 }

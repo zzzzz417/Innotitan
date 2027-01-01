@@ -148,6 +148,8 @@ async fn edits_a_model_and_resumes_the_session() {
     ])
     .await;
 
+    std::fs::create_dir(dir.path().join("project/parts")).unwrap();
+    std::fs::write(dir.path().join("project/parts/lid.scad"), "cube(5);\n").unwrap();
     let terminal = Terminal::start(dir.path(), &[]);
     terminal.see("描述想做的模型");
     terminal.say("改成 30mm");
@@ -164,6 +166,12 @@ async fn edits_a_model_and_resumes_the_session() {
     let shot = ".innotitan/screenshots/0001-az30-el20.png";
     terminal.see(shot);
     assert!(std::fs::read(dir.path().join("project").join(shot)).unwrap().starts_with(b"\x89PNG"));
+    terminal.say("/shot parts/lid.scad front");
+    let shot = ".innotitan/screenshots/0002-lid-front.png";
+    terminal.see(shot);
+    assert!(dir.path().join("project").join(shot).is_file());
+    terminal.say("/shot parts/no.scad");
+    terminal.see("项目里没有 parts/no.scad");
     terminal.say("/export step");
     terminal.see("用法：/export glb");
     terminal.say("/export glb");
