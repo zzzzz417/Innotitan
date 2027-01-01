@@ -98,8 +98,7 @@ const kernel = new Kernel({
 /** 开发自测：`INNOTITAN_DESKTOP_PLATFORM=win32` 等，在这台机器上看别的系统的排版（没有那边的窗口按钮）。 */
 const OS = ((!app.isPackaged && process.env.INNOTITAN_DESKTOP_PLATFORM) ||
   (process.platform === 'darwin' || process.platform === 'win32' ? process.platform : 'linux')) as DesktopOs;
-/** 只有真的在 Windows / Linux 上才有系统画在页面上的窗口按钮。 */
-const HAS_OVERLAY = process.platform !== 'darwin';
+const IS_MAC = process.platform === 'darwin';
 const FLUSH_TIMEOUT_MS = 3000;
 
 let windowState: WindowState;
@@ -109,18 +108,7 @@ let canFlush = false;
 /** 已经写完盘，可以真的关了。 */
 let closeAllowed = false;
 
-/** 弹窗遮罩等临时覆盖的标题栏颜色；不落盘，切主题或关弹窗时清掉。 */
-let transientChrome: ReturnType<typeof parseColors> = null;
-
 const titleBarHeight = () => Math.round(TITLE_BAR_HEIGHT * windowState.zoom);
-const overlay = () => {
-  const colors = transientChrome ?? windowState.colors;
-  return {
-    color: colors.titleBar,
-    symbolColor: colors.symbol,
-    height: titleBarHeight() - 1, // 留出标题栏下边那条线。
-  };
-};
 /** 红绿灯在标题栏里上下居中。 */
 const trafficLights = () => ({ x: 16, y: Math.round((titleBarHeight() - 14) / 2) });
 
@@ -136,9 +124,10 @@ function createWindow(): BrowserWindow {
     show: false,
     title: 'INNO Studio',
     backgroundColor: windowState.colors.background,
-    // 系统标题栏和界面的顶栏合成一条：窗口按钮由系统画，空白处可以拖动。
-    titleBarStyle: 'hidden',
-    ...(HAS_OVERLAY ? { titleBarOverlay: overlay() } : { trafficLightPosition: trafficLights() }),
+    // macOS 保留系统红绿灯；Windows / Linux 用无边框窗口 + 前端自绘控制按钮。
+    ...(IS_MAC
+      ? { titleBarStyle: 'hidden', trafficLightPosition: trafficLights() }
+      : { frame: false }),
     webPreferences: {
       preload: PRELOAD,
       additionalArguments: [`--innotitan-os=${OS}`],
@@ -151,12 +140,11 @@ function createWindow(): BrowserWindow {
   win = window;
   canFlush = false;
   closeAllowed = false;
-  if (!HAS_OVERLAY && OS !== 'darwin') window.setWindowButtonVisibility(false);
   window.once('ready-to-show', () => {
     if (windowState.maximized) window.maximize();
     window.show();
   });
-  for (const event of ['enter-full-screen', 'leave-full-screen'] as const) {
+  for (const event of ['enter-full-screen', 'leave-full-screen', 'maximize', 'unmaximize'] as const) {
     window.on(event as 'enter-full-screen', () => send(IPC.windowInfo, windowInfo()));
   }
   window.on('close', (event) => {
@@ -198,7 +186,11 @@ function createWindow(): BrowserWindow {
   return window;
 }
 
-const windowInfo = (): WindowInfo => ({ fullscreen: win?.isFullScreen() ?? false, zoom: windowState.zoom });
+const windowInfo = (): WindowInfo => ({
+  fullscreen: win?.isFullScreen() ?? false,
+  maximized: win?.isMaximized() ?? false,
+  zoom: windowState.zoom,
+});
 
 /** 让页面把没写完的文件写完；页面卡住了也只等几秒。 */
 async function flushPage(): Promise<void> {
@@ -233,9 +225,8 @@ function applyZoom(zoom: number): void {
 }
 
 function applyTitleBar(): void {
-  if (!win || win.isDestroyed()) return;
-  if (HAS_OVERLAY) win.setTitleBarOverlay(overlay());
-  else win.setWindowButtonPosition(trafficLights());
+  if (!win || win.isDestroyed() || !IS_MAC) return;
+  win.setWindowButtonPosition(trafficLights());
 }
 
 function runMain(command: MainCommand): void {
@@ -468,20 +459,20 @@ function registerIpc(): void {
   listen(IPC.windowChrome, (value) => {
     const colors = parseColors(value);
     if (!colors || !win) return;
-    if ((value as { transient?: unknown } | null)?.transient === true) {
-      transientChrome = colors;
-      applyTitleBar();
-      return;
-    }
-    transientChrome = null;
     windowState.colors = colors;
     // 原生菜单、对话框和窗口边框跟着界面主题。
     nativeTheme.themeSource = colors.dark ? 'dark' : 'light';
     win.setBackgroundColor(colors.background);
-    applyTitleBar();
   });
   listen(IPC.windowTitle, (title) => win?.setTitle(String(title)));
   listen(IPC.windowLocale, (locale) => buildMenu(locale === 'en' ? 'en' : 'zh-CN'));
+  listen(IPC.windowMinimize, () => win?.minimize());
+  listen(IPC.windowToggleMaximize, () => {
+    if (!win) return;
+    if (win.isMaximized()) win.unmaximize();
+    else win.maximize();
+  });
+  listen(IPC.windowClose, () => win?.close());
   listen(IPC.windowRun, (command) => {
     if (typeof command === 'string' && isMainCommand(command)) runMain(command);
   });

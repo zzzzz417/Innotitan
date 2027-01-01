@@ -14,23 +14,13 @@ html[data-os] {
   --titlebar-right: 0px;
 }
 
-/* 系统画的窗口按钮不跟着界面缩放，留的位置要除掉缩放。 */
+/* 系统画的红绿灯不跟着界面缩放，留的位置要除掉缩放。 */
 html[data-os='darwin'] {
   --titlebar-left: calc(80px / var(--window-zoom, 1));
 }
 
-/* Windows、Linux 的按钮有多宽由系统告诉；拿不到时按 Windows 的三个按钮算。 */
-html:is([data-os='win32'], [data-os='linux']) {
-  --titlebar-left: env(titlebar-area-x, 0px);
-  --titlebar-right: calc(
-    100vw - env(titlebar-area-x, 0px) -
-      env(titlebar-area-width, calc(100vw - 138px / var(--window-zoom, 1)))
-  );
-}
-
 html[data-os][data-fullscreen='true'] {
   --titlebar-left: 0px;
-  --titlebar-right: 0px;
 }
 
 html[data-os] .glass-header {
@@ -41,11 +31,44 @@ html[data-os] .glass-header {
   -webkit-app-region: drag;
 }
 
-/* 窗口按钮的底色是一整块，顶栏也用同一个实色，接缝处看不出来。 */
-html:is([data-os='win32'], [data-os='linux']) .glass-header {
-  background-color: var(--bg-secondary);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
+.window-controls {
+  display: flex;
+  flex: none;
+  align-items: stretch;
+  height: 100%;
+  -webkit-app-region: no-drag;
+}
+
+.window-controls__button {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-primary);
+  transition:
+    background-color 100ms ease,
+    color 100ms ease;
+}
+
+.window-controls__button:hover {
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
+}
+
+.window-controls__button:active {
+  background: color-mix(in srgb, var(--text-primary) 16%, transparent);
+}
+
+.window-controls__button--close:hover {
+  background: #e81123;
+  color: #ffffff;
+}
+
+.window-controls__button--close:active {
+  background: #c50f1f;
+  color: #ffffff;
 }
 
 /* 能点的东西、盖在标题栏上面的弹层都不能当拖动区，不然收不到点击。 */
