@@ -34,6 +34,7 @@ import { loadSettings } from './stores/settingsStore';
 import { resolveShareFeatureEnabled } from './services/shareFeaturePolicy';
 import { workspaceStore } from './stores/workspaceStore';
 import { initFormatter } from './utils/formatter';
+import { installAutoHideScrollbars } from './utils/autoHideScrollbars';
 import {
   hydrateRecoveryStorageWithin,
   RECOVERY_STORAGE_HYDRATE_TIMEOUT_MS,
@@ -41,6 +42,7 @@ import {
 import './index.css';
 
 document.documentElement.dataset.platform = '__TAURI_INTERNALS__' in window ? 'desktop' : 'web';
+installAutoHideScrollbars();
 
 type BootstrapWindowMode =
   | 'booting'

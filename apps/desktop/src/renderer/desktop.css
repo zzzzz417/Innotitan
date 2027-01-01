@@ -151,19 +151,6 @@ html[data-os] [data-testid='preview-panel-actions'] {
   }
 }
 
-html[data-os] .ai-transcript-scrollbar {
-  scrollbar-color: var(--scrollbar-thumb) transparent;
-}
-
-html[data-os] .ai-transcript-scrollbar::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-html[data-os] .ai-transcript-scrollbar::-webkit-scrollbar-thumb {
-  border-color: transparent;
-  background-clip: padding-box;
-}
-
 /* ---- 字体：用各系统自己的界面字体 --------------------------------------- */
 
 html[data-os='darwin'] body {

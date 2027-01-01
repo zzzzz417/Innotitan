@@ -104,36 +104,6 @@ html[data-platform='web'] .ai-message-markdown > :first-child {
   margin-top: 0 !important;
 }
 
-/* Keep the web settings dialog scrollbar visually integrated with the active theme. */
-.settings-scrollbar {
-  scrollbar-color: color-mix(in srgb, var(--text-tertiary) 72%, var(--bg-secondary))
-    var(--bg-secondary);
-  scrollbar-width: thin;
-}
-
-.settings-scrollbar::-webkit-scrollbar {
-  width: 10px;
-}
-
-.settings-scrollbar::-webkit-scrollbar-track {
-  background: var(--bg-secondary);
-  border-left: 1px solid var(--border-primary);
-}
-
-.settings-scrollbar::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--text-tertiary) 72%, var(--bg-secondary));
-  border: 2px solid var(--bg-secondary);
-  border-radius: var(--radius-full);
-}
-
-.settings-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--text-secondary) 78%, var(--bg-secondary));
-}
-
-.settings-scrollbar::-webkit-scrollbar-corner {
-  background: var(--bg-secondary);
-}
-
 /* Content motion is owned by WorkspacePanelControls; layout changes once. */
 .project-workspace-sidebar-shell {
   overflow: visible;
