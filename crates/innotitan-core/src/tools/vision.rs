@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use super::{ToolOutput, Toolbox};
 use crate::render::{Camera, PresetView, RenderInput, SectionCut, View};
 use crate::model::{FunctionTool, ImageData};
+use crate::project::normalize_path;
 
 pub const SCREENSHOT: &str = "get_preview_screenshot";
 pub const ORTHOGRAPHIC: &str = "get_orthographic_views";
@@ -27,6 +28,8 @@ const CAPTURE_HEIGHT: u32 = 900;
 const CAPTURE_2D_HEIGHT: u32 = 630;
 const DEFAULT_SHEET_VIEWS: [PresetView; 4] =
     [PresetView::Front, PresetView::Right, PresetView::Top, PresetView::Isometric];
+/// 只看一个文件时的参数说明，三个看图工具和 `inspect_geometry` 共用。
+pub(super) const FILE_PATH: &str = "Look at this .scad file by itself, for example one part: \"parts/lid.scad\". Omit it for the render target. The render target and the user's preview do not change.";
 const VIEW_NAMES: [&str; 7] = ["front", "back", "top", "bottom", "left", "right", "isometric"];
 
 pub fn definition(name: &str) -> Option<FunctionTool> {
@@ -37,6 +40,7 @@ pub fn definition(name: &str) -> Option<FunctionTool> {
             json!({
                 "type": "object",
                 "properties": {
+                    "file_path": {"type": "string", "description": FILE_PATH},
                     "view": {
                         "type": "string",
                         "enum": ["current", "front", "back", "top", "bottom", "left", "right", "isometric"],
@@ -55,6 +59,7 @@ pub fn definition(name: &str) -> Option<FunctionTool> {
             json!({
                 "type": "object",
                 "properties": {
+                    "file_path": {"type": "string", "description": FILE_PATH},
                     "views": {
                         "type": "array",
                         "items": {"type": "string", "enum": VIEW_NAMES},
@@ -70,6 +75,7 @@ pub fn definition(name: &str) -> Option<FunctionTool> {
             json!({
                 "type": "object",
                 "properties": {
+                    "file_path": {"type": "string", "description": FILE_PATH},
                     "axis": {"type": "string", "enum": ["x", "y", "z"], "description": "Axis perpendicular to the cut plane"},
                     "position": {"type": "number", "description": "Cut position along the axis in model units. Defaults to the model center."},
                     "keep": {"type": "string", "enum": ["below", "above"], "default": "below", "description": "Which side of the cut stays visible"},
@@ -116,7 +122,31 @@ pub(super) fn default_section_view(axis: usize, keep_below: bool) -> PresetView 
     }
 }
 
+/// 截图文件名里的零件名：去掉目录和扩展名，换掉不能进文件名的字符。
+pub fn file_label(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let name = name.strip_suffix(".scad").unwrap_or(name);
+    name.chars().map(|c| if c.is_alphanumeric() || c == '_' { c } else { '-' }).collect()
+}
+
 impl Toolbox {
+    /// 这次看哪个文件：`file_path`，没给就是渲染目标。
+    pub(super) fn looked_at(&self, args: &Value) -> Result<String, String> {
+        let Some(path) = super::arg_str(args, "file_path").filter(|p| !p.trim().is_empty()) else {
+            return self.project.render_target().map(str::to_string).ok_or_else(|| {
+                "❌ No render target set. Create a file with create_file, then select it with set_render_target.".into()
+            });
+        };
+        let path = normalize_path(path).map_err(|e| format!("❌ {e}"))?;
+        if !path.ends_with(".scad") {
+            return Err(format!("❌ {path} is not an OpenSCAD file."));
+        }
+        if self.project.read_file(&path).is_none() {
+            return Err(self.available_files_message(&format!("❌ File not found: {path}")));
+        }
+        Ok(path)
+    }
+
     /// 图给模型，同时在项目里存一份给用户看。存不了（目录只读等）不影响这次截图。
     pub(super) fn image_output(&self, png: Vec<u8>, label: &str, text: &str) -> ToolOutput {
         let text = match self.project.save_screenshot(label, &png) {
@@ -127,11 +157,11 @@ impl Toolbox {
     }
 
     pub(super) async fn execute_vision(&self, name: &str, args: &Value) -> Result<ToolOutput, String> {
-        let Some(target) = self.project.render_target() else {
-            return Err("❌ No render target set, so there is no preview to capture.".into());
-        };
+        let target = self.looked_at(args)?;
+        let part = if self.project.render_target() == Some(target.as_str()) { String::new() } else { format!("{}-", file_label(&target)) };
+        let of = if part.is_empty() { String::new() } else { format!(" It shows only {target}.") };
         let overrides = HashMap::new();
-        let input = RenderInput { project: &self.project, target, overrides: &overrides };
+        let input = RenderInput { project: &self.project, target: &target, overrides: &overrides };
         match name {
             SCREENSHOT => {
                 let view = match args.get("view").and_then(Value::as_str) {
@@ -161,7 +191,7 @@ impl Toolbox {
                 if shot.view == View::TwoD {
                     label = "2d".into();
                 }
-                Ok(self.image_output(shot.png, &label, "Screenshot captured successfully."))
+                Ok(self.image_output(shot.png, &format!("{part}{label}"), &format!("Screenshot captured successfully.{of}")))
             }
             ORTHOGRAPHIC => {
                 let views: Vec<PresetView> = match args.get("views").and_then(Value::as_array) {
@@ -202,7 +232,7 @@ impl Toolbox {
                 }
                 let sheet = contact_sheet(&cells, cell_w, cell_h)
                     .map_err(|e| format!("Failed to capture orthographic views: {e}"))?;
-                Ok(self.image_output(sheet, "views", "Orthographic contact sheet captured."))
+                Ok(self.image_output(sheet, &format!("{part}views"), &format!("Orthographic contact sheet captured.{of}")))
             }
             SECTION => {
                 let axis = match args.get("axis").and_then(Value::as_str) {
@@ -225,7 +255,7 @@ impl Toolbox {
                     .snapshot(&input, camera, Some(cut))
                     .await
                     .map_err(|e| format!("Failed to capture section view: {e}"))?;
-                Ok(self.image_output(shot.png, &format!("section-{}", ["x", "y", "z"][axis]), "Section view captured."))
+                Ok(self.image_output(shot.png, &format!("{part}section-{}", ["x", "y", "z"][axis]), &format!("Section view captured.{of}")))
             }
             _ => Err(format!("❌ Unknown tool: {name}.")),
         }

@@ -274,7 +274,6 @@ impl Toolbox {
     /// `spec_changed`：这一轮动过建模规格，要一并核对里面的需求。
     pub async fn final_check(&self, spec_changed: bool) -> Result<Vec<String>, String> {
         let Some(target) = self.project.render_target().map(str::to_string) else { return Ok(Vec::new()) };
-        let source = self.project.read_file(&target).unwrap_or_default();
         // 按计划逐件做的，先看每一件；这些没过，整体的检查没有意义。
         let planned = self.plan_issues().await?;
         if !planned.is_empty() {
@@ -293,7 +292,7 @@ impl Toolbox {
             (!is_untouched_starter(&source)).then_some(target)
         });
         match original {
-            None if self.acceptance.is_none() && is_complex(&source) => issues.push(Issue {
+            None if self.acceptance.is_none() && self.model_source().is_some_and(|source| is_complex(&source)) => issues.push(Issue {
                 kind: Kind::Declared,
                 amount: 0.0,
                 text: format!("This is a new model with several features, but nothing was declared. Reread the user's request, then call {NAME} with the overall size and piece count it implies. Do not copy the measured values."),
