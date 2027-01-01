@@ -109,7 +109,7 @@
   const taller = await sized(/^80\.0 x 40\.0 x 49\.0$/);
   check('改了参数，装配跟着变', taller.ok, `预览的尺寸：${taller.now}`);
   check('只有它算改过', control('deep')?.innerText.includes('Edited') && !control('model_mode')?.innerText.includes('Edited'), control('deep')?.innerText);
-  view('parts/card.scad');
+  view('parts/gpu/card.scad');
   const card = await sized(/^70\.0 x 2\.0 x 40\.0$/);
   check('零件文件单独看得到', card.ok, `预览的尺寸：${card.now}`);
   check('看零件时也有共用参数', control('deep') && !control('model_mode'));
@@ -122,9 +122,9 @@
   await wait(500);
 
   await expand();
-  // 5 次做零件、2 次装入，每次都有图。
-  check('界面上有零件和装配的图', images() >= 7, `只有 ${images()} 张\n${page().slice(-1500)}`);
-  check('工具有中文名', !/plan parts|build part|install group/i.test(page()), page().slice(-1500));
+  // 1 次总体方案、5 次做零件、2 次装入，每次都有图。
+  check('界面上有方案、零件和装配的图', images() >= 8, `只有 ${images()} 张\n${page().slice(-1500)}`);
+  check('工具有中文名', !/outline assembly|plan parts|build part|install group/i.test(page()), page().slice(-1500));
   const before = images();
 
   await turn('真的算一次仿真', '场景计算', '计算完成', 40000);

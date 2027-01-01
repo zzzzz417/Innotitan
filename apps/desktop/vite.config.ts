@@ -127,6 +127,7 @@ function uiOverrides(): Plugin {
 
 /** 内核有、Web 端没有的工具：界面上的名字和图标。 */
 const kernelTools: Record<string, { label: string; icon: string }> = {
+  outline_assembly: { label: '定总体方案', icon: 'TbClipboardList' },
   plan_parts: { label: '定零件计划', icon: 'TbClipboardList' },
   build_part: { label: '做零件', icon: 'TbFileCode' },
   install_group: { label: '装入部件', icon: 'TbTarget' },
@@ -147,13 +148,13 @@ const entries = (field: 'label' | 'icon') =>
 /** apps/ui 里按工具名列的名单，补上内核的工具：文件 → [在哪句后面, 加什么]。 */
 const toolLists: Record<string, Array<[string, string]>> = {
   '/components/AiWorkProcess.tsx': [
-    ['const IMAGE_RESULT_TOOL_NAMES = new Set([', names(['build_part', 'install_group', 'simulate'])],
+    ['const IMAGE_RESULT_TOOL_NAMES = new Set([', names(['outline_assembly', 'build_part', 'install_group', 'simulate'])],
     ['const TOOL_ICONS: Record<string, IconType> = {', entries('icon')],
   ],
   '/utils/toolCallSummary.ts': [['const TOOL_DISPLAY_NAMES: Record<string, string> = {', entries('label')]],
   '/utils/modelingProgress.ts': [
-    ['const MODELING_MARKER_TOOLS = new Set([', names(['plan_parts', 'build_part', 'install_group'])],
-    ['const PLAN_TOOLS = new Set([', names(['plan_parts', 'set_acceptance'])],
+    ['const MODELING_MARKER_TOOLS = new Set([', names(['outline_assembly', 'plan_parts', 'build_part', 'install_group'])],
+    ['const PLAN_TOOLS = new Set([', names(['outline_assembly', 'plan_parts', 'set_acceptance'])],
     ['const BUILD_TOOLS = new Set([', names(['build_part', 'install_group'])],
     ['const VERIFY_TOOLS = new Set([', names(['simulate', 'final_check', 'review_details'])],
   ],

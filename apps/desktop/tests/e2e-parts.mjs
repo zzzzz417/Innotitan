@@ -36,7 +36,7 @@ const answer = (text) => message({ type: 'text', text: '' }, [{ type: 'text_delt
 
 // 显卡装进机箱：金手指插进插槽，挡板用螺丝锁在后墙上（同内核测试 mounts_are_verified）。
 const part = (name, group, [x, y, z], connects, at) => ({
-  name, group, role: name, size: { x, y, z }, features: [], connects, placements: [at],
+  name, group, role: name, color: 'Gray', size: { x, y, z }, features: [], connects, placements: [at],
 });
 const plan = {
   shared: 'deep = 6;\n/* [Hidden] */\nt = 3;\nslot_h = 10;\ncard_t = 2;\n',
@@ -58,12 +58,23 @@ const plan = {
     { name: 'fix', group: 'gpu', role: 'screw', hardware: { kind: 'pan_screw', size: 'M3x8' }, placements: ['translate([3, -2, 45 - t - slot_h + deep])'] },
   ],
 };
+// 显示器的插头从后面（-x）来，接在挡板上。
+plan.parts[3].clear = [{ what: 'monitor plug', shape: 'translate([-20, 8, 0.5]) cube([20, 3, 1])', use: 'plug_monitor' }];
+const outline = {
+  purpose: '小机箱',
+  components: [
+    { name: 'case', role: 'base', standard: 'own design', size: [80, 40, 43], position: [0, 0, 0], encloses: true },
+    { name: 'gpu', role: 'graphics card', standard: 'own design', size: [76, 12, 42], position: [0, 14, 7] },
+  ],
+  uses: [{ name: 'plug_monitor', action: 'plug in the monitor', component: 'gpu', from: '-x' }],
+};
 const slot = (height) =>
   `module slot() { difference() { cube([50, 6, slot_h]); translate([-1, 1.8, 3]) cube([52, card_t + 0.4, ${height}]); } }`;
 const build = (name, source) => call('build_part', { name, source });
 
 const scripts = {
   场景分件: [
+    call('outline_assembly', outline),
     call('plan_parts', plan),
     build('frame', 'module frame() { difference() { union() { cube([80, 40, t]); cube([6, 40, 43]); } translate([3, 17, 43]) fix_tap(8); } }'),
     build('slot', slot('deep + 0.2')),
@@ -152,15 +163,16 @@ assert.ok(line, '页面脚本没有跑完');
 assert.deepEqual(JSON.parse(line).steps.filter((s) => !s.ok), [], '有流程没走通');
 
 const find = (pattern) => results.find((r) => pattern.test(r.text));
-for (const pattern of [/Plan recorded, 5 parts/, /frame passes/, /card passes/, /Group gpu is complete and passes/, /gpu does not fit yet/, /gpu is installed\./]) {
+for (const pattern of [/Outline recorded, 2 components and 1 uses/, /Plan recorded, 5 parts/, /frame passes/, /card passes/, /Group gpu is complete and passes/, /gpu does not fit yet/, /gpu is installed\./]) {
   assert.ok(find(pattern), `没有得到 ${pattern}`);
 }
 // 磁盘上是装好的总装，计划存在项目目录里。
 const { dir } = onlyProject(home);
 const read = (path) => readFileSync(join(dir, path), 'utf8');
-assert.match(read('main.scad'), /include <params\.scad>[\s\S]*use <parts\/card\.scad>/);
-assert.deepEqual(readdirSync(join(dir, 'parts')).sort(), ['bracket.scad', 'card.scad', 'frame.scad', 'hardware.scad', 'slot.scad']);
-assert.match(read('parts/card.scad'), /^include <\.\.\/params\.scad>[\s\S]*module card\(\)/);
+assert.match(read('main.scad'), /include <params\.scad>[\s\S]*use <parts\/gpu\/card\.scad>/);
+assert.deepEqual(readdirSync(join(dir, 'parts')).sort(), ['case', 'gpu', 'hardware.scad']);
+assert.deepEqual(readdirSync(join(dir, 'parts', 'gpu')).sort(), ['bracket.scad', 'card.scad']);
+assert.match(read('parts/gpu/card.scad'), /^include <\.\.\/\.\.\/params\.scad>[\s\S]*module card\(\)/);
 // 参数面板改的是 params.scad，零件文件和主文件不动。
 assert.match(read('params.scad'), /^deep = 5;/);
 assert.ok(existsSync(join(dir, '.innotitan', 'part-plans.json')), '计划没有存进项目');
@@ -172,5 +184,5 @@ assert.match(JSON.stringify(requests.filter((r) => r.name === '场景看图')[0]
 const file = readdirSync(join(home, 'conversations')).find((name) => name.endsWith('.json'));
 const record = JSON.parse(readFileSync(join(home, 'conversations', file), 'utf8'));
 const saved = JSON.parse(record.messagesJson);
-assert.ok((JSON.stringify(saved).match(/image_asset_id/g) ?? []).length >= 7, '零件和装配的图没有存进对话');
+assert.ok((JSON.stringify(saved).match(/image_asset_id/g) ?? []).length >= 8, '方案、零件和装配的图没有存进对话');
 console.log('通过');
