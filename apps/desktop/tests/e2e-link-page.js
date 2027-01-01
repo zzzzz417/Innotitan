@@ -89,6 +89,10 @@
   await say('场景报错');
   check('模型报错显示出来', (await until(() => page().includes('假服务拒绝'), 15000)) && (await until(idle, 8000)));
 
+  await say('场景过载');
+  const overloaded = await until(() => /假服务过载|一轮已经结束/.test(page()) && idle(), 30000);
+  check('重试后还是失败，说出真正的原因', overloaded && page().includes('假服务过载') && !page().includes('一轮已经结束'));
+
   await say('场景崩溃');
   await until(() => page().includes('崩溃') && button('停止'), 5000);
   await wait(1500);

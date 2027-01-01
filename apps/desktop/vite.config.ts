@@ -190,6 +190,15 @@ const NO_OUTPUT = "'Render produced no output'";
 
 /** apps/ui 里写死的文字和图标，换成桌面端要的：文件 → [原文, 换成]（出现几处换几处）。 */
 const uiPatches: Record<string, Array<[string, string]>> = {
+  // 超时和重试都在内核里。界面再来一遍会把还在跑的一轮掐断，或者把内核报的原因盖掉。
+  // 计时器到不了（约 24 天），Infinity 会变成立刻触发。
+  '/hooks/useAiAgent.ts': [
+    [
+      '            ...DEFAULT_STREAM_WATCHDOG,\n',
+      '            idleMs: 2_147_483_647,\n            stepGenerationMs: 2_147_483_647,\n',
+    ],
+    ['const canRetry =\n            !isReasoningRecovery &&', 'const canRetry =\n            false &&\n            !isReasoningRecovery &&'],
+  ],
   // 快捷键按系统显示；按钮上只留“渲染”。
   '/App.tsx': [
     ['aria-label="渲染 (⌘↵)"', 'aria-label="渲染"'],
