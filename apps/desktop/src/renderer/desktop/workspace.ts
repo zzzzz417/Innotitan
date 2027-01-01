@@ -370,7 +370,6 @@ export function installDiskWatcher(): () => void {
 function show(key: string): void {
   const entry = entryOf(key, getProjectState().files);
   if (!entry) return;
-  workspaceStore.getState().hideWelcomeScreen();
   activateProjectPreviewTarget(entry);
 }
 

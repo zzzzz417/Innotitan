@@ -18,12 +18,8 @@
   const check = (name, ok, extra = '') => steps.push({ name, ok: Boolean(ok), ...(ok ? {} : { extra: extra || page().slice(-700) }) });
   const done = () => JSON.stringify({ steps });
 
-  if (!(await until(() => button('进入工作区') || button('发送'), 20000))) return done();
-  if (button('进入工作区')) {
-    button('暂不需要')?.click();
-    await wait(300);
-    button('进入工作区').click();
-  }
+  if (!(await until(() => button('发送'), 20000))) return done();
+  (await until(() => button('暂不需要'), 3000))?.click();
   const composer = () => {
     for (const label of ['发送', '停止', '取消']) {
       let node = button(label);

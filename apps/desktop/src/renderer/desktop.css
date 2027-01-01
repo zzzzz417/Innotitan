@@ -75,15 +75,6 @@ html[data-os] .workspace-header-brand .brand-logo-web img {
   max-width: none;
 }
 
-html[data-os] [data-testid='welcome-screen'] .glass-header {
-  padding-left: calc(var(--titlebar-left) + 12px);
-  padding-right: calc(var(--titlebar-right) + 12px);
-}
-
-html[data-os] [data-testid='welcome-screen'] .brand-logo-web {
-  width: 116px;
-}
-
 html[data-os] .workspace-panel-controls {
   gap: 2px;
   padding-inline: 4px 8px;

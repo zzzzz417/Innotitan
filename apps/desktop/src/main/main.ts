@@ -104,7 +104,7 @@ const FLUSH_TIMEOUT_MS = 3000;
 
 let windowState: WindowState;
 const windowStatePath = () => join(app.getPath('userData'), 'window.json');
-/** 页面能不能在关闭前写盘；启动页、出错页不能，不用等。 */
+/** 页面能不能在关闭前写盘；还在启动、出错时不能，不用等。 */
 let canFlush = false;
 /** 已经写完盘，可以真的关了。 */
 let closeAllowed = false;

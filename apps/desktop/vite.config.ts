@@ -30,7 +30,6 @@ const replacements = {
   projectDeletion: 'src/renderer/projectDeletion.desktop.ts',
   projectEntries: 'src/renderer/projectEntries.desktop.ts',
   saveToCloudButton: 'src/renderer/SaveToCloudButton.desktop.tsx',
-  welcomeTemplateBrowser: 'src/renderer/WelcomeTemplateBrowser.desktop.tsx',
   webMenuBar: 'src/renderer/WebMenuBar.desktop.tsx',
   workspaceSidebar: 'src/renderer/WorkspaceSidebar.web.tsx',
   useAiAgent: 'src/renderer/useAiAgent.desktop.ts',
@@ -91,7 +90,6 @@ function uiOverrides(): Plugin {
     ['announcementCenter', ['/components/AnnouncementCenter'], []],
     ['communityAvailability', ['/services/communityAvailability'], []],
     ['loginButton', ['/components/LoginButton'], ['./LoginButton']],
-    ['welcomeTemplateBrowser', [], ['./WelcomeTemplateBrowser']],
     // 模型从模型服务的列表里选，不是后台配的档位。
     // “关于”里是桌面端的版本和更新，不是前后端的提交号。
     ['aboutSettings', [], ['./AboutSettings']],
@@ -199,8 +197,32 @@ const uiPatches: Record<string, Array<[string, string]>> = {
     ],
     ['const canRetry =\n            !isReasoningRecovery &&', 'const canRetry =\n            false &&\n            !isReasoningRecovery &&'],
   ],
+  // 桌面端没有首页：第一次启动、标签页关完都留在工作区。
+  '/stores/workspaceStore.ts': [
+    ['showWelcome: true', 'showWelcome: false'],
+    ['showWelcome: isMobileAtStartup ? false : true', 'showWelcome: false'],
+  ],
+  '/stores/workspaceFactories.ts': [['showWelcome: true', 'showWelcome: false']],
   // 快捷键按系统显示；按钮上只留“渲染”。
   '/App.tsx': [
+    ["import { WelcomeScreen } from './components/WelcomeScreen';\n", 'const WelcomeScreen = () => null;\n'],
+    ['const shouldShowWelcome = showWelcome && !isShareEntry;', 'const shouldShowWelcome = false;'],
+    [
+      `                  {!capabilities.hasNativeMenu && (
+                    <HeaderIconLink
+                      href="/home/"
+                      title="回到首页"
+                      ariaLabel="回到首页"
+                      openInNewTab={false}
+                    >
+                      <HomeIcon size={16} />
+                    </HeaderIconLink>
+                  )}
+`,
+      '',
+    ],
+    // 编辑器里最后一个标签页关不掉，不然项目列表会被清成一个空项目。
+    ['closeTabLocal(id);\n      alignPreview', 'if (tabs.length > 1) closeTabLocal(id);\n      alignPreview'],
     ['aria-label="渲染 (⌘↵)"', 'aria-label="渲染"'],
     ['title="渲染 (⌘↵)"', `title=${keysTitle('渲染', '⌘↩', 'Ctrl+Enter')}`],
     ['>渲染 (⌘↵)</span>', '>渲染</span>'],
