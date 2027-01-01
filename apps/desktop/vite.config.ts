@@ -127,6 +127,7 @@ function uiOverrides(): Plugin {
 
 /** 内核有、Web 端没有的工具：界面上的名字和图标。 */
 const kernelTools: Record<string, { label: string; icon: string }> = {
+  outline_assembly: { label: '定总体方案', icon: 'TbClipboardList' },
   plan_parts: { label: '定零件计划', icon: 'TbClipboardList' },
   build_part: { label: '做零件', icon: 'TbFileCode' },
   install_group: { label: '装入部件', icon: 'TbTarget' },
@@ -147,13 +148,13 @@ const entries = (field: 'label' | 'icon') =>
 /** apps/ui 里按工具名列的名单，补上内核的工具：文件 → [在哪句后面, 加什么]。 */
 const toolLists: Record<string, Array<[string, string]>> = {
   '/components/AiWorkProcess.tsx': [
-    ['const IMAGE_RESULT_TOOL_NAMES = new Set([', names(['build_part', 'install_group', 'simulate'])],
+    ['const IMAGE_RESULT_TOOL_NAMES = new Set([', names(['outline_assembly', 'build_part', 'install_group', 'simulate'])],
     ['const TOOL_ICONS: Record<string, IconType> = {', entries('icon')],
   ],
   '/utils/toolCallSummary.ts': [['const TOOL_DISPLAY_NAMES: Record<string, string> = {', entries('label')]],
   '/utils/modelingProgress.ts': [
-    ['const MODELING_MARKER_TOOLS = new Set([', names(['plan_parts', 'build_part', 'install_group'])],
-    ['const PLAN_TOOLS = new Set([', names(['plan_parts', 'set_acceptance'])],
+    ['const MODELING_MARKER_TOOLS = new Set([', names(['outline_assembly', 'plan_parts', 'build_part', 'install_group'])],
+    ['const PLAN_TOOLS = new Set([', names(['outline_assembly', 'plan_parts', 'set_acceptance'])],
     ['const BUILD_TOOLS = new Set([', names(['build_part', 'install_group'])],
     ['const VERIFY_TOOLS = new Set([', names(['simulate', 'final_check', 'review_details'])],
   ],
@@ -277,10 +278,20 @@ import { useCustomizerSource } from ${desktopModule('paramsFile.ts')};`],
       'if (!measured || measured.bounds.right - measured.bounds.left < measured.pet.width) return;\n      const current = offsetRef.current;',
     ],
   ],
+  // 半透明的零件不写深度，几块玻璃前后叠着时后面的才看得见；玻璃表面也更光滑。
+  '/services/preview3dModel.ts': [
+    ['          transparent: materialTransparent,\n', '          transparent: materialTransparent,\n          depthWrite: !materialTransparent,\n'],
+    ['roughness: sceneStyle.material.roughness,', 'roughness: materialTransparent ? 0.08 : sceneStyle.material.roughness,'],
+  ],
   // 预览窄的时候工具条只剩图标，“建模工作台”不能和“生成检查”用同一个。
   '/components/ThreeViewer.tsx': [
     ["import { TbAlertTriangle, TbCube,", "import { TbAlertTriangle, TbCube, TbHammer,"],
     ['<TbTool aria-hidden size={16} />\n      <span>建模工作台', '<TbHammer aria-hidden size={16} />\n      <span>建模工作台'],
+    // 视口按需出帧，控制器却要等下一帧才接受下一次拖动：停住再松手就没有下一帧，之后怎么拖都不动，
+    // 要等别的事触发重画。开始拖时先补一帧。
+    ["import { Canvas, useFrame, useThree } from '@react-three/fiber';", "import { Canvas, invalidate as redraw, useFrame, useThree } from '@react-three/fiber';"],
+    ['const introAnimatedViewerIds = new Set<string>();', 'const introAnimatedViewerIds = new Set<string>();\nconst wakeControls = () => redraw();'],
+    ['enabled={cameraControlsEnabled}', 'enabled={cameraControlsEnabled}\n              onStart={wakeControls}'],
     // 正交取景原来用 fitToBox：它会把视角转到最近的正侧面再放大到占满，长条形的模型一点就只剩一个巨大的端面。
     // 改成和透视一样按包围球取景：视角不动，大小也接得上。
     [

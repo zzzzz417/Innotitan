@@ -12,6 +12,7 @@ pub mod design_state;
 pub mod modeling;
 pub mod multipart;
 pub mod hardware;
+pub mod outline;
 pub mod part_plan;
 pub mod reference;
 pub mod review;
@@ -107,6 +108,7 @@ pub fn definitions(caps: ToolCaps) -> Vec<FunctionTool> {
         }
     }
     tools.push(acceptance::definition());
+    tools.push(outline::definition());
     tools.extend(part_plan::definitions());
     if caps.detail_review {
         tools.push(review::definition());
@@ -541,6 +543,7 @@ impl Toolbox {
             },
             simulate::MATERIALS => self.list_materials(),
             acceptance::NAME => self.set_acceptance(&args),
+            outline::NAME => self.outline_assembly(&args).await,
             part_plan::PLAN => self.plan_parts(&args).await,
             part_plan::BUILD => self.build_part(&args).await,
             part_plan::INSTALL => self.install_group(&args).await,

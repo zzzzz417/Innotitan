@@ -3,13 +3,15 @@
 //! 按计划生成，模型不手写摆放代码。
 //!
 //! 零件多的模型再分部件（显卡、电源、机箱）：一次只做一个部件，做完整体查一遍；全部做好后用
-//! `install_group` 按顺序一个一个装进总装，每装一个就查干涉、接触和该空出来的地方。
+//! `install_group` 按顺序一个一个装进总装，每装一个就查干涉、接触和该空出来的地方。部件从总体方案
+//! （`outline.rs`）来，方案里的每个使用动作最后都要核对够不够得着。
 //!
 //! 一个零件一个文件：
 //! ```text
 //! main.scad            装配和拆件，内核生成
 //! params.scad          共用参数和辅助模块
 //! parts/lid.scad       一个零件，末尾调用一次，单独打开也能看
+//! parts/gpu/card.scad  分了部件的，一个部件一个目录
 //! parts/hardware.scad  标准件
 //! ```
 //! 主文件 `use` 零件，末尾的调用不会漏进装配。入口不叫 `main.scad` 时，参数文件和目录加上它的名字。
@@ -29,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::hardware::{self, Hardware};
+use super::outline::{self, INSIDE, Outline};
 use super::vision::{contact_sheet, default_section_view};
 use super::{ToolOutput, Toolbox, acceptance, is_empty_model, multipart};
 use crate::limits::ToolLimits;
@@ -46,11 +49,11 @@ pub const INSTALL: &str = "install_group";
 pub const NOT_INSTALLED: &str = "Not installed yet: ";
 
 const MAX_PARTS: usize = 48;
-const MAX_GROUPS: usize = 12;
+pub(super) const MAX_GROUPS: usize = 12;
 /// 部件之间的装配方式：前四种管定位，后五种管固定。
 const LOCATING: [&str; 4] = ["plug", "slot", "rail", "seat"];
 const SECURING: [&str; 5] = ["screw", "clip", "press_fit", "glue", "free"];
-const DIRECTIONS: [&str; 6] = ["+x", "-x", "+y", "-y", "+z", "-z"];
+pub(super) const DIRECTIONS: [&str; 6] = ["+x", "-x", "+y", "-y", "+z", "-z"];
 /// 图里最多放几处接口的特写。
 const MAX_JOINT_VIEWS: usize = 4;
 /// 部件查了这么多次还不过就先放行，收尾时再拦。
@@ -71,18 +74,26 @@ const LAYOUT_GAP: f64 = 10.0;
 const GROUND_TOLERANCE: f64 = 0.01;
 const MAX_LISTED: usize = 12;
 const CELL: (u32, u32) = (600, 450);
+/// 再透就看不见了：截图按透明度抽样画，低于八分之一的一个点都不画。
+const MIN_OPACITY: f64 = 0.15;
 const COLORS: [&str; 8] = ["SteelBlue", "Orange", "SeaGreen", "Silver", "Tomato", "Gold", "MediumPurple", "DimGray"];
+const HARDWARE_COLOR: &str = "Silver";
+/// 干涉类问题的开头几个字，出现了就提醒先找原因。
+const CLASHES: [&str; 3] = ["occupy the same space", "blocks the ", "runs into"];
+const CAUSES: &str = "Parts that clash are a symptom. Find the cause before changing anything, in this order: (1) wrong type or standard: does this model of part fit the other one at all, e.g. board format and case, cooler height and case width? (2) wrong size: compare both parts with the real specification and look for a number typed by hand instead of a shared value; (3) wrong position, orientation or origin; (4) wrong installation order or direction. Say which one it is and correct it at its source: the plan, the shared value or the placement. Do not shift, shrink or cut a part, or mark the joint as overlap, only to silence the message.";
 
 pub const GUIDANCE: &str = r#"Part-by-part workflow. Use it for every new model with 2 or more separate parts, and when redoing or broadly improving an existing multi-part model:
-1. plan_parts first. Put every shared parameter in `shared`, and everything two parts must agree on as a named value there: seat heights, hole patterns, slot pitch, port positions, clearances. A number that two parts both type by hand will drift apart. For each part fix its size, visible features, connections, print pose and placement in the assembly before writing any geometry.
-2. When the real object consists of subassemblies, or has more than about 8 parts, divide it into `groups`: a desktop computer into case, motherboard with CPU, cooler and memory, power supply, graphics card, side panel. Split each group into the parts the real one has (a graphics card: board, heatsink, shroud, fans, bracket, screws) instead of modelling it as one block. List the groups in installation order, the base that holds the others first; the origin of a group is its mounting point.
+1. Outline first. When the real object consists of subassemblies, or has more than about 8 parts, call outline_assembly before anything else. Fix its main components (a desktop computer: case, motherboard, power supply, graphics card, cooler), the real type or standard each one follows, its overall size, its place, and every use: what the user plugs in, presses, opens, inserts or looks at, and from which side. Research standard dimensions instead of guessing them. Look at the boxes and settle the layout here; it is cheap now and expensive later. A simple model with a few parts skips this step and needs no groups.
+2. Then plan_parts. Put every shared parameter in `shared`, and everything two parts must agree on as a named value there: seat heights, hole patterns, slot pitch, port positions, clearances. A number that two parts both type by hand will drift apart. For each part fix its size, visible features, connections, print pose and placement in the assembly before writing any geometry.
+   With an outline, every component becomes a group of the same name, in installation order, the base that holds the others first; the origin of a group is its mounting point. Split each group into the pieces that are really made or bought separately: one stamped bracket, one moulded shroud, one circuit board, one glass panel, every kind of screw (a graphics card: board, heatsink, shroud, fans, bracket, screws). Do not model a group as one block, and do not split what is made in one piece.
+   Give each part the color of its real material, and `opacity` when it is see-through: a glass or acrylic panel must show what is behind it. Neighbouring parts must be easy to tell apart; where the real ones look the same, vary the shade. A part with several materials (a green board with black chips and gold contacts) colors its sections itself.
 3. build_part, one part per call, one group at a time. Within a group start with the small and inner pieces and end with the housing or frame around them. Give each part your full attention: write its complete final geometry with all planned features, using the shared names on both sides of every joint. The application renders the part alone, compares it with the plan, tests it against its group, and shows close-ups. When the last part of a group is done it checks and shows the whole group; fix what it reports before starting the next group. Look at the pictures critically and fix crude spots at once.
    Before planning, work out how the real object is put together, and do not wait for the user to ask. For every group answer: what locates it, what secures it, what carries power, signal or load, from which direction it goes in, and whether a hand and a screwdriver can reach. Write the answers as `mounts` and `insert` of the group, and give both sides the matching geometry. In a desktop computer, for example: the graphics card's gold fingers plug into the PCIe slot of the motherboard, and its bracket sits in the expansion slot of the case and is held there by a screw; memory plugs into its slots and is held by the latches; the cooler seats on the CPU and is screwed to the board; the motherboard rests on standoffs, is screwed down, and shows its ports through the rear opening; the power supply sits on the case floor with its outlet at the rear opening and four screws; fans are screwed to their grilles; a side panel hooks in and is fixed with thumb screws; every cable ends in a connector at both ends. Model sockets and slots (PCIe, memory, CPU) as parts of their own, so that the application can measure how deep the mating part goes in.
-4. When every group is built, call install_group for each group after the base, in the planned order. It tests the group against everything already installed, checks every mount (plugged in deep enough, screws gripping both sides, no obstacle in the insertion direction), and shows the assembly and a cut close-up of each mount. Fix a problem in the part, the placement or the shared value that causes it, then install the group again.
-5. State what must stay open in `clear`: airflow, plugs, screwdriver access, travel of a moving part. Those volumes prove that openings line up, which overlap checks cannot. For a grille, use one gap or the screw holes, not the whole opening.
-6. The application writes the files from the plan: params.scad holds `shared`, parts/<name>.scad holds one part with a preview call at its end, parts/hardware.scad holds the standard hardware, and the render target only includes and uses them and holds the generated assembly and parts branches with the model_mode control. Never create these files, their include and use lines or the generated sections yourself. A part file sees params.scad and the hardware, not the other parts: two parts agree through shared values only.
-7. Finally look at the whole assembly and adjust. A change belongs in one place. One part: its own file, with build_part, or with apply_edit and file_path for a few lines followed by build_part without source to check it again. A dimension that parts share: only params.scad, with apply_edit, followed by build_part without source for the parts it affects. Never override a shared value in the render target: the parts would not see it. To add or drop parts or change connections, call plan_parts again with the complete plan; parts that keep their name keep their source.
-Do not use this for a single part, or for a specific small edit to an existing model. A simple model with a few parts needs no groups."#;
+4. When every group is built, call install_group for each group after the base, in the planned order. It tests the group against everything already installed, checks every mount (plugged in deep enough, screws gripping both sides, no obstacle in the insertion direction), and shows the assembly and a cut close-up of each mount. When parts clash, first ask why: wrong type or standard, wrong size, wrong position or orientation, or wrong order. Correct that cause in the plan, the shared value, the part or the placement, then install the group again; never shift or trim a part just to make the message go away.
+5. State what must stay open in `clear`: airflow, plugs, screwdriver access, travel of a moving part. Those volumes prove that openings line up, which overlap checks cannot. For a grille, use one gap or the screw holes, not the whole opening. Every use of the outline needs such a volume, marked with `use`, on the part that really has the port, button or opening: from its surface to the outside, as wide as the plug or finger. Model the port itself with its real shape, and the opening in every wall in front of it. The application checks that the way is free, and the work is not finished while a use is missing or blocked.
+6. The application writes the files from the plan: params.scad holds `shared`, parts/<group>/<name>.scad (parts/<name>.scad without groups) holds one part with a preview call at its end, parts/hardware.scad holds the standard hardware, and the render target only includes and uses them and holds the generated assembly and parts branches with the model_mode control. Never create these files, their include and use lines or the generated sections yourself. A part file sees params.scad and the hardware, not the other parts: two parts agree through shared values only.
+7. Finally look at the whole assembly and adjust: shape, colors, and each use in turn, as if you were the user setting it up. A change belongs in one place. One part: its own file, with build_part, or with apply_edit and file_path for a few lines followed by build_part without source to check it again. A dimension that parts share: only params.scad, with apply_edit, followed by build_part without source for the parts it affects. Never override a shared value in the render target: the parts would not see it. To add or drop parts or change connections, call plan_parts again with the complete plan; parts that keep their name keep their source.
+Do not use this for a single part, or for a specific small edit to an existing model."#;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Connection {
@@ -109,6 +120,12 @@ struct Part {
     /// 装配里每一件的变换。
     placements: Vec<String>,
     color: String,
+    /// 不透明度，1 或不写就是实色；玻璃、亚克力小于 1。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    opacity: Option<f64>,
+    /// 源码里自己上了色：外面不能再套 `color()`，外层的会盖掉里层的颜色和透明度。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    own_colors: bool,
     /// 属于哪个部件；不分部件时为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     group: Option<String>,
@@ -124,6 +141,9 @@ struct Part {
 struct Clearance {
     what: String,
     shape: String,
+    /// 这块空间留给总体方案里的哪个使用动作。
+    #[serde(default, rename = "use", skip_serializing_if = "Option::is_none")]
+    serves: Option<String>,
 }
 
 /// 部件装到别处的一个接口：金手指插进插槽、挡板用螺丝锁在机箱上。
@@ -143,7 +163,7 @@ struct Mount {
 
 /// 部件：先单独做好、查好，再整个装进去。列出的顺序就是安装顺序，第一个是基座。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct Group {
+pub(super) struct Group {
     name: String,
     role: String,
     /// 从部件坐标系到总装的变换。
@@ -172,7 +192,7 @@ pub(super) struct Plan {
     target: String,
     shared: String,
     #[serde(default)]
-    groups: Vec<Group>,
+    pub(super) groups: Vec<Group>,
     parts: Vec<Part>,
     /// 还没写进项目的文件，检查时盖在磁盘上的内容前面。
     #[serde(skip)]
@@ -199,13 +219,19 @@ impl Plan {
         format!("{folder}{prefix}params.scad")
     }
 
-    /// 主文件里 `use` 的写法。
+    /// 主文件里 `use` 的写法。分了部件的放进部件的目录，标准件大家共用。
     fn used_as(&self, part: &Part) -> String {
-        format!("{}parts/{}.scad", self.place().1, part.file_stem())
+        let folder = part.group.as_ref().filter(|_| part.hardware.is_none()).map_or(String::new(), |g| format!("{g}/"));
+        format!("{}parts/{folder}{}.scad", self.place().1, part.file_stem())
     }
 
     fn part_path(&self, part: &Part) -> String {
         format!("{}{}", self.place().0, self.used_as(part))
+    }
+
+    /// 零件现在的文件：已经在用的留在原处（以前没有部件目录，或者换过部件），没有的按计划放。
+    fn path_in(&self, source: &str, part: &Part) -> String {
+        used_in(source, part).map_or_else(|| self.part_path(part), |used| format!("{}{used}", self.place().0))
     }
 
     fn include_line(&self) -> String {
@@ -288,6 +314,15 @@ impl Plan {
 }
 
 impl Part {
+    /// 给零件的调用上色。
+    fn painted(&self, call: &str) -> String {
+        match self.opacity {
+            _ if self.own_colors => call.to_string(),
+            Some(opacity) => format!("color(\"{}\", {}) {call}", self.color, format_number(opacity)),
+            None => format!("color(\"{}\") {call}", self.color),
+        }
+    }
+
     /// 标准件都在一个文件里。
     fn file_stem(&self) -> &str {
         if self.hardware.is_some() { HARDWARE_FILE } else { &self.name }
@@ -318,7 +353,8 @@ fn clear_schema() -> Value {
         "type": "object",
         "properties": {
             "what": {"type": "string", "description": "What needs the space."},
-            "shape": {"type": "string", "description": "One OpenSCAD primitive with its transforms, without a semicolon."}
+            "shape": {"type": "string", "description": "One OpenSCAD primitive with its transforms, without a semicolon."},
+            "use": {"type": "string", "description": "Name of the use from the outline that needs this space. The volume then starts at the surface of the port, button or opening without cutting into this part, and reaches past the outside of the assembly on the side the use comes from."}
         },
         "required": ["what", "shape"],
         "additionalProperties": false
@@ -393,7 +429,8 @@ pub fn definitions() -> Vec<FunctionTool> {
                             }},
                             "print": print_schema(),
                             "placements": placements_schema(),
-                            "color": {"type": "string", "description": "CSS color name for the assembly view. Optional."}
+                            "color": {"type": "string", "description": "Color of the real material: a CSS color name or #rrggbb. Used only when the source of the part has no color() of its own."},
+                            "opacity": {"type": "number", "minimum": MIN_OPACITY, "maximum": 1, "description": "Below 1 for a see-through part: about 0.3 for clear glass or acrylic, 0.5 for tinted glass. Leave it out for solid materials."}
                         },
                         "required": ["name", "role", "placements"],
                         "additionalProperties": false
@@ -410,7 +447,7 @@ pub fn definitions() -> Vec<FunctionTool> {
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "description": "Part name from the plan."},
-                    "source": {"type": "string", "description": "Complete source of the part: module <name>() with its final geometry in its local frame, plus private helper modules if needed (prefix their names with the part name). No top-level geometry, no include of params.scad, and no calls to other planned parts except the standard hardware; the application adds the includes and a preview call."},
+                    "source": {"type": "string", "description": "Complete source of the part: module <name>() with its final geometry in its local frame, plus private helper modules if needed (prefix their names with the part name). A part that shows several materials or colors sets color() on every section itself, around complete solids rather than inside a difference; the planned color is then not applied. No top-level geometry, no include of params.scad, and no calls to other planned parts except the standard hardware; the application adds the includes and a preview call."},
                     "size": size_schema(),
                     "print": print_schema(),
                     "placements": placements_schema(),
@@ -440,7 +477,7 @@ pub fn definitions() -> Vec<FunctionTool> {
 // 参数
 // ---------------------------------------------------------------------------
 
-fn invalid(at: &str, problem: &str) -> String {
+pub(super) fn invalid(at: &str, problem: &str) -> String {
     format!("❌ Invalid {at}: {problem}")
 }
 
@@ -453,7 +490,7 @@ fn fragment(text: &str, at: &str) -> Result<String, String> {
     Ok(text.to_string())
 }
 
-fn required_text(value: &Value, key: &str, at: &str) -> Result<String, String> {
+pub(super) fn required_text(value: &Value, key: &str, at: &str) -> Result<String, String> {
     match value[key].as_str().map(str::trim) {
         Some(text) if !text.is_empty() => Ok(text.to_string()),
         _ => Err(invalid(&format!("{at}{key}"), "a non-empty string is required.")),
@@ -486,7 +523,10 @@ fn parse_placements(value: &Value, at: &str) -> Result<Vec<String>, String> {
 
 fn parse_clear(value: &Value, at: &str) -> Result<Vec<Clearance>, String> {
     let at = format!("{at}clear.");
-    let parse = |c: &Value| Ok(Clearance { what: required_text(c, "what", &at)?, shape: fragment(&required_text(c, "shape", &at)?, &at)? });
+    let parse = |c: &Value| {
+        let serves = c["use"].as_str().map(str::trim).filter(|u| !u.is_empty()).map(str::to_string);
+        Ok(Clearance { what: required_text(c, "what", &at)?, shape: fragment(&required_text(c, "shape", &at)?, &at)?, serves })
+    };
     value.as_array().into_iter().flatten().map(parse).collect()
 }
 
@@ -536,7 +576,7 @@ fn check_mounts(groups: &[Group], parts: &[Part]) -> Result<(), String> {
 }
 
 /// 方向对应的轴和正负。
-fn direction(insert: &str) -> Option<(usize, f64)> {
+pub(super) fn direction(insert: &str) -> Option<(usize, f64)> {
     let index = DIRECTIONS.iter().position(|d| *d == insert)?;
     Some((index / 2, if index % 2 == 0 { 1.0 } else { -1.0 }))
 }
@@ -568,7 +608,7 @@ fn parse_groups(value: &Value) -> Result<Vec<Group>, String> {
     Ok(groups)
 }
 
-static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*$").unwrap());
+pub(super) static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*$").unwrap());
 static COLOR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(#[0-9A-Fa-f]{3,8}|[A-Za-z]+)$").unwrap());
 /// 顶层的模块、函数和变量名。
 static DEFINITIONS: LazyLock<Regex> =
@@ -629,6 +669,10 @@ fn parse_plan(args: &Value, target: &str, scale: f64) -> Result<Plan, String> {
             None => (parse_size(&value["size"], &at)?, parse_print(&value["print"], &at)?),
         };
         let color = value["color"].as_str().map(str::trim).filter(|c| COLOR.is_match(c));
+        if color.is_none() && hardware.is_none() && !groups.is_empty() {
+            return Err(invalid(&at, "color is required in a model with groups: the color of the real material, as a CSS color name or #rrggbb."));
+        }
+        let fallback = if hardware.is_some() { HARDWARE_COLOR } else { COLORS[index % COLORS.len()] };
         parts.push(Part {
             role: required_text(value, "role", &at)?,
             size,
@@ -640,7 +684,9 @@ fn parse_plan(args: &Value, target: &str, scale: f64) -> Result<Plan, String> {
             clear: parse_clear(&value["clear"], &at)?,
             group,
             hardware,
-            color: color.unwrap_or(COLORS[index % COLORS.len()]).to_string(),
+            color: color.unwrap_or(fallback).to_string(),
+            opacity: value["opacity"].as_f64().filter(|o| *o < 1.0).map(|o| o.max(MIN_OPACITY)),
+            own_colors: false,
             name,
         });
     }
@@ -685,6 +731,43 @@ fn parse_plan(args: &Value, target: &str, scale: f64) -> Result<Plan, String> {
         }
     }
     Ok(plan)
+}
+
+/// 部件要和总体方案里的大件对得上，每个使用动作都要有零件认领。
+fn check_outline(outline: &Outline, plan: &Plan) -> Result<(), String> {
+    let (components, groups): (Vec<&str>, Vec<&str>) = (outline.components.iter().map(|c| c.name.as_str()).collect(), plan.groups.iter().map(|g| g.name.as_str()).collect());
+    if let Some(name) = components.iter().find(|c| !groups.contains(c)).or(groups.iter().find(|g| !components.contains(g))) {
+        return Err(invalid("groups", &format!("{name} is not both a group and a component of the outline. Use one group per component with the same name ({}), or call {} again if the breakdown has changed.", components.join(", "), outline::NAME)));
+    }
+    for part in &plan.parts {
+        check_served(outline, part)?;
+    }
+    let unserved: Vec<String> = outline.uses.iter().filter(|u| servers(plan, u).is_empty()).map(|u| format!("{} ({}) at {}", u.name, u.action, u.component)).collect();
+    if unserved.is_empty() {
+        return Ok(());
+    }
+    Err(invalid("clear", &format!("nothing in the plan lets the user do this:\n{}\nPlan the real port, button or opening as a part or feature of that component, and give its part a clear volume with \"use\" set to that name.", list(&unserved))))
+}
+
+/// 一个零件认领的使用动作是不是真有，是不是它那个部件的。
+fn check_served(outline: &Outline, part: &Part) -> Result<(), String> {
+    for name in part.clear.iter().filter_map(|c| c.serves.as_ref()) {
+        let at = format!("part {}: clear.use", part.name);
+        let Some(found) = outline.uses.iter().find(|u| u.name == *name) else {
+            let names: Vec<&str> = outline.uses.iter().map(|u| u.name.as_str()).collect();
+            return Err(invalid(&at, &format!("{name} is not a use of the outline. Its uses: {}.", names.join(", "))));
+        };
+        if part.group.as_ref() != Some(&found.component) {
+            return Err(invalid(&at, &format!("{name} belongs to {}, so a part of that group must carry it.", found.component)));
+        }
+    }
+    Ok(())
+}
+
+/// 给这个使用动作留了空间的零件。
+fn servers<'a>(plan: &'a Plan, wanted: &outline::Use) -> Vec<(&'a Part, &'a Clearance)> {
+    let own = plan.parts.iter().filter(|p| p.group.as_ref() == Some(&wanted.component));
+    own.flat_map(|p| p.clear.iter().map(move |c| (p, c))).filter(|(_, c)| c.serves.as_ref() == Some(&wanted.name)).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -742,7 +825,7 @@ fn hardware_file(plan: &Plan, scale: f64) -> Result<String, String> {
         let Some(spec) = &part.hardware else { continue };
         let made = hardware::generate(&part.name, spec, scale)?;
         modules.push(made.source.trim().to_string());
-        row.push(format!("translate([{}, 0, 0]) {}", format_number(x), prefixed(&made.print, &part.name)));
+        row.push(part.painted(&format!("translate([{}, 0, 0]) {}", format_number(x), prefixed(&made.print, &part.name))));
         x += made.size[0].parse::<f64>().unwrap_or(10.0 * scale) + 5.0 * scale;
     }
     Ok(format!("// Standard hardware, generated from the part plan.\n\n{}\n\n{}", modules.join("\n\n"), preview(&row.join("\n"))))
@@ -765,30 +848,44 @@ fn without_preview(file: &str) -> String {
 }
 
 /// 一个零件的文件。
-fn part_file(plan: &Plan, part: &Part, code: &str) -> String {
-    let hardware = if plan.has_hardware() { format!("use <{HARDWARE_FILE}.scad>\n") } else { String::new() };
-    format!("include <../{}params.scad>\n{hardware}\n{}\n\n{}", plan.place().1, code.trim(), preview(&prefixed(&part.print, &part.name)))
+fn part_file(plan: &Plan, part: &Part, path: &str, code: &str) -> String {
+    // 从 `parts` 往下还有几层目录。
+    let up = "../".repeat(path[plan.place().0.len()..].matches('/').count().saturating_sub(1));
+    let hardware = if plan.has_hardware() { format!("use <{up}{HARDWARE_FILE}.scad>\n") } else { String::new() };
+    format!("include <{up}../{}params.scad>\n{hardware}\n{}\n\n{}", plan.place().1, code.trim(), preview(&part.painted(&prefixed(&part.print, &part.name))))
 }
 
 /// 零件文件里模型写的部分：去掉内核加的引用和末尾的调用。
 fn part_code(plan: &Plan, file: &str) -> String {
-    let added = [format!("include <../{}params.scad>", plan.place().1), format!("use <{HARDWARE_FILE}.scad>")];
+    let params = format!("{}params.scad>", plan.place().1);
+    let hardware = format!("{HARDWARE_FILE}.scad>");
+    let added = |line: &str| {
+        let line = line.trim();
+        line.strip_prefix("include <../").is_some_and(|l| l.trim_start_matches("../") == params) || line.strip_prefix("use <").is_some_and(|l| l.trim_start_matches("../") == hardware)
+    };
     let code = without_preview(file);
-    let lines: Vec<&str> = code.lines().filter(|l| !added.iter().any(|a| a == l.trim())).collect();
+    let lines: Vec<&str> = code.lines().filter(|l| !added(l)).collect();
     lines.join("\n").trim().to_string()
 }
 
 /// 主文件加一行 `use`，已经有了就不动。`source` 是去掉装配段的主文件。
 fn use_part(plan: &Plan, source: &str, part: &Part) -> String {
-    let line = format!("use <{}>", plan.used_as(part));
-    if source.lines().any(|l| l.trim() == line) { source.to_string() } else { format!("{}\n{line}\n", source.trim_end()) }
+    if used_in(source, part).is_some() { source.to_string() } else { format!("{}\nuse <{}>\n", source.trim_end(), plan.used_as(part)) }
+}
+
+/// 主文件 `use` 的是零件的哪个文件，有没有部件目录都认。
+fn used_in<'a>(source: &'a str, part: &Part) -> Option<&'a str> {
+    let file = format!("{}.scad", part.file_stem());
+    source.lines().filter_map(|l| l.trim().strip_prefix("use <")?.strip_suffix('>')).find(|path| {
+        let steps: Vec<&str> = path.split('/').collect();
+        let own = (2..=3).contains(&steps.len()) && steps.last() == Some(&file.as_str());
+        own && (steps[0] == "parts" || steps[0].ends_with("-parts"))
+    })
 }
 
 /// 两种写法都认：文件里有它的一段，或者 `use` 了它的文件。
 fn is_built(source: &str, part: &Part) -> bool {
-    let file = format!("parts/{}.scad>", part.file_stem());
-    let used = |line: &str| line.trim().strip_prefix("use <").and_then(|l| l.strip_suffix(&file)).is_some_and(|before| before.is_empty() || before.ends_with('-'));
-    part_region(source, &part.name).is_some() || source.lines().any(used)
+    part_region(source, &part.name).is_some() || used_in(source, part).is_some()
 }
 
 /// 单文件写法里一个零件的源码，不含标记行。
@@ -828,7 +925,7 @@ fn prefixed(prefix: &str, name: &str) -> String {
 }
 
 fn placed(plan: &Plan, part: &Part) -> String {
-    plan.placements(part).iter().map(|at| format!("    color(\"{}\") {}\n", part.color, prefixed(at, &part.name))).collect()
+    plan.placements(part).iter().map(|at| format!("    {}\n", part.painted(&prefixed(at, &part.name)))).collect()
 }
 
 /// 装配和拆件两个分支。拆件一行行排开，位置用尺寸表达式写，拖动参数时间距不变。
@@ -888,8 +985,13 @@ fn overlap_box(a: &Bounds, b: &Bounds) -> bool {
     (0..3).all(|i| a.min[i] < b.max[i] && b.min[i] < a.max[i])
 }
 
-fn list(issues: &[String]) -> String {
+pub(super) fn list(issues: &[String]) -> String {
     issues.iter().map(|i| format!("- {i}")).collect::<Vec<_>>().join("\n")
+}
+
+/// 有干涉时附上的话：先找原因。
+fn causes(issues: &[String]) -> String {
+    if issues.iter().any(|i| CLASHES.iter().any(|c| i.contains(c))) { format!("\n{CAUSES}") } else { String::new() }
 }
 
 fn dims(size: [f64; 3]) -> String {
@@ -921,7 +1023,7 @@ impl Toolbox {
     }
 
     /// 当前渲染目标的计划。
-    fn current_plan(&self) -> Option<&Plan> {
+    pub(super) fn current_plan(&self) -> Option<&Plan> {
         self.plan.as_ref().filter(|p| Some(p.target.as_str()) == self.project.render_target())
     }
 
@@ -964,6 +1066,9 @@ impl Toolbox {
         let started = assembly_region(&source).is_some();
         let plan = self.current_plan().filter(|_| started || is_untouched_starter(&source));
         let Some(plan) = plan else {
+            if is_untouched_starter(&source) && self.outline().is_some() {
+                return format!("{}\nNo parts are planned yet: call {PLAN} next.", self.outline_context());
+            }
             if !matches!(multipart::contract(&source), multipart::Contract::Declared { .. }) {
                 return String::new();
             }
@@ -978,11 +1083,15 @@ impl Toolbox {
         let groups = if plan.groups.is_empty() { String::new() } else { format!("Groups in installation order: {}\nParts: ", json!(plan.groups)) };
         let shared = if started { String::new() } else { format!("\nShared source:\n{}", plan.shared) };
         let files = match (started, plan.is_split(&source)) {
-            (true, true) => format!("Files: shared values in {}, each part in its own {}parts/<name>.scad, the generated assembly in {target}.\n", plan.params_path(), plan.place().0.to_string() + &plan.place().1),
+            (true, true) => {
+                let folder = if plan.groups.is_empty() { "" } else { "<group>/" };
+                format!("Files: shared values in {}, each part in its own {}parts/{folder}<name>.scad, the generated assembly in {target}.\n", plan.params_path(), plan.place().0.to_string() + &plan.place().1)
+            }
             (true, false) => format!("All parts are in {target}. Keep it that way unless the user asks for one file per part.\n"),
             _ => String::new(),
         };
-        format!("Part plan of {} ({state}):\n{files}{groups}{}{shared}", plan.target, json!(plan.parts))
+        let outline = if plan.groups.is_empty() { String::new() } else { format!("{}\n", self.outline_context()) };
+        format!("{}Part plan of {} ({state}):\n{files}{groups}{}{shared}", outline.trim_start(), plan.target, json!(plan.parts))
     }
 
     /// 编译一份临时源码，不改文件。有错误时返回错误说明；没有几何不算错误。
@@ -1121,6 +1230,14 @@ impl Toolbox {
         if !started {
             self.may_start(&target, &current)?;
         }
+        // 以前没有总体方案就做起来的模型，照原样接着改。
+        if !plan.groups.is_empty() {
+            match self.outline() {
+                Some(outline) => check_outline(&outline, &plan)?,
+                None if started => {}
+                None => return Err(format!("❌ A model with groups starts with its outline. Call {} first: the main components with their real specification, size and place, and everything the user does with the product. Then plan the parts of each component.", outline::NAME)),
+            }
+        }
         let was_split = started && plan.is_split(&current);
         let split = !started || was_split || args["split_files"] == true;
         // 名字没变的零件，留下它们的源码。
@@ -1129,10 +1246,15 @@ impl Toolbox {
             .iter()
             .filter(|p| started && p.hardware.is_none() && is_built(&current, p))
             .filter_map(|p| {
-                let code = if was_split { part_code(&plan, &self.project.read_file(&plan.part_path(p))?) } else { region_code(&current, &p.name)? };
-                Some((p.clone(), code))
+                let code = if was_split { part_code(&plan, &self.project.read_file(&plan.path_in(&current, p))?) } else { region_code(&current, &p.name)? };
+                Some((Part { own_colors: has_own_colors(&code), ..p.clone() }, code))
             })
             .collect();
+        for (part, _) in &kept {
+            if let Some(index) = plan.part(&part.name) {
+                plan.parts[index].own_colors = part.own_colors;
+            }
+        }
         if split {
             // 已经在用的文件是这份计划自己的，其余位置上的要先核对。
             let used: Vec<String> = if was_split { references(&target, &current).into_iter().map(|r| r.path).collect() } else { Vec::new() };
@@ -1164,8 +1286,8 @@ impl Toolbox {
             let mut next = top;
             for (part, code) in &kept {
                 next = if split {
-                    let file = part_file(&plan, part, code);
                     let path = plan.part_path(part);
+                    let file = part_file(&plan, part, &path, code);
                     self.draft(&mut plan, path, file);
                     use_part(&plan, &next, part)
                 } else {
@@ -1230,6 +1352,7 @@ impl Toolbox {
             self.may_replace(&plan.params_path())?;
             self.split_skeleton(&mut plan)?
         };
+        let outline = self.outline();
         let part = &mut plan.parts[index];
         if args["size"].is_object() {
             part.size = parse_size(&args["size"], "")?;
@@ -1242,9 +1365,12 @@ impl Toolbox {
         }
         if args["clear"].is_array() {
             part.clear = parse_clear(&args["clear"], "")?;
+            if let Some(outline) = outline.filter(|_| part.group.is_some()) {
+                check_served(&outline, part)?;
+            }
         }
-        let part = part.clone();
-        let path = plan.part_path(&part);
+        let mut part = part.clone();
+        let path = plan.path_in(&base, &part);
         let built = is_built(&base, &part);
         let code = match args["source"].as_str() {
             Some(_) if part.hardware.is_some() => {
@@ -1271,13 +1397,16 @@ impl Toolbox {
             }
             None => None,
         };
+        let written = code.clone().or_else(|| region_code(&base, &name));
+        part.own_colors = part.hardware.is_none() && written.is_some_and(|code| has_own_colors(&code));
+        plan.parts[index].own_colors = part.own_colors;
         let rejected = |e: String| format!("❌ {name} was not saved because it does not compile.\n\n{e}");
         let outside = format!("❌ {name} was not saved: the source has geometry outside a module. Define module {name}() and let the application place it.");
         // 零件文件单独编译，和用户打开它时看到的一样。
         let mut own_file = None;
         let source = match &code {
             Some(code) if split => {
-                let file = part_file(&plan, &part, code);
+                let file = part_file(&plan, &part, &path, code);
                 let stray = self.try_file(&plan, &path, &without_preview(&file)).await.map_err(rejected)?;
                 if !stray.off.trim().is_empty() {
                     return Err(outside);
@@ -1356,6 +1485,11 @@ impl Toolbox {
                 (false, true) => format!("\n⚠ Group {group} is complete, but does not pass yet."),
                 (false, false) => format!("\n⚠ Group {group} is complete, but has more problems:\n{}", list(&found)),
             };
+            note += &causes(&found);
+            // 和方案差太多只提醒：可能是方案估得粗，也可能是型号、尺寸错了。
+            if let Ok(Some(text)) = self.envelope_note(&plan, &source, &group).await {
+                note += &format!("\nNote: {text}");
+            }
             self.keep_plan(plan.clone());
             if let Ok(cells) = &mut sheet
                 && let Ok(more) = self.group_views(&plan, &source, &group).await
@@ -1369,7 +1503,7 @@ impl Toolbox {
         let status = if issues.is_empty() {
             format!("✅ {name} passes. {facts}")
         } else {
-            format!("⚠ {name} is saved, but it has problems. {facts}\n{}\nFix them before going on: in this part, in the plan, or in the mating part if that one is wrong.", list(&issues))
+            format!("⚠ {name} is saved, but it has problems. {facts}\n{}\nFix them before going on: in this part, in the plan, or in the mating part if that one is wrong.{}", list(&issues), causes(&issues))
         };
         let warnings = if warnings.is_empty() { String::new() } else { format!("\nCompiler warnings:\n{}", list(&warnings)) };
         let waiting = plan.not_installed();
@@ -1433,6 +1567,10 @@ impl Toolbox {
             let earlier: Vec<&str> = plan.groups[..index].iter().flat_map(|g| plan.members(&g.name)).collect();
             let (found, note) = self.mount_issues(&plan, &source, &plan.groups[index], &earlier).await?;
             issues.extend(found);
+            // 都装上了，再看用户用不用得上。
+            if plan.not_installed().iter().all(|g| *g == name) {
+                issues.extend(self.use_issues(&plan, &source).await?);
+            }
             Ok::<_, String>((issues, note))
         };
         let mut note = String::new();
@@ -1452,8 +1590,8 @@ impl Toolbox {
         self.keep_plan(plan.clone());
         let status = match (issues.is_empty(), forced) {
             (true, _) => format!("✅ {name} is installed."),
-            (false, false) => format!("⚠ {name} does not fit yet:\n{}\nFix the part, the shared value or the placement that causes it, then call {INSTALL} for {name} again.", list(&issues)),
-            (false, true) => format!("⚠ {name} is installed with unsolved problems, which the final check will report again:\n{}", list(&issues)),
+            (false, false) => format!("⚠ {name} does not fit yet:\n{}\nFix the part, the shared value or the placement that causes it, then call {INSTALL} for {name} again.{}", list(&issues), causes(&issues)),
+            (false, true) => format!("⚠ {name} is installed with unsolved problems, which the final check will report again:\n{}{}", list(&issues), causes(&issues)),
         };
         let waiting = plan.not_installed();
         let progress = if waiting.is_empty() {
@@ -1473,7 +1611,7 @@ impl Toolbox {
         let mut scene = source.to_string();
         for part in plan.parts.iter().filter(|p| p.group.as_deref() == Some(group)) {
             for at in &part.placements {
-                scene += &format!("\ncolor(\"{}\") {}", part.color, prefixed(at, &part.name));
+                scene += &format!("\n{}", part.painted(&prefixed(at, &part.name)));
             }
         }
         let rendered = self.try_source(plan, &format!("{scene}\n")).await?;
@@ -1628,7 +1766,7 @@ impl Toolbox {
     }
 
     /// 长度容差按毫米定，厘米和英寸缩小十倍。
-    fn length(&self, mm: f64) -> f64 {
+    pub(super) fn length(&self, mm: f64) -> f64 {
         if matches!(self.measurement_unit.as_str(), "cm" | "in") { mm / 10.0 } else { mm }
     }
 
@@ -1712,7 +1850,7 @@ impl Toolbox {
                 let all = |p: &Part| plan.placements(p).iter().map(|at| prefixed(at, &p.name)).collect::<Vec<_>>().join(" ");
                 let shared = format!("{source}\nintersection() {{ union() {{ {} }} union() {{ {} }} }}\n", all(a), all(b));
                 if let Some(where_) = self.solid_region(plan, &shared).await? {
-                    issues.push(format!("{} and {} occupy the same space in the assembly: {where_}. Move one, or cut a pocket with clearance.", a.name, b.name));
+                    issues.push(format!("{} and {} occupy the same space in the assembly: {where_}.", a.name, b.name));
                 }
             }
         }
@@ -1732,7 +1870,7 @@ impl Toolbox {
                     let body = plan.placements(other).iter().map(|at| prefixed(at, &other.name)).collect::<Vec<_>>().join(" ");
                     let blocked = format!("{source}\nintersection() {{ union() {{ {shape}}} union() {{ {body} }} }}\n");
                     if let Some(where_) = self.solid_region(plan, &blocked).await? {
-                        issues.push(format!("{} blocks the {} of {}: {where_}. Line the opening up with it, or move one of them.", other.name, clear.what, part.name));
+                        issues.push(format!("{} blocks the {} of {}: {where_}.", other.name, clear.what, part.name));
                     }
                 }
             }
@@ -1748,6 +1886,82 @@ impl Toolbox {
             }
         }
         Ok(issues)
+    }
+
+    /// 方案里的每件事用户做不做得到：有零件留了空间，从它的表面开始，一直通到外面，没被它自己堵住。
+    /// 别的零件有没有挡住，`fit_issues` 查过了。
+    async fn use_issues(&self, plan: &Plan, source: &str) -> Result<Vec<String>, String> {
+        let Some(outline) = self.outline().filter(|o| !plan.groups.is_empty() && !o.uses.is_empty()) else { return Ok(Vec::new()) };
+        let known = self.try_source(plan, source).await?.warnings;
+        let bodies: Vec<Bounds> = join_all(plan.parts.iter().map(|p| self.copies(plan, source, &p.name))).await.into_iter().collect::<Result<Vec<_>, _>>()?.into_iter().flatten().map(|(_, b)| b).collect();
+        let near = self.length(1.0);
+        let mut issues = Vec::new();
+        for wanted in &outline.uses {
+            let what = format!("{} ({})", wanted.name, wanted.action);
+            let servers = servers(plan, wanted);
+            if servers.is_empty() {
+                issues.push(format!("The user cannot do {what}: no part of {} keeps space for it. Give the part with the port, button or opening a clear volume with \"use\": \"{}\".", wanted.component, wanted.name));
+                continue;
+            }
+            // 有几件、几块空间的，有一处能用就行；都不行时报第一处。
+            let mut problem = None;
+            let mut reachable = false;
+            'search: for (part, clear) in servers {
+                for (at, own) in plan.placements(part).iter().zip(self.copies(plan, source, &part.name).await?) {
+                    let found = self.reach_problem(plan, source, &known, wanted, (part, at, &own.1), clear, &bodies, near).await?;
+                    reachable = found.is_none();
+                    if reachable {
+                        break 'search;
+                    }
+                    problem = problem.or(found);
+                }
+            }
+            if let Some(problem) = problem.filter(|_| !reachable) {
+                issues.push(format!("The user cannot do {what}: {problem}"));
+            }
+        }
+        Ok(issues)
+    }
+
+    /// 一件零件给一个使用动作留的空间有什么问题。
+    #[allow(clippy::too_many_arguments)]
+    async fn reach_problem(&self, plan: &Plan, source: &str, known: &[String], wanted: &outline::Use, (part, at, own): (&Part, &str, &Bounds), clear: &Clearance, bodies: &[Bounds], near: f64) -> Result<Option<String>, String> {
+        let shape = format!("{at} {};", clear.shape);
+        let probe = self.try_source(plan, &format!("{source}\n{shape}\n")).await?;
+        if probe.off.trim().is_empty() || probe.warnings.iter().any(|w| !known.contains(w)) {
+            return Ok(Some(format!("the clear volume of {} is empty or uses an unknown name.", part.name)));
+        }
+        let space = mesh::analyze_off(&probe.off)?.bounds;
+        if box_gap(&space, own) > near {
+            return Ok(Some(format!("the space kept for it does not start at {}, but {} away from it.", part.name, format_number(box_gap(&space, own)))));
+        }
+        let blocked = format!("{source}\nintersection() {{ {shape} {} }}\n", prefixed(at, &part.name));
+        if let Some(where_) = self.solid_region(plan, &blocked).await? {
+            return Ok(Some(format!("{} itself closes the way: {where_}. Cut the real opening into it, or start the volume at its surface.", part.name)));
+        }
+        let Some((axis, sign)) = direction(&wanted.from).filter(|_| wanted.from != INSIDE) else { return Ok(None) };
+        // 只看挡在这条路上的东西，别处伸出来的不算。
+        let beside = |b: &&Bounds| (0..3).filter(|k| *k != axis).all(|k| space.min[k] < b.max[k] && b.min[k] < space.max[k]);
+        let short = bodies.iter().filter(beside).map(|b| if sign > 0.0 { b.max[axis] - space.max[axis] } else { space.min[axis] - b.min[axis] }).fold(0.0, f64::max);
+        Ok((short > self.length(0.1)).then(|| {
+            format!("the space kept for it at {} ends {} before the outside on the {} side. Extend it past the outer surface, so that everything in the way is found, and open what is in front of it.", part.name, format_number(short), wanted.from)
+        }))
+    }
+
+    /// 部件做完后的实际外形和位置，与总体方案差得多时说一声。
+    async fn envelope_note(&self, plan: &Plan, source: &str, group: &str) -> Result<Option<String>, String> {
+        let Some(wanted) = self.outline().and_then(|o| o.components.into_iter().find(|c| c.name == group)) else { return Ok(None) };
+        let body: String = plan.parts.iter().filter(|p| p.group.as_deref() == Some(group)).map(|p| placed(plan, p)).collect();
+        let real = mesh::analyze_off(&self.try_source(plan, &format!("{source}\n{body}")).await?.off)?.bounds;
+        let box_ = wanted.bounds();
+        let off = (0..3).any(|k| (real.min[k] - box_.min[k]).abs().max((real.max[k] - box_.max[k]).abs()) > self.length(5.0).max(box_.size[k] * 0.1));
+        let corner = |b: &Bounds| b.min.map(format_number).join(", ");
+        Ok(off.then(|| {
+            format!(
+                "{group} takes up {} from ({}) in the assembly, but the outline says {} from ({}), {}. Find out which one is right: correct the group, its placement or the shared values, or call {} again with the better figures.",
+                dims(real.size), corner(&real), dims(box_.size), corner(&box_), wanted.standard, outline::NAME
+            )
+        }))
     }
 
     /// 一段源码渲染出来是不是有厚度的实体，是的话说出它在哪。贴合面和圆弧分段留下的薄片不算。
@@ -1806,15 +2020,20 @@ impl Toolbox {
             let earlier: Vec<&str> = plan.groups[..index].iter().flat_map(|g| plan.members(&g.name)).collect();
             issues.extend(self.mount_issues(plan, &source, group, &earlier).await?.0);
         }
+        issues.extend(self.use_issues(plan, &source).await?);
         // 问题没解决时先修问题，都好了还没走完安装的再提。
         let waiting = plan.not_installed();
         if issues.is_empty() && !waiting.is_empty() {
             issues.push(format!("Groups are not installed: {}. Install them in this order with {INSTALL}.", waiting.join(", ")));
         }
+        let clash = !causes(&issues).is_empty();
         let more = issues.len().saturating_sub(MAX_LISTED);
         issues.truncate(MAX_LISTED);
         if more > 0 {
             issues.push(format!("{more} more problems with the parts."));
+        }
+        if clash {
+            issues.push(CAUSES.into());
         }
         Ok(issues)
     }
@@ -1854,7 +2073,7 @@ impl Toolbox {
     fn part_in(&self, path: &str) -> Option<&Part> {
         let plan = self.current_plan()?;
         let main = self.project.read_file(&plan.target).filter(|source| plan.is_split(source))?;
-        plan.parts.iter().find(|p| plan.part_path(p) == path && is_built(&main, p))
+        plan.parts.iter().find(|p| is_built(&main, p) && plan.path_in(&main, p) == path)
     }
 
     /// 整个替换文件前的检查：多零件模型要走逐件的流程。
@@ -1949,7 +2168,13 @@ fn check_code(others: &[String], name: &str, code: &str) -> Result<(), String> {
 }
 
 static COMMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"//[^\n]*|(?s:/\*.*?\*/)").unwrap());
+static PAINTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bcolor\s*\(").unwrap());
 static CALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b([A-Za-z_]\w*)\s*\(").unwrap());
+
+/// 源码里有没有自己上色，注释里的不算。
+fn has_own_colors(code: &str) -> bool {
+    PAINTS.is_match(&COMMENT.replace_all(code, ""))
+}
 
 /// 零件文件之间互相看不到，调用别的零件只会得到一条警告和一块缺失的几何。
 fn check_calls(plan: &Plan, part: &Part, code: &str) -> Result<(), String> {
@@ -1961,7 +2186,7 @@ fn check_calls(plan: &Plan, part: &Part, code: &str) -> Result<(), String> {
     }
 }
 
-async fn shoot(off: &str, clip: Option<ClipBox>, azimuth: f64, elevation: f64, orthographic: bool) -> Result<Vec<u8>, String> {
+pub(super) async fn shoot(off: &str, clip: Option<ClipBox>, azimuth: f64, elevation: f64, orthographic: bool) -> Result<Vec<u8>, String> {
     let camera = Camera { azimuth, elevation, orthographic, width: CELL.0, height: CELL.1 };
     raster::capture(off, clip, camera).await.map_err(|e| e.to_string())
 }
@@ -2099,7 +2324,7 @@ mod tests {
         let main = f.file();
         assert!(main.contains("include <params.scad>\nuse <parts/hardware.scad>\nuse <parts/base.scad>\nuse <parts/lid.scad>\n") && !main.contains("module "), "{main}");
         let lid = f.read("parts/lid.scad");
-        assert!(lid.starts_with(&format!("include <../params.scad>\nuse <hardware.scad>\n\n{LID}\n\n{PREVIEW_OPEN}")) && lid.ends_with(&format!("\nlid();\n{PREVIEW_CLOSE}\n")), "{lid}");
+        assert!(lid.starts_with(&format!("include <../params.scad>\nuse <hardware.scad>\n\n{LID}\n\n{PREVIEW_OPEN}")) && lid.ends_with(&format!("\ncolor(\"Orange\") lid();\n{PREVIEW_CLOSE}\n")), "{lid}");
         assert_eq!(part_code(f.tools.current_plan().unwrap(), &lid), LID);
 
         // 单独看一个零件，不换渲染目标；截图名字带零件名。
@@ -2125,6 +2350,29 @@ mod tests {
         // 写坏的零件文件拦得住，不会只在主文件里变成一条警告。
         let broken = json!({"file_path": "parts/lid.scad", "old_string": "cube([w, d, lid_h]);", "new_string": "cube([w, d, lid_h);"});
         assert!(f.refused("apply_edit", broken).await.contains("does not compile"));
+    }
+
+    /// 玻璃透明，自己上了色的零件外面不再套颜色，预览和装配里都看得到。
+    #[tokio::test]
+    async fn colors_and_transparency_reach_the_assembly() {
+        let mut f = fixture();
+        let mut glass = plan();
+        glass["parts"][1]["color"] = json!("LightBlue");
+        glass["parts"][1]["opacity"] = json!(0.3);
+        f.run(PLAN, glass.clone()).await;
+        f.build("base", BASE).await;
+        f.build("lid", LID).await;
+        assert!(f.file().contains("color(\"LightBlue\", 0.3) translate([0, 0, 3 + base_h]) lid();"), "{}", f.file());
+        assert!(f.read("parts/lid.scad").contains("\ncolor(\"LightBlue\", 0.3) lid();\n"));
+
+        let own = LID.replacen("difference()", "color(\"Gold\") difference()", 1);
+        f.build("lid", &own).await;
+        assert!(f.file().contains("\n    translate([0, 0, 3 + base_h]) lid();"), "{}", f.file());
+        // 重做计划也记得；注释里提到的不算。
+        f.run(PLAN, glass).await;
+        assert!(f.file().contains("\n    translate([0, 0, 3 + base_h]) lid();"));
+        f.build("lid", &format!("// color(1)\n{LID}")).await;
+        assert!(f.file().contains("color(\"LightBlue\", 0.3)"));
     }
 
     /// 同一个项目里的另一个入口用自己的文件名，不碰已有的文件。
@@ -2265,7 +2513,7 @@ mod tests {
     /// 机箱、主板、显卡三个部件；螺丝由内核生成，机箱开了一个风口。
     fn grouped() -> Value {
         let part = |name: &str, group: &str, size: [&str; 3], mate: &str, at: &str| {
-            json!({"name": name, "group": group, "role": name, "size": {"x": size[0], "y": size[1], "z": size[2]}, "features": ["hole"],
+            json!({"name": name, "group": group, "role": name, "color": "DarkGreen", "size": {"x": size[0], "y": size[1], "z": size[2]}, "features": ["hole"],
                    "connects": [{"part": mate, "how": "rests on it"}], "placements": [at]})
         };
         let mut parts = vec![
@@ -2275,6 +2523,7 @@ mod tests {
             part("card", "gpu", ["10", "20", "5"], "board", ""),
         ];
         parts[2]["clear"] = json!([{"what": "cooler", "shape": "translate([1, 1, 2.5]) cube([6, 6, 10])"}]);
+        parts[3]["clear"] = json!([{"what": "monitor plug", "shape": "translate([5, 5, 5]) cylinder(d = 3, h = 20)", "use": "plug_monitor"}]);
         parts.push(json!({"name": "screw", "group": "mobo", "role": "mounting", "hardware": {"kind": "pan_screw", "size": "M3x6"},
                           "connects": [{"part": "board", "how": "head on the board"}], "placements": ["translate([hole, hole, t])"]}));
         json!({"shared": "w = 50;\n/* [Hidden] */\nt = 4;\nhole = 5;\n", "parts": parts, "groups": [
@@ -2288,12 +2537,122 @@ mod tests {
         ]})
     }
 
+    fn grouped_outline() -> Value {
+        json!({"purpose": "computer", "components": [
+            {"name": "case", "role": "holds all", "standard": "own design", "size": [50, 50, 4], "position": [0, 0, 0]},
+            {"name": "mobo", "role": "mainboard", "standard": "own design", "size": [40, 40, 7], "position": [5, 5, 4]},
+            {"name": "gpu", "role": "graphics card", "standard": "own design", "size": [10, 20, 5], "position": [30, 15, 8]}
+        ], "uses": [{"name": "plug_monitor", "action": "plug in the HDMI cable", "component": "gpu", "from": "+z"}]})
+    }
+
+    /// 分部件的模型先有总体方案；部件、颜色、使用动作都要对得上。
+    #[tokio::test]
+    async fn groups_follow_the_outline() {
+        let mut f = fixture();
+        assert!(f.refused(PLAN, grouped()).await.contains("Call outline_assembly first"));
+        let out = f.tools.execute(outline::NAME, &grouped_outline().to_string()).await;
+        assert!(!out.failed && out.text.contains("3 components and 1 uses") && out.text.contains("mobo and gpu overlap by 10 x 20 x 3"), "{}", out.text);
+        assert_eq!(out.images[0].png_size(), Some((1200, 900)));
+        assert!(f.tools.part_plan_context().contains("call plan_parts next"));
+
+        for (path, value, expected) in [
+            ("/parts/3/clear", json!([]), "nothing in the plan lets the user do this:\n- plug_monitor"),
+            ("/parts/3/clear/0/use", json!("plug_mouse"), "not a use of the outline"),
+            ("/parts/2/clear/0", json!({"what": "plug", "shape": "cube(1)", "use": "plug_monitor"}), "belongs to gpu"),
+            ("/parts/0/color", Value::Null, "color is required"),
+        ] {
+            let mut bad = grouped();
+            *bad.pointer_mut(path).unwrap() = value;
+            let refusal = f.refused(PLAN, bad).await;
+            assert!(refusal.contains(expected), "{path}: {refusal}");
+        }
+        let mut renamed = grouped_outline();
+        renamed["components"][2]["name"] = json!("graphics");
+        renamed["uses"][0]["component"] = json!("graphics");
+        f.run(outline::NAME, renamed).await;
+        assert!(f.refused(PLAN, grouped()).await.contains("graphics is not both a group and a component"));
+        f.run(outline::NAME, grouped_outline()).await;
+        f.run(PLAN, grouped()).await;
+        assert!(f.tools.part_plan_context().starts_with("Assembly outline of this model"));
+        // 不分部件的模型不受影响。
+        f.run(PLAN, plan()).await;
+        assert!(f.tools.part_plan_context().starts_with("Part plan of"));
+    }
+
+    /// 插口的空间没通到外面、被零件自己堵着、离零件太远，都算用不上。
+    #[tokio::test]
+    async fn unusable_ports_block_the_installation() {
+        let mut f = fixture();
+        f.run(outline::NAME, grouped_outline()).await;
+        f.run(PLAN, grouped()).await;
+        f.build("tray", TRAY).await;
+        f.build("board", BOARD).await;
+        f.build("chip", CHIP).await;
+        // 做得比方案大，提醒一声。
+        assert!(!f.build("card", CARD).await.contains("the outline says"));
+        f.run(INSTALL, json!({"name": "mobo"})).await;
+        for (shape, expected) in [
+            ("translate([5, 5, 2]) cylinder(d = 3, h = 2)", "ends 1 before the outside on the +z side"),
+            ("translate([5, 15, 1]) cylinder(d = 3, h = 20)", "card itself closes the way"),
+            ("translate([5, 5, 9]) cylinder(d = 3, h = 20)", "does not start at card, but 4 away"),
+        ] {
+            f.run(BUILD, json!({"name": "card", "clear": [{"what": "plug", "shape": shape, "use": "plug_monitor"}]})).await;
+            let out = f.run(INSTALL, json!({"name": "gpu"})).await;
+            assert!(out.contains("The user cannot do plug_monitor") && out.contains(expected), "{shape}: {out}");
+        }
+        assert!(f.refused(BUILD, json!({"name": "card", "clear": [{"what": "plug", "shape": "cube(1)", "use": "nothing"}]})).await.contains("not a use of the outline"));
+        f.run(BUILD, json!({"name": "card", "clear": []})).await;
+        assert!(f.check().await.iter().any(|i| i.contains("no part of gpu keeps space for it")), "{:?}", f.check().await);
+        f.run(BUILD, json!({"name": "card", "clear": grouped()["parts"][3]["clear"]})).await;
+        f.run(acceptance::NAME, json!({"size": {"x": 50}})).await;
+        assert_eq!(f.check().await, Vec::<String>::new());
+        // 换了型号：方案变大了，做好的部件对不上。
+        let mut larger = grouped_outline();
+        larger["components"][2]["size"] = json!([10, 40, 5]);
+        f.run(outline::NAME, larger).await;
+        let out = f.run(BUILD, json!({"name": "card"})).await;
+        assert!(out.contains("gpu takes up 10 x 20 x 5 from (30, 15, 8)") && out.contains("the outline says 10 x 40 x 5"), "{out}");
+    }
+
+    /// 分部件的零件放在部件的目录里；以前平铺的文件接着用，换部件时源码跟过去。
+    #[tokio::test]
+    async fn grouped_parts_live_in_group_folders() {
+        let mut f = fixture();
+        f.run(outline::NAME, grouped_outline()).await;
+        f.run(PLAN, grouped()).await;
+        f.build("board", BOARD).await;
+        assert_eq!(f.tools.project.list_files(), ["main.scad", "params.scad", "parts/hardware.scad", "parts/mobo/board.scad"]);
+        assert!(f.file().contains("use <parts/hardware.scad>\nuse <parts/mobo/board.scad>\n"), "{}", f.file());
+        let file = f.read("parts/mobo/board.scad");
+        assert!(file.starts_with("include <../../params.scad>\nuse <../hardware.scad>\n\nmodule board()"), "{file}");
+        assert_eq!(part_code(f.tools.current_plan().unwrap(), &file), BOARD);
+        assert!(f.tools.part_plan_context().contains("parts/<group>/<name>.scad"));
+
+        // 以前的写法：平铺在 parts 里。
+        f.tools.project.write_file("parts/board.scad", &file.replace("../../", "../").replace("../hardware", "hardware")).unwrap();
+        f.tools.project.write_file("main.scad", &f.file().replace("parts/mobo/board", "parts/board")).unwrap();
+        assert!(f.run(BUILD, json!({"name": "board"})).await.starts_with("✅"));
+        assert!(f.read("parts/board.scad").starts_with("include <../params.scad>\nuse <hardware.scad>\n"));
+        f.run("read_file", json!({"path": "parts/board.scad"})).await;
+        assert!(f.refused("replace_file", json!({"file_path": "parts/board.scad", "new_content": "cube(1);"})).await.contains("belongs to the part plan"));
+        // 重做计划时挪进目录，旧文件留着。
+        let out = f.run(PLAN, grouped()).await;
+        assert!(out.contains("left in place: parts/board.scad") && !out.contains("Not built yet: tray, board"), "{out}");
+        assert!(f.file().contains("use <parts/mobo/board.scad>") && !f.file().contains("use <parts/board.scad>"), "{}", f.file());
+    }
+
+    const BOARD: &str = "module board() { difference() { cube([w - 10, w - 10, t]); translate([hole, hole, t]) screw_hole(); } }";
+    const TRAY: &str = "module tray() { difference() { cube([w, w, t]); translate([5 + hole, 5 + hole, t]) screw_tap(3); } }";
+    const CHIP: &str = "module chip() { difference() { cube([8, 8, 2]); translate([4, 4, 1]) cylinder(d = 3, h = 2); } }";
+    const CARD: &str = "module card() { difference() { cube([10, 20, 5]); translate([5, 5, 2]) cylinder(d = 3, h = 4); } }";
+
     #[tokio::test]
     async fn groups_are_built_checked_and_installed_in_order() {
         groups_are_built_checked_and_installed_in_order_with(fixture()).await;
     }
 
     async fn groups_are_built_checked_and_installed_in_order_with(mut f: Fixture) {
+        f.run(outline::NAME, grouped_outline()).await;
         let mut bad = grouped();
         bad["groups"].as_array_mut().unwrap().swap(1, 2);
         assert!(f.refused(PLAN, bad).await.contains("group gpu: it mounts to board, which is not a part of a group listed before it"));
@@ -2313,10 +2672,7 @@ mod tests {
         assert!(out.contains("Not built yet: tray, board, chip, card."), "{out}");
         assert_eq!(f.tools.extra_steps(), 4 * 3 + 3 * 3);
 
-        let board = "module board() { difference() { cube([w - 10, w - 10, t]); translate([hole, hole, t]) screw_hole(); } }";
-        let tray = "module tray() { difference() { cube([w, w, t]); translate([5 + hole, 5 + hole, t]) screw_tap(3); } }";
-        let chip = "module chip() { difference() { cube([8, 8, 2]); translate([4, 4, 1]) cylinder(d = 3, h = 2); } }";
-        let card = "module card() { difference() { cube([10, 20, 5]); translate([5, 5, 2]) cylinder(d = 3, h = 4); } }";
+        let (board, tray, chip, card) = (BOARD, TRAY, CHIP, CARD);
         f.build("board", board).await;
         assert!(f.refused(BUILD, json!({"name": "tray", "source": tray})).await.contains("Finish group mobo first: chip"));
         assert!(f.refused(BUILD, json!({"name": "screw", "source": "module screw() {}"})).await.contains("standard hardware"));
@@ -2335,7 +2691,7 @@ mod tests {
         let refusal = f.refused(INSTALL, json!({"name": "gpu"})).await;
         assert!(refusal.contains("Install mobo first"), "{refusal}\n{out}");
         let out = f.run(INSTALL, json!({"name": "mobo"})).await;
-        assert!(out.starts_with("⚠") && out.contains("tray and screw occupy the same space"), "{out}");
+        assert!(out.starts_with("⚠") && out.contains("tray and screw occupy the same space") && out.contains("Find the cause before changing anything"), "{out}");
         f.build("tray", tray).await;
         let out = f.tools.execute(INSTALL, "{\"name\": \"mobo\"}").await;
         assert!(out.text.starts_with("✅ mobo is installed.") && out.text.contains("Not installed yet: gpu."), "{}", out.text);
@@ -2370,7 +2726,7 @@ mod tests {
     async fn mounts_are_verified_with(mut f: Fixture) {
         let shared = "deep = 6;\n/* [Hidden] */\nt = 3;\nslot_h = 10;\ncard_t = 2;\n";
         let part = |name: &str, group: &str, size: [&str; 3], connects: Value, at: &str| {
-            json!({"name": name, "group": group, "role": name, "size": {"x": size[0], "y": size[1], "z": size[2]}, "features": [], "connects": connects, "placements": [at]})
+            json!({"name": name, "group": group, "role": name, "color": "Gray", "size": {"x": size[0], "y": size[1], "z": size[2]}, "features": [], "connects": connects, "placements": [at]})
         };
         // 机箱：底板加一面后墙，墙顶有挡板的螺丝孔。插槽在底板上，开口朝上。
         let plan = |lift: &str| {
@@ -2393,6 +2749,10 @@ mod tests {
         let card = "module card() { cube([70, card_t, 40]); }";
         let bracket = "module bracket() { difference() { cube([6, 12, 2]); translate([3, 3, 2]) fix_hole(5); } }";
 
+        f.run(outline::NAME, json!({"purpose": "display model", "components": [
+            {"name": "case", "role": "base", "standard": "own design", "size": [80, 40, 43], "position": [0, 0, 0], "encloses": true},
+            {"name": "gpu", "role": "graphics card", "standard": "own design", "size": [76, 12, 42], "position": [0, 14, 7]}
+        ], "uses": []})).await;
         let mut bad = plan("0");
         bad["groups"][1]["mounts"][0]["depth"] = json!("deeep");
         assert!(f.refused(PLAN, bad).await.contains("mounts.depth"));

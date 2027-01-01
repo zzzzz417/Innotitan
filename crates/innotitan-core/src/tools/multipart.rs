@@ -25,7 +25,7 @@ pub const GUIDANCE: &str = r#"Multi-part modeling policy:
   model_mode = "assembly"; // [assembly:Assembly, parts:Parts]
 - Put every physical part in its own module with its complete real geometry, in its own local frame. Both branches must call these same modules and differ only in translate/rotate and color. Never write simplified stand-ins (such as plain cubes) for parts mode: that passes the layout check but gives the user parts they cannot use.
 - Design how the parts connect: seats, screw bosses, tabs and slots, rails, pins or snap fits. Derive both sides of a joint from the same parameters plus a clearance. In the assembly every part must rest on or engage another part; nothing floats.
-- Give each part a distinct color() in the assembly branch so the user can tell the parts apart. Pattern:
+- Give each part the color of its real material in the assembly branch, different enough from its neighbors to tell them apart, and make glass or acrylic see-through: color("LightBlue", 0.3). Pattern:
   if (model_mode == "assembly") {
       color("SteelBlue") base();
       color("Orange") translate([0, 0, base_height]) lid();

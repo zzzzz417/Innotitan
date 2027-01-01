@@ -8,7 +8,7 @@
 
 use serde_json::Value;
 
-use crate::tools::{design_state, part_plan};
+use crate::tools::{design_state, outline, part_plan};
 
 pub const ANALYZE_REFERENCE_IMAGES: &str = "analyze_reference_images";
 pub const COMPARE_REFERENCE_TO_RENDER: &str = "compare_reference_to_render";
@@ -33,8 +33,8 @@ const OBSERVATION_TOOLS: [&str; 9] = [
     "get_section_view",
     "validate_step_export",
 ];
-const CORRECTION_TOOLS: [&str; 10] =
-    [part_plan::PLAN, part_plan::BUILD, part_plan::INSTALL, "get_project_context", "list_folder_contents", "read_file", "apply_edit", "replace_file", "get_diagnostics", "inspect_geometry"];
+const CORRECTION_TOOLS: [&str; 11] =
+    [outline::NAME, part_plan::PLAN, part_plan::BUILD, part_plan::INSTALL, "get_project_context", "list_folder_contents", "read_file", "apply_edit", "replace_file", "get_diagnostics", "inspect_geometry"];
 
 /// 一次执行完的工具调用。
 #[derive(Debug, Clone)]
