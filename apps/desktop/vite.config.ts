@@ -277,6 +277,11 @@ import { useCustomizerSource } from ${desktopModule('paramsFile.ts')};`],
       'if (!measured || measured.bounds.right - measured.bounds.left < measured.pet.width) return;\n      const current = offsetRef.current;',
     ],
   ],
+  // 半透明的零件不写深度，几块玻璃前后叠着时后面的才看得见；玻璃表面也更光滑。
+  '/services/preview3dModel.ts': [
+    ['          transparent: materialTransparent,\n', '          transparent: materialTransparent,\n          depthWrite: !materialTransparent,\n'],
+    ['roughness: sceneStyle.material.roughness,', 'roughness: materialTransparent ? 0.08 : sceneStyle.material.roughness,'],
+  ],
   // 预览窄的时候工具条只剩图标，“建模工作台”不能和“生成检查”用同一个。
   '/components/ThreeViewer.tsx': [
     ["import { TbAlertTriangle, TbCube,", "import { TbAlertTriangle, TbCube, TbHammer,"],
