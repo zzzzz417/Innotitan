@@ -4,7 +4,7 @@
 // 提问卡片、草稿和附件都照用 Web 端的。
 //
 // 一段对话对应一个内核会话（记在对话记录里），第一次发消息时开。模型、工具、重试都在内核里；
-// 界面这边的工具不会执行，useAiAgent 的重试和空回复追问也不会再发给内核（见 `secondAttempt`）。
+// 界面这边的工具不会执行；useAiAgent 的超时和重试在构建时关掉（见 vite.config.ts 的 `uiPatches`）。
 
 import type { TextStreamPart, ToolSet } from 'ai';
 import type { Item, ServerNotification, Usage, UserImage } from '@bindings/index';
@@ -35,6 +35,8 @@ interface TurnInfo {
   /** 项目 ID（入口文件的 file.id）；路径可能变，ID 不变。 */
   projectId: string | null;
   streamed: boolean;
+  /** 这一轮没成的原因。 */
+  failure?: string;
 }
 
 /** useAiAgent 的 turnId → 这一轮属于哪段对话。 */
@@ -85,11 +87,6 @@ export const createKernelModel: ModelFactory = (config, usageContext, dynamicCon
   models.set(model as object, { modelId, turnId: usageContext?.turnId ?? null });
   return model;
 };
-
-/** 内核没跑起来这一轮时给 useAiAgent 的错误：标成请求无效，它不会重试。 */
-function turnError(message: string): Error {
-  return Object.assign(new Error(message), { cadErrorClass: 'upstream_invalid_request' });
-}
 
 /** 推送式的异步队列：内核通知进来，useAiAgent 按顺序读。 */
 function channel<T>() {
@@ -301,17 +298,17 @@ async function askUser(
 export async function startKernelStream(args: StreamArgs): Promise<{ fullStream: AsyncIterable<Part> }> {
   const out = channel<Part>();
   const fullStream: AsyncIterable<Part> = { [Symbol.asyncIterator]: () => ({ next: () => out.next() }) };
+  const model = args.model && typeof args.model === 'object' ? models.get(args.model) : undefined;
+  const info = model?.turnId ? turns.get(model.turnId) : undefined;
   const fail = (message: string) => {
-    out.push({ type: 'error', error: turnError(message) } as Part);
+    if (info) info.failure ??= message;
+    out.push({ type: 'error', error: new Error(message) } as Part);
     out.close();
     return { fullStream };
   };
-
-  const model = args.model && typeof args.model === 'object' ? models.get(args.model) : undefined;
-  const info = model?.turnId ? turns.get(model.turnId) : undefined;
   if (!model || !info) return fail('桌面端找不到这一轮对应的对话');
-  // useAiAgent 的重试、空回复追问会再调一次；内核自己重试过了，这一轮已经结束。
-  if (info.streamed) return fail('内核这一轮已经结束');
+  // 空回复追问等会再调一次：内核这一轮已经完了，不能重发，把原来的原因说出来。
+  if (info.streamed) return fail(info.failure ?? '模型这一轮没有给出回答就结束了。可以再发一次，或者换个说法。');
   info.streamed = true;
   const input = inputs.get(info.sessionId);
   if (!input || (!input.text && input.images.length === 0)) return fail('没有要发送的内容');
@@ -384,6 +381,7 @@ export async function startKernelStream(args: StreamArgs): Promise<{ fullStream:
   const end = (parts: Part[]) => {
     if (finished) return;
     finished = true;
+    for (const part of parts) if (part.type === 'error') info.failure = (part.error as Error).message;
     closeParts();
     for (const part of parts) out.push(part);
     out.close();
@@ -443,7 +441,7 @@ export async function startKernelStream(args: StreamArgs): Promise<{ fullStream:
         return;
       }
       case 'turn/failed':
-        end([{ type: 'error', error: turnError(note.params.message) } as Part]);
+        end([{ type: 'error', error: new Error(note.params.message) } as Part]);
         return;
       case 'turn/interrupted':
         end([{ type: 'abort' } as Part]);
@@ -472,7 +470,7 @@ export async function startKernelStream(args: StreamArgs): Promise<{ fullStream:
   const stopState = desktopBridge().onKernelState((state) => {
     if (finished || state.status === 'ready') return;
     asking.abort();
-    end([{ type: 'error', error: turnError('内核意外退出，这一轮中断了。内核会自动重启，稍后可以接着聊。') } as Part]);
+    end([{ type: 'error', error: new Error('内核意外退出，这一轮中断了。内核会自动重启，稍后可以接着聊。') } as Part]);
   });
   const interrupt = () => {
     asking.abort();
@@ -496,7 +494,7 @@ export async function startKernelStream(args: StreamArgs): Promise<{ fullStream:
   try {
     turnId = await startTurn(threadId, projectRoot, input, files, model.modelId);
   } catch (error) {
-    end([{ type: 'error', error: turnError(describeStartError(error)) } as Part]);
+    end([{ type: 'error', error: new Error(describeStartError(error)) } as Part]);
     return { fullStream };
   }
   for (const note of early.splice(0)) {

@@ -64,6 +64,8 @@ const scripts = {
   场景停止: [HANG],
   场景停后: [answer('停后完成')],
   场景报错: [400],
+  // 内核自己重试 3 次，还不行就报错。
+  场景过载: [503, 503, 503, 503],
   场景崩溃: [KILL],
   场景崩后: [answer('崩后完成')],
   场景问崩: [ask()],
@@ -102,9 +104,10 @@ const server = createServer((req, res) => {
     const name = Object.keys(scripts).sort((a, b) => history.lastIndexOf(b) - history.lastIndexOf(a))[0];
     requests.push({ name, history });
     const step = scripts[name].shift() ?? answer(`${name}多余的一步`);
-    if (step === 400) {
-      res.writeHead(400, { 'content-type': 'application/json' });
-      res.end('{"type":"error","error":{"type":"invalid_request_error","message":"假服务拒绝"}}');
+    if (step === 400 || step === 503) {
+      res.writeHead(step, { 'content-type': 'application/json' });
+      const error = step === 400 ? { type: 'invalid_request_error', message: '假服务拒绝' } : { type: 'overloaded_error', message: '假服务过载' };
+      res.end(JSON.stringify({ type: 'error', error }));
       return;
     }
     res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -169,6 +172,7 @@ const compile = requests.filter((r) => r.name === '场景编译');
 assert.match(compile[1].history, /[Pp]arser error|syntax error/, '编译错误没有告诉模型');
 assert.equal(readFileSync(join(onlyProject(home).dir, 'main.scad'), 'utf8'), 'cube([12, 12, 12]);\n');
 assert.deepEqual([onlyProject(home).info.name, onlyProject(home).info.nameSource], ['我的盒子', 'user'], '让模型改的项目名没有存下来');
+assert.equal(requests.filter((r) => r.name === '场景过载').length, 4, '界面不能在内核重试完之后再发一遍');
 assert.ok(closed.includes('场景停止'), '停止后模型请求没有断开');
 // 崩溃后还是同一个会话：之前聊过的都带上。
 assert.match(lastOf('场景收尾'), /场景提问/, '崩溃后会话没有接上');
