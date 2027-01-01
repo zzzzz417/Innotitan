@@ -121,6 +121,12 @@ await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 mkdirSync(home, { recursive: true });
 const anthropic = { baseUrl: `http://127.0.0.1:${server.address().port}`, apiKey: 'key-e2e' };
 writeFileSync(join(home, 'auth.json'), JSON.stringify({ anthropic }));
+// CI 的屏幕小，窗口窄时布局不一样：E2E_WINDOW=1024x700 在本地按那个大小跑。
+if (process.env.E2E_WINDOW) {
+  const [width, height] = process.env.E2E_WINDOW.split('x').map(Number);
+  mkdirSync(join(work, 'user-data'), { recursive: true });
+  writeFileSync(join(work, 'user-data', 'window.json'), JSON.stringify({ bounds: { x: 0, y: 40, width, height } }));
+}
 
 /** 起一次应用，跑页面脚本，返回脚本结果和控制台输出。 */
 async function launch(name, script) {
