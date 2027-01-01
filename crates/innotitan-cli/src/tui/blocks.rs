@@ -95,6 +95,7 @@ pub fn tool_label(name: &str, arguments: &str) -> String {
         "simulate" => "仿真",
         "list_materials" => "查材料",
         "update_design_state" => "记录设计",
+        "outline_assembly" => "定总体方案",
         "plan_parts" => "定零件计划",
         "build_part" => "做零件",
         "install_group" => "装入部件",
