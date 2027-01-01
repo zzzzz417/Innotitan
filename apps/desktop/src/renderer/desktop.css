@@ -151,10 +151,6 @@ html[data-os] [data-testid='preview-panel-actions'] {
   }
 }
 
-html[data-os] .ai-transcript-scrollbar::-webkit-scrollbar-track {
-  background: transparent;
-}
-
 /* ---- 字体：用各系统自己的界面字体 --------------------------------------- */
 
 html[data-os='darwin'] body {

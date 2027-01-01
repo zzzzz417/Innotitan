@@ -1472,41 +1472,43 @@ export const AiPromptPanel = forwardRef<AiPromptPanelRef, AiPromptPanelProps>(
               </div>
             ) : null}
             {composerNavigation}
-            <AiComposer
-              promptAssist={promptAssist}
-              ref={composerRef}
-              draft={draft}
-              showLuckyPrompt={messages.length === 0}
-              attachments={attachments}
-              disabled={isStreaming}
-              isProcessingAttachments={isProcessingAttachments}
-              canSubmit={canSubmitDraft}
-              blockedMessage={draftVisionBlockMessage}
-              warningMessage={draftVisionWarningMessage}
-              errors={draftErrors}
-              placeholder={t('aiPanel.placeholder')}
-              rows={2}
-              maxRows={5}
-              variant="panel"
-              submitLabel={t('aiPanel.send')}
-              submitTitle={t('aiPanel.sendTitle')}
-              autoFocus={autoFocusComposer}
-              trailingControls={
-                <ModelSelector
-                  currentModel={currentModel}
-                  availableProviders={availableProviders}
-                  onChange={(model) => onModelChange?.(model, 'ai_panel')}
-                  disabled={isStreaming}
-                  compact
-                  requiresVision={requiresVisionModel}
-                />
-              }
-              onTextChange={onTextChange}
-              onFilesSelected={onFilesSelected}
-              onRemoveAttachment={onRemoveAttachment}
-              onSubmit={onSubmit}
-              onCancel={onCancel}
-            />
+            <div className="ai-composer-fade-wrap relative">
+              <AiComposer
+                promptAssist={promptAssist}
+                ref={composerRef}
+                draft={draft}
+                showLuckyPrompt={messages.length === 0}
+                attachments={attachments}
+                disabled={isStreaming}
+                isProcessingAttachments={isProcessingAttachments}
+                canSubmit={canSubmitDraft}
+                blockedMessage={draftVisionBlockMessage}
+                warningMessage={draftVisionWarningMessage}
+                errors={draftErrors}
+                placeholder={t('aiPanel.placeholder')}
+                rows={2}
+                maxRows={5}
+                variant="panel"
+                submitLabel={t('aiPanel.send')}
+                submitTitle={t('aiPanel.sendTitle')}
+                autoFocus={autoFocusComposer}
+                trailingControls={
+                  <ModelSelector
+                    currentModel={currentModel}
+                    availableProviders={availableProviders}
+                    onChange={(model) => onModelChange?.(model, 'ai_panel')}
+                    disabled={isStreaming}
+                    compact
+                    requiresVision={requiresVisionModel}
+                  />
+                }
+                onTextChange={onTextChange}
+                onFilesSelected={onFilesSelected}
+                onRemoveAttachment={onRemoveAttachment}
+                onSubmit={onSubmit}
+                onCancel={onCancel}
+              />
+            </div>
           </div>
         </div>
       </div>

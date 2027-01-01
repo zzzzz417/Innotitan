@@ -23,6 +23,7 @@ import {
   RECOVERY_STORAGE_HYDRATE_TIMEOUT_MS,
 } from '@ui/services/recoveryStorage';
 import { initFormatter } from '@ui/utils/formatter';
+import { installAutoHideScrollbars } from '@ui/utils/autoHideScrollbars';
 import { initializePlatform } from '@ui/platform';
 import { loadSettings } from '@ui/stores/settingsStore';
 import { MobileWebBackNavigationBoundary } from '@ui/auth/MobileWebBackNavigationBoundary';
@@ -48,6 +49,7 @@ import { installRenderHost } from './desktop/renderHost';
 document.documentElement.dataset.platform = 'web';
 document.documentElement.dataset.runtime = 'electron';
 installWindowChrome();
+installAutoHideScrollbars();
 initializePwaChromeSync();
 applyDocumentLanguage(getStoredLocale());
 configureLocalMonaco();
